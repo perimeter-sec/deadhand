@@ -1,5 +1,5 @@
 """
-SPECTRE CMS, Framework & Enterprise Application NVT Verifiers
+DEADHAND CMS, Framework & Enterprise Application NVT Verifiers
 =============================================================
 Baseline-calibrated, non-destructive verification for Moodle, WordPress,
 1C-Bitrix, DataLife Engine, Spring Boot Actuator, Laravel Ignition/Telescope,
@@ -64,7 +64,7 @@ def _audit_cms_paths(
                 slugs = [str(u.get("slug") or "") for u in arr if isinstance(u, dict) and u.get("slug")]
                 if slugs:
                     db.upsert_finding(
-                        project_id, "SPECTRE-Web", f"[CONFIRMED] WordPress REST API User Enumeration ({host_lbl})",
+                        project_id, "DEADHAND-Web", f"[CONFIRMED] WordPress REST API User Enumeration ({host_lbl})",
                         "Information Disclosure", "Medium", 5.3, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                         "CWE-200", "A01:2021 - Broken Access Control", f"{base_url}/wp-json/wp/v2/users",
                         f"Exposed User Slugs ({len(slugs)}): {', '.join(slugs[:6])}",
@@ -80,7 +80,7 @@ def _audit_cms_paths(
             r_xr = http_engine.request("POST", f"{base_url}/xmlrpc.php", data=xml_pl, headers={"Content-Type": "text/xml"}, timeout=(2.5, 3.5), allow_redirects=False, max_bytes=32768)
             if r_xr.status_code == 200 and "wp.getUsersBlogs" in r_xr.text and "system.multicall" in r_xr.text:
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web", f"[CONFIRMED] WordPress XML-RPC Multicall Surface Enabled ({host_lbl})",
+                    project_id, "DEADHAND-Web", f"[CONFIRMED] WordPress XML-RPC Multicall Surface Enabled ({host_lbl})",
                     "Brute-Force Amplification / Attack Surface", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L",
                     "CWE-307", "A07:2021 - Identification and Authentication Failures", f"{base_url}/xmlrpc.php",
                     "XML-RPC methods active: system.multicall, wp.getUsersBlogs",
@@ -101,7 +101,7 @@ def _audit_cms_paths(
                 if ver_m:
                     db.merge_http_tech_stack(project_id, base_url, [f"Moodle {ver_m}"])
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web", f"Exposed Moodle Upgrade Changelog ({host_lbl})",
+                    project_id, "DEADHAND-Web", f"Exposed Moodle Upgrade Changelog ({host_lbl})",
                     "Information Disclosure", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-200", "A05:2021 - Security Misconfiguration", f"{base_url}/lib/upgrade.txt",
                     f"Detected Moodle branch: {ver_m or 'confirmed'} via /lib/upgrade.txt",
@@ -118,7 +118,7 @@ def _audit_cms_paths(
             r_bx = http_engine.request("GET", f"{base_url}/bitrix/tools/composite_data.php", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=16384)
             if not _is_soft_200(r_bx, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and "server_tz_offset" in r_bx.text.lower():
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web", f"1C-Bitrix Composite Diagnostic Endpoint Exposed ({host_lbl})",
+                    project_id, "DEADHAND-Web", f"1C-Bitrix Composite Diagnostic Endpoint Exposed ({host_lbl})",
                     "Information Disclosure", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-200", "A05:2021 - Security Misconfiguration", f"{base_url}/bitrix/tools/composite_data.php",
                     f"HTTP 200 JSON: {r_bx.text[:100]}",
@@ -135,7 +135,7 @@ def _audit_cms_paths(
             r_dle = http_engine.request("GET", f"{base_url}/upgrade/index.php", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=16384)
             if not _is_soft_200(r_dle, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and "datalife engine" in r_dle.text.lower():
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web", f"[CONFIRMED] Exposed DataLife Engine Upgrade Script ({host_lbl})",
+                    project_id, "DEADHAND-Web", f"[CONFIRMED] Exposed DataLife Engine Upgrade Script ({host_lbl})",
                     "Security Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:L",
                     "CWE-284", "A05:2021 - Security Misconfiguration", f"{base_url}/upgrade/index.php",
                     "HTTP 200 DataLife Engine /upgrade/index.php accessible",
@@ -153,7 +153,7 @@ def _audit_cms_paths(
                 has_rl = any(k.lower() in ("x-ratelimit-limit", "ratelimit-limit", "retry-after") for k in r_adm.headers.keys())
                 rl_note = "Rate-Limit Headers: Present" if has_rl else "Rate-Limit Headers: Absent"
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web", f"Exposed DataLife Engine Administrative Interface ({host_lbl}/admin.php)",
+                    project_id, "DEADHAND-Web", f"Exposed DataLife Engine Administrative Interface ({host_lbl}/admin.php)",
                     "Administrative Interface Exposure", "Medium", 5.3, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-284", "A05:2021 - Security Misconfiguration", f"{base_url}/admin.php",
                     f"HTTP 200 Login Interface ({len(r_adm.text)}B) | {rl_note}",
@@ -191,7 +191,7 @@ def _audit_enterprise_panels(
                 r_ac = http_engine.request("GET", act_full, timeout=(2.2, 3.0), allow_redirects=False, max_bytes=32768)
                 if not _is_soft_200(r_ac, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and ("propertySources" in r_ac.text or "activeProfiles" in r_ac.text):
                     db.upsert_finding(
-                        project_id, "SPECTRE-Web", f"[CONFIRMED] Unauthenticated Spring Boot Actuator Environment ({host_lbl})",
+                        project_id, "DEADHAND-Web", f"[CONFIRMED] Unauthenticated Spring Boot Actuator Environment ({host_lbl})",
                         "Sensitive Data Exposure", "Critical", 9.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                         "CWE-200", "A05:2021 - Security Misconfiguration", act_full,
                         f"Actuator JSON keys confirmed ({len(r_ac.text)}B)",
@@ -209,7 +209,7 @@ def _audit_enterprise_panels(
             r_ig = http_engine.request("GET", f"{base_url}/_ignition/health-check", timeout=(2.2, 3.0), allow_redirects=False, max_bytes=8192)
             if not _is_soft_200(r_ig, cal_st, cal_ln, cal_sg, cal_sk, cal_jit) and '"can_execute_commands"' in r_ig.text:
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web", f"[CONFIRMED] Exposed Laravel Ignition Debug Endpoint ({host_lbl})",
+                    project_id, "DEADHAND-Web", f"[CONFIRMED] Exposed Laravel Ignition Debug Endpoint ({host_lbl})",
                     "Debug Mode Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                     "CWE-489", "A05:2021 - Security Misconfiguration", f"{base_url}/_ignition/health-check",
                     f"Ignition JSON: {r_ig.text[:120]}",
@@ -232,7 +232,7 @@ def _audit_enterprise_panels(
             r_ds = http_engine.request("GET", f"{base_url}/api/datasources", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
             if r_ds.status_code == 200 and r_ds.text.lstrip().startswith("[") and '"type"' in r_ds.text:
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web", f"[CONFIRMED] Anonymous Grafana Datasource API Access ({host_lbl})",
+                    project_id, "DEADHAND-Web", f"[CONFIRMED] Anonymous Grafana Datasource API Access ({host_lbl})",
                     "Broken Access Control", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-306", "A01:2021 - Broken Access Control", f"{base_url}/api/datasources",
                     f"Grafana {gf_ver} anonymous /api/datasources exposed",
@@ -268,8 +268,8 @@ def _audit_enterprise_panels(
                         continue
                     if php_cal is None:
                         try:
-                            rp1 = http_engine.request("GET", f"{base_url}/spectre-cal-nvt-8821.php", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
-                            rp2 = http_engine.request("GET", f"{base_url}/spectre-cal-nvt-9932.php", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+                            rp1 = http_engine.request("GET", f"{base_url}/deadhand-cal-nvt-8821.php", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+                            rp2 = http_engine.request("GET", f"{base_url}/deadhand-cal-nvt-9932.php", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
                             rp_t = rp1.text or ""
                             php_cal = (rp1.status_code, len(rp_t), _body_sig(rp_t), fast_structural_hash(rp_t[:16384]), abs(len(rp_t) - len(rp2.text or "")))
                         except Exception:
@@ -285,7 +285,7 @@ def _audit_enterprise_panels(
                 if ep_u.endswith("debug.log") and not any(k in r_ep.text for k in ("PHP Notice", "PHP Warning", "PHP Fatal", "Stack trace:")):
                     continue
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web", f"[CONFIRMED] {f_title} ({host_lbl})",
+                    project_id, "DEADHAND-Web", f"[CONFIRMED] {f_title} ({host_lbl})",
                     "Broken Access Control / Information Disclosure", sev_s, cvss_f, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-200", "A05:2021 - Security Misconfiguration", f"{base_url}{ep_u}",
                     f"Signature `{sig_s}` confirmed on {ep_u} ({len(r_ep.text)}B)",
@@ -465,8 +465,8 @@ def run_cms_and_enterprise_nvts(
         b_url, tb = item
         cal: tuple[int, ...] = (-1, -1, "", 0, 0)
         try:
-            rc1 = http_engine.request("GET", f"{b_url}/spectre-cal-nvt-8821", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
-            rc2 = http_engine.request("GET", f"{b_url}/spectre-cal-nvt-9932", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+            rc1 = http_engine.request("GET", f"{b_url}/deadhand-cal-nvt-8821", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+            rc2 = http_engine.request("GET", f"{b_url}/deadhand-cal-nvt-9932", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
             rc_t = rc1.text or ""
             cal_jit = abs(len(rc_t) - len(rc2.text or ""))
             cal = (rc1.status_code, len(rc_t), _body_sig(rc_t), fast_structural_hash(rc_t[:16384]), cal_jit)

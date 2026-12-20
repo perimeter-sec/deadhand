@@ -1,4 +1,4 @@
-// SPECTRE Pure-Go Read-Only Windows WS-Management (WinRM) & Enterprise Network OS Collectors (ABI=1000)
+// DEADHAND Pure-Go Read-Only Windows WS-Management (WinRM) & Enterprise Network OS Collectors (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 

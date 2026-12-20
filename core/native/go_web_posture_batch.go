@@ -1,4 +1,4 @@
-// SPECTRE Native Go Clustered Web-Posture, CMS & AI/LLM Batch Engine (ABI=1000)
+// DEADHAND Native Go Clustered Web-Posture, CMS & AI/LLM Batch Engine (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -683,7 +683,7 @@ func (rt *externalPublicVerifyRoundTripperGo) RoundTrip(r *http.Request) (*http.
 	}
 	clone := r.Clone(r.Context())
 	if clone.Header.Get("User-Agent") == "" {
-		clone.Header.Set("User-Agent", "SPECTRE-Public-Verify/0.1.0")
+		clone.Header.Set("User-Agent", "DEADHAND-Public-Verify/0.1.0")
 	}
 	for hk := range clone.Header {
 		if isSensitiveAuthHeaderReconGo(hk) {
@@ -877,7 +877,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		CheckRedirect: noRedir,
 		Transport: &postureRoundTripperGo{
 			base:           tr,
-			userAgent:      "Mozilla/5.0 SPECTRE-Posture/0.1.0",
+			userAgent:      "Mozilla/5.0 DEADHAND-Posture/0.1.0",
 			attachAuth:     true,
 			authHeaders:    req.AuthHeaders,
 			proxyURL:       rawPx,
@@ -895,7 +895,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		CheckRedirect: noRedir,
 		Transport: &postureRoundTripperGo{
 			base:           tr,
-			userAgent:      "SPECTRE-Audit/0.1.0",
+			userAgent:      "DEADHAND-Audit/0.1.0",
 			attachAuth:     false,
 			proxyURL:       rawPx,
 			inScopeOrigins: inScopeOrigins,

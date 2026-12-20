@@ -1,19 +1,19 @@
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: spectre-agent
-  namespace: spectre-security
+  name: deadhand-agent
+  namespace: deadhand-security
   labels:
-    app.kubernetes.io/name: spectre-agent
-    app.kubernetes.io/part-of: spectre-enterprise
+    app.kubernetes.io/name: deadhand-agent
+    app.kubernetes.io/part-of: deadhand-enterprise
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: spectre-agent
+      app.kubernetes.io/name: deadhand-agent
   template:
     metadata:
       labels:
-        app.kubernetes.io/name: spectre-agent
+        app.kubernetes.io/name: deadhand-agent
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -23,25 +23,25 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: spectre-agent
-          image: ghcr.io/amaqi701/spectre-agent:0.1.0
+        - name: deadhand-agent
+          image: ghcr.io/perimeter-sec/deadhand-agent:0.1.0
           env:
             - name: NODE_NAME
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
-            - name: SPECTRE_SERVER_SPKI_SHA256
+            - name: DEADHAND_SERVER_SPKI_SHA256
               valueFrom:
                 secretKeyRef:
-                  name: spectre-agent-mtls
+                  name: deadhand-agent-mtls
                   key: server_spki_sha256
                   optional: true
           args:
-            - "-server=https://spectre-control-plane.spectre-security.svc:8444"
-            - "-cert=/etc/spectre-mtls/tls.crt"
-            - "-key=/etc/spectre-mtls/tls.key"
-            - "-ca=/etc/spectre-mtls/ca.crt"
-            - "-pin-spki-sha256=$(SPECTRE_SERVER_SPKI_SHA256)"
+            - "-server=https://deadhand-control-plane.deadhand-security.svc:8444"
+            - "-cert=/etc/deadhand-mtls/tls.crt"
+            - "-key=/etc/deadhand-mtls/tls.key"
+            - "-ca=/etc/deadhand-mtls/ca.crt"
+            - "-pin-spki-sha256=$(DEADHAND_SERVER_SPKI_SHA256)"
             - "-agent-id=$(NODE_NAME)"
             - "-hostname=$(NODE_NAME)"
             - "-root-prefix=/hostfs"
@@ -62,7 +62,7 @@ spec:
                 - ALL
           volumeMounts:
             - name: mtls-certs
-              mountPath: /etc/spectre-mtls
+              mountPath: /etc/deadhand-mtls
               readOnly: true
             - name: host-os-release
               mountPath: /hostfs/etc/os-release
@@ -73,7 +73,7 @@ spec:
       volumes:
         - name: mtls-certs
           secret:
-            secretName: spectre-agent-mtls
+            secretName: deadhand-agent-mtls
             defaultMode: 256
         - name: host-os-release
           hostPath:

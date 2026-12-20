@@ -1,4 +1,4 @@
-// SPECTRE Bosqich 6 Native Go Wire Self-Tests (#62 & #63):
+// DEADHAND Bosqich 6 Native Go Wire Self-Tests (#62 & #63):
 // #62: Pure-Go PostgreSQL v3 Wire Driver (SSLRequest -> TLS 1.3 + RFC 5802 SCRAM-SHA-256 + pg_try_advisory_lock)
 // #63: Business-Hour Blackout Window Checkpoint Scheduler, mTLS Zone CIDR Sharding & Four-Eyes Asset-Tag RBAC
 // SPDX-License-Identifier: MIT
@@ -114,7 +114,7 @@ func runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo() (bool, string) {
 	}
 	defer ln.Close()
 
-	const expUser = "spectre_ha"
+	const expUser = "deadhand_ha"
 	const expPass = "Sp3ctr3_HA_Scram#2026!"
 	scramSalt := []byte("0123456789abcdef")
 	const scramIters = 4096
@@ -287,7 +287,7 @@ func runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo() (bool, string) {
 
 		binary.BigEndian.PutUint32(code4[:], 0)
 		_ = pgWriteBackendFrameGo(conn, 'R', code4[:])
-		_ = pgWriteBackendFrameGo(conn, 'S', []byte("server_version\x0016.4 (SPECTRE-HA-Mock)\x00"))
+		_ = pgWriteBackendFrameGo(conn, 'S', []byte("server_version\x0016.4 (DEADHAND-HA-Mock)\x00"))
 		_ = pgWriteBackendFrameGo(conn, 'Z', []byte{'I'})
 
 		for {
@@ -330,7 +330,7 @@ func runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo() (bool, string) {
 			case strings.HasPrefix(sqlLow, "begin;"):
 				for _, lnSql := range strings.Split(sqlStr, "\n") {
 					lnTrim := strings.TrimSpace(lnSql)
-					if strings.HasPrefix(strings.ToLower(lnTrim), "insert into spectre_ha_state_store") {
+					if strings.HasPrefix(strings.ToLower(lnTrim), "insert into deadhand_ha_state_store") {
 						qParts := strings.Split(lnTrim, "'")
 						if len(qParts) >= 5 {
 							lockMu.Lock()
@@ -341,7 +341,7 @@ func runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo() (bool, string) {
 				}
 				_ = pgWriteBackendFrameGo(conn, 'C', []byte("COMMIT\x00"))
 				_ = pgWriteBackendFrameGo(conn, 'Z', []byte{'I'})
-			case strings.HasPrefix(sqlLow, "select row_key, payload_b64 from spectre_ha_state_store"):
+			case strings.HasPrefix(sqlLow, "select row_key, payload_b64 from deadhand_ha_state_store"):
 				var td bytes.Buffer
 				var c2 [2]byte
 				binary.BigEndian.PutUint16(c2[:], 2)
@@ -399,7 +399,7 @@ func runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo() (bool, string) {
 	}()
 
 	port := ln.Addr().(*net.TCPAddr).Port
-	goodDSN := fmt.Sprintf("postgresql://%s:%s@127.0.0.1:%d/spectre_ha?sslmode=verify-full", expUser, urlQuotePgPwGo(expPass), port)
+	goodDSN := fmt.Sprintf("postgresql://%s:%s@127.0.0.1:%d/deadhand_ha?sslmode=verify-full", expUser, urlQuotePgPwGo(expPass), port)
 
 	pingResp := RunPostgresWireRpcGo(PostgresWireRpcReqGo{
 		Action:    "ping_and_init",
@@ -439,7 +439,7 @@ func runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo() (bool, string) {
 		Action:    "exec",
 		DSN:       goodDSN,
 		RootCAPEM: caPem,
-		SQL:       "INSERT INTO spectre_ha_kv_bundles VALUES (1, 'FullSpectrumSieve', '127.0.0.1', 'READY', '{}', '2026-12-18');",
+		SQL:       "INSERT INTO deadhand_ha_kv_bundles VALUES (1, 'FullSpectrumSieve', '127.0.0.1', 'READY', '{}', '2026-12-18');",
 	})
 	if !ins.OK {
 		return false, "pg_insert_failed: " + ins.Error
@@ -448,7 +448,7 @@ func runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo() (bool, string) {
 		Action:    "query",
 		DSN:       goodDSN,
 		RootCAPEM: caPem,
-		SQL:       "SELECT project_name FROM spectre_ha_kv_bundles WHERE project_id = 1;",
+		SQL:       "SELECT project_name FROM deadhand_ha_kv_bundles WHERE project_id = 1;",
 	})
 	if !sel.OK || sel.QueryResult == nil || len(sel.QueryResult.Rows) != 1 || sel.QueryResult.Rows[0]["project_name"] != "FullSpectrumSieve" {
 		return false, fmt.Sprintf("pg_select_mismatch: %+v", sel)
@@ -474,7 +474,7 @@ func runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo() (bool, string) {
 	}
 
 	// Wrong password MUST fail closed via SCRAM-SHA-256 proof rejection
-	badPwDSN := fmt.Sprintf("postgresql://%s:WrongPassword123@127.0.0.1:%d/spectre_ha?sslmode=verify-full", expUser, port)
+	badPwDSN := fmt.Sprintf("postgresql://%s:WrongPassword123@127.0.0.1:%d/deadhand_ha?sslmode=verify-full", expUser, port)
 	badResp := RunPostgresWireRpcGo(PostgresWireRpcReqGo{Action: "ping_and_init", DSN: badPwDSN, RootCAPEM: caPem})
 	if badResp.OK {
 		return false, "pg_scram_accepted_wrong_password"
@@ -483,7 +483,7 @@ func runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo() (bool, string) {
 	// Unreachable host MUST fail closed immediately
 	deadResp := RunPostgresWireRpcGo(PostgresWireRpcReqGo{
 		Action:           "ping_and_init",
-		DSN:              "postgresql://u:p@127.0.0.1:1/spectre_ha?sslmode=require",
+		DSN:              "postgresql://u:p@127.0.0.1:1/deadhand_ha?sslmode=require",
 		ConnectTimeoutMs: 400,
 	})
 	if deadResp.OK {

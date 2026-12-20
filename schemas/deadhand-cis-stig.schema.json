@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/AmaQi701/spectre-recon/schemas/spectre-cis-stig.schema.json",
-  "title": "SPECTRE Declarative CIS Level-1/2 & DISA STIG Benchmark Pack Schema",
+  "$id": "https://github.com/perimeter-sec/deadhand/schemas/deadhand-cis-stig.schema.json",
+  "title": "DEADHAND Declarative CIS Level-1/2 & DISA STIG Benchmark Pack Schema",
   "type": "object",
   "required": ["schema", "abi", "spdx_license", "platforms", "total_controls", "controls_sha256", "controls"],
   "properties": {
-    "schema": { "const": "spectre.declarative.cis_stig.v1" },
+    "schema": { "const": "deadhand.declarative.cis_stig.v1" },
     "abi": { "type": "integer", "minimum": 1000 },
     "spdx_license": { "type": "string" },
     "provenance": { "type": "string" },

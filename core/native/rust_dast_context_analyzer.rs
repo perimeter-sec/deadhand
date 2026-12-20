@@ -1,4 +1,4 @@
-// SPECTRE Memory-Safe HTML5 & JS Output-Encoding Context Verifier (ABI=1000)
+// DEADHAND Memory-Safe HTML5 & JS Output-Encoding Context Verifier (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Replaces slow Python BeautifulSoup reflection checks with a single-pass lexical
 // state machine tracking HTML comments, non-executable JSON scripts (__NEXT_DATA__),

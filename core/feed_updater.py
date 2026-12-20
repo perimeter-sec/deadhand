@@ -1,9 +1,9 @@
 """
-SPECTRE Autonomous CISA KEV & Advisory Feed Synchronizer
+DEADHAND Autonomous CISA KEV & Advisory Feed Synchronizer
 ========================================================
 Maintains a local offline cache of the official CISA Known Exploited
 Vulnerabilities (KEV) catalog (`workspaces/cisa_kev_cache.json`) and enriches
-discovered CVE findings with active exploitation metadata so SPECTRE continues
+discovered CVE findings with active exploitation metadata so DEADHAND continues
 to receive threat-intelligence updates autonomously without external AI APIs.
 """
 
@@ -389,7 +389,7 @@ def enrich_project_findings_with_kev(
         if tags_to_add:
             db.upsert_finding(
                 project_id,
-                f.get("agent", "SPECTRE-Web"),
+                f.get("agent", "DEADHAND-Web"),
                 f["title"],
                 f.get("category", "Vulnerable & Outdated Components"),
                 f.get("severity", "High"),
@@ -415,7 +415,7 @@ BUILTIN_FEED_ED25519_PUBLIC_KEY_PEM = (
     "MCowBQYDK2VwAyEAPiai774TlYz3UN5dnVO4Sd3B0ZT2zmWbQ6DjGRvAy+Y=\n"
     "-----END PUBLIC KEY-----\n"
 )
-_SIGNED_FEED_DOMAIN_PREFIX = b"spectre-signed-feed-v1\n"
+_SIGNED_FEED_DOMAIN_PREFIX = b"deadhand-signed-feed-v1\n"
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 _HEX128_RE = re.compile(r"^[0-9a-f]{128}$", re.I)
 
@@ -489,7 +489,7 @@ def _load_ed25519_public_key(public_key_pem: str | bytes | Path | None) -> Ed255
 def sign_feed_bundle_ed25519(
     payload_obj: dict[str, Any],
     private_key_pem: str | bytes,
-    feed_id: str = "spectre-delta-v1",
+    feed_id: str = "deadhand-delta-v1",
     spdx_license: str = "CC-BY-4.0",
 ) -> dict[str, Any]:
     """Creates a canonical SHA-256 + Ed25519 signed delta-feed bundle envelope."""
@@ -510,7 +510,7 @@ def sign_feed_bundle_ed25519(
     msg = _SIGNED_FEED_DOMAIN_PREFIX + sha_hex.encode("ascii") + b"\n" + payload_bytes
     sig_hex = priv_k.sign(msg).hex()
     return {
-        "schema": "spectre-signed-feed-v1",
+        "schema": "deadhand-signed-feed-v1",
         "feed_id": str(feed_id),
         "timestamp": int(time.time()),
         "spdx_license": eff_spdx,
@@ -527,7 +527,7 @@ def verify_and_apply_signed_feed_bundle(
 ) -> dict[str, Any]:
     """
     Verifies Ed25519 signature + SHA-256 manifest digest on a delta-feed bundle and atomically
-    applies CVE / Distro LSC / CPE 2.3 records into `intel/spectre_intel.db` without compilers.
+    applies CVE / Distro LSC / CPE 2.3 records into `intel/deadhand_intel.db` without compilers.
     """
     pf = Path(bundle_path)
     pub_key = _load_ed25519_public_key(public_key_pem)
@@ -592,7 +592,7 @@ def verify_and_apply_signed_feed_bundle(
     if not isinstance(doc, dict):
         return {"ok": False, "verified": False, "applied": 0, "reason": "bundle_root_not_object"}
 
-    if "signature_ed25519" in doc or doc.get("schema") == "spectre-signed-feed-v1":
+    if "signature_ed25519" in doc or doc.get("schema") == "deadhand-signed-feed-v1":
         exp_sha = str(doc.get("payload_sha256") or "").strip().lower()
         sig_b = _decode_ed25519_sig_bytes(str(doc.get("signature_ed25519") or ""))
         if not _HEX64_RE.match(exp_sha) or sig_b is None:

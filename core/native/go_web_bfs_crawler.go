@@ -1,4 +1,4 @@
-// SPECTRE Standalone Go HTTP/2 Smart BFS Web, OpenAPI, GraphQL & Parameter Crawler (ABI=1000)
+// DEADHAND Standalone Go HTTP/2 Smart BFS Web, OpenAPI, GraphQL & Parameter Crawler (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Operates 100% standalone with zero external CLI tools (no katana/hakrawler/ffuf/arjun required).
 package main
@@ -403,9 +403,9 @@ func isHostInScopeWebBfsGo(hostRaw string, req *WebBfsCrawlRequest, baseHost str
 	return false
 }
 
-type spectrePslAdapterGo struct{}
+type deadhandPslAdapterGo struct{}
 
-func (spectrePslAdapterGo) PublicSuffix(domain string) string {
+func (deadhandPslAdapterGo) PublicSuffix(domain string) string {
 	d := strings.Trim(strings.ToLower(strings.TrimSpace(domain)), ".")
 	if d == "" {
 		return ""
@@ -420,11 +420,11 @@ func (spectrePslAdapterGo) PublicSuffix(domain string) string {
 	return parts[len(parts)-1]
 }
 
-func (spectrePslAdapterGo) String() string {
-	return "spectre-rodata-psl-v1"
+func (deadhandPslAdapterGo) String() string {
+	return "deadhand-rodata-psl-v1"
 }
 
-var SpectreCookieJarPslGo cookiejar.PublicSuffixList = spectrePslAdapterGo{}
+var DeadHandCookieJarPslGo cookiejar.PublicSuffixList = deadhandPslAdapterGo{}
 
 func newWebBfsHttpClientGo(req *WebBfsCrawlRequest, timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: timeout, KeepAlive: 10 * time.Second}
@@ -442,7 +442,7 @@ func newWebBfsHttpClientGo(req *WebBfsCrawlRequest, timeout time.Duration) *http
 		DialContext:           dialFn,
 	}
 	configureTransportProxyFailClosedGo(tr, req.ProxyURL)
-	jar, _ := cookiejar.New(&cookiejar.Options{PublicSuffixList: SpectreCookieJarPslGo})
+	jar, _ := cookiejar.New(&cookiejar.Options{PublicSuffixList: DeadHandCookieJarPslGo})
 	return &http.Client{
 		Transport: tr,
 		Jar:       jar,
@@ -493,7 +493,7 @@ func (st *webBfsState) fetchURL(method, targetURL string, reqBody []byte, ctype 
 	if err != nil {
 		return 0, nil, nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) SPECTRE-Audit/0.1.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) DEADHAND-Audit/0.1.0")
 	req.Header.Set("Accept", "text/html,application/json,application/xml;q=0.9,*/*;q=0.8")
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
@@ -541,8 +541,8 @@ func (st *webBfsState) cleanBaseRootURL() string {
 
 func (st *webBfsState) calibrateSoft200() {
 	baseR := st.cleanBaseRootURL()
-	u1 := baseR + "/spectre-cal-a-99182"
-	u2 := baseR + "/spectre-cal-b-44821"
+	u1 := baseR + "/deadhand-cal-a-99182"
+	u2 := baseR + "/deadhand-cal-b-44821"
 	sc1, _, b1, err1 := st.fetchURL("GET", u1, nil, "")
 	if err1 != nil || sc1 <= 0 {
 		return
@@ -1178,7 +1178,7 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 				if !isHTML && strings.HasPrefix(trimL, "ref: refs/") && len(trimL) < 160 {
 					st.recordDiscoveredURL(u, baseRoot, "GET", "go_vcs_audit", nil, 200, false)
 					st.addFinding(WebBfsFinding{
-						Module: "SPECTRE-Web (VCS-Audit)", Title: "Exposed Git Repository (/.git/HEAD)",
+						Module: "DEADHAND-Web (VCS-Audit)", Title: "Exposed Git Repository (/.git/HEAD)",
 						Category: "Information Disclosure", Severity: "High", CVSS: 7.5,
 						Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", CWE: "CWE-538",
 						Asset: u, Evidence: trimL,
@@ -1207,7 +1207,7 @@ func (st *webBfsState) probeActiveSurface(conc int) []string {
 							evSnip = truncateValidUTF8Go(evSnip, 120)
 						}
 						st.addFinding(WebBfsFinding{
-							Module: "SPECTRE-Web (Env-Audit)", Title: "Exposed Environment File (/.env)",
+							Module: "DEADHAND-Web (Env-Audit)", Title: "Exposed Environment File (/.env)",
 							Category: "Critical Secret Exposure", Severity: "Critical", CVSS: 9.1,
 							Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", CWE: "CWE-200",
 							Asset: u, Evidence: evSnip,
@@ -1272,7 +1272,7 @@ func (st *webBfsState) probeGraphQLIntrospection() {
 				sample = sample[:10]
 			}
 			st.addFinding(WebBfsFinding{
-				Module: "SPECTRE-Schema (GraphQL)", Title: fmt.Sprintf("GraphQL Introspection Enabled (%s)", gu),
+				Module: "DEADHAND-Schema (GraphQL)", Title: fmt.Sprintf("GraphQL Introspection Enabled (%s)", gu),
 				Category: "API Schema Exposure", Severity: "Medium", CVSS: 5.3,
 				Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", CWE: "CWE-200",
 				Asset: gu, Evidence: fmt.Sprintf("Discovered %d GraphQL types: %s", len(typeNames), strings.Join(sample, ", ")),

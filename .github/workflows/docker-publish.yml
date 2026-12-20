@@ -1,4 +1,4 @@
-name: SPECTRE Rootless Multi-Arch GHCR Container Publish
+name: DEADHAND Rootless Multi-Arch GHCR Container Publish
 
 on:
   push:
@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Build and verify rootless SPECTRE OCI image
+      - name: Build and verify rootless DEADHAND OCI image
         env:
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}

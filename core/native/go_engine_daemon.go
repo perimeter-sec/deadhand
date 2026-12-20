@@ -1,6 +1,6 @@
-// SPECTRE Native Persistent Engine Daemon, Unified HostKB & RFC 6298 Congestion Scheduler (ABI=1000)
+// DEADHAND Native Persistent Engine Daemon, Unified HostKB & RFC 6298 Congestion Scheduler (ABI=1000)
 // SPDX-License-Identifier: MIT
-// Linux Abstract Namespace AF_UNIX (@spectre_engine_...) or 0600 UDS RPC server with
+// Linux Abstract Namespace AF_UNIX (@deadhand_engine_...) or 0600 UDS RPC server with
 // kernel SO_PEERCRED UID verification, constant-time session token handshake,
 // unified per-host KB, RFC 6298 SRTT/RTTVAR adaptive timeout clamping, and non_simult_ports semaphores.
 package main
@@ -1059,7 +1059,7 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		}
 		return marshalRpcSuccessGo(req.ID, map[string]any{
 			"abi":                1000,
-			"engine":             "spectre-go-engine-daemon",
+			"engine":             "deadhand-go-engine-daemon",
 			"ipc":                ipcVal,
 			"socket_addr":        srv.socketAddr,
 			"pid":                os.Getpid(),

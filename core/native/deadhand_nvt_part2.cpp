@@ -1,12 +1,12 @@
 //go:build ignore
-// SPECTRE C++17 ABI v1000 Static .rodata Shard 2
+// DEADHAND C++17 ABI v1000 Static .rodata Shard 2
 // SPDX-License-Identifier: MIT
-#include "spectre_nvt_rodata.hpp"
+#include "deadhand_nvt_rodata.hpp"
 #include <algorithm>
 #include <cstring>
 #include <mutex>
 #include <vector>
-namespace spectre_rodata {
+namespace deadhand_rodata {
 static const NativeNvtSpec kNativeNvtPart2[] = {
     {
         "NVT-KEV-CVE-2024-50302",
@@ -6699,4 +6699,4 @@ const NativeNvtSpec* lookup_nvt_part2(const char* nvt_id) {
     }
     return nullptr;
 }
-} // namespace spectre_rodata
+} // namespace deadhand_rodata

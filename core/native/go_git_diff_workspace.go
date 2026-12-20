@@ -1,4 +1,4 @@
-// SPECTRE Pure-Go Native Git Object-Store & Worktree Differential Resolver (ABI=1000)
+// DEADHAND Pure-Go Native Git Object-Store & Worktree Differential Resolver (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Resolves Git refs (HEAD, HEAD~N, branches, tags, packed-refs, commit SHAs, base..target)
 // and computes changed files directly from .git loose/packed objects without spawning `git`.

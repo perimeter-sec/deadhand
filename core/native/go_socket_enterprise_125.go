@@ -1,4 +1,4 @@
-// SPECTRE Enterprise 125-Protocol Read-Only Socket & UDP Posture Verifiers (ABI=1000)
+// DEADHAND Enterprise 125-Protocol Read-Only Socket & UDP Posture Verifiers (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Expands sovereign active protocol coverage from 101 to 125 protocols (110 TCP + 15 UDP):
 // DICOM (104/11112), BGP-4 (179), LPD (515), RTSP (554), VMware Authd (902), HL7 MLLP (2575),
@@ -64,7 +64,7 @@ func buildDicomAssociateRqPduGo() []byte {
 	pduBody := make([]byte, 68+len(variableItems))
 	binary.BigEndian.PutUint16(pduBody[0:2], 0x0001)
 	copy(pduBody[4:20], []byte("ANY-SCP         "))
-	copy(pduBody[20:36], []byte("SPECTRE-AUDIT   "))
+	copy(pduBody[20:36], []byte("DEADHAND-AUDIT  "))
 	copy(pduBody[68:], variableItems)
 
 	pdu := make([]byte, 6+len(pduBody))
@@ -150,7 +150,7 @@ func verifyDicomSocketGo(host string, disp string, port int, cp int, tms int) *S
 
 func verifyHl7MllpSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
-	hl7Msg := "\x0bMSH|^~\\&|SPECTRE|AUDIT|HIS|FACILITY|20260101000000||QRY^A19|SPCT01|P|2.5\r\x1c\r"
+	hl7Msg := "\x0bMSH|^~\\&|DEADHAND|AUDIT|HIS|FACILITY|20260101000000||QRY^A19|DHND01|P|2.5\r\x1c\r"
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte(hl7Msg)}, tms, false, false)
 	if err != nil || len(raw) < 16 {
 		return nil
@@ -477,7 +477,7 @@ func verifyIntelAmtSocketGo(host string, disp string, port int, cp int, tms int)
 
 func verifyRtspSocketGo(host string, disp string, port int, cp int, tms int) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
-	req := []byte("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: SPECTRE-Audit/0.1.0\r\n\r\n")
+	req := []byte("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: DEADHAND-Audit/0.1.0\r\n\r\n")
 	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{req}, tms, false, false)
 	if err != nil || !bytes.HasPrefix(raw, []byte("RTSP/1.0 ")) {
 		return nil
@@ -954,7 +954,7 @@ func runEnterprise125ProtocolsWireCheckGo() (bool, string) {
 			body := make([]byte, 68+len(item50))
 			binary.BigEndian.PutUint16(body[0:2], 1)
 			copy(body[4:20], []byte("ORTHANC         "))
-			copy(body[20:36], []byte("SPECTRE-AUDIT   "))
+			copy(body[20:36], []byte("DEADHAND-AUDIT  "))
 			copy(body[68:], item50)
 			ac := make([]byte, 6+len(body))
 			ac[0] = 0x02
@@ -983,7 +983,7 @@ func runEnterprise125ProtocolsWireCheckGo() (bool, string) {
 		buf := make([]byte, 256)
 		n, _ := c.Read(buf)
 		if n > 10 && buf[0] == 0x0B {
-			_, _ = c.Write([]byte("\x0bMSH|^~\\&|HIS|HOSP|SPECTRE|AUDIT|20260101||ACK|1|P|2.5\rMSA|AA|SPCT01\r\x1c\r"))
+			_, _ = c.Write([]byte("\x0bMSH|^~\\&|HIS|HOSP|DEADHAND|AUDIT|20260101||ACK|1|P|2.5\rMSA|AA|DHND01\r\x1c\r"))
 		}
 	}()
 	rHl7 := verifyHl7MllpSocketGo("127.0.0.1", "his01.corp.local", 2575, lnHl7.Addr().(*net.TCPAddr).Port, 1500)

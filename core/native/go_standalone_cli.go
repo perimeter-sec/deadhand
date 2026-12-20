@@ -1,7 +1,7 @@
-// SPECTRE Zero-Python Standalone Static Go CLI & Direct SQLite3 B-Tree Reader (v0.1.0, ABI=1000, CGO=0)
+// DEADHAND Zero-Python Standalone Static Go CLI & Direct SQLite3 B-Tree Reader (v0.1.0, ABI=1000, CGO=0)
 // SPDX-License-Identifier: MIT
 // Provides human-friendly subcommands (`doctor`, `oci`, `scan`, `bola`, `version`, `help`) and reads
-// canonical `intel/spectre_intel.db` ("SQLite format 3\x00" B-Tree index & table pages) directly via
+// canonical `intel/deadhand_intel.db` ("SQLite format 3\x00" B-Tree index & table pages) directly via
 // pure-Go `io.ReaderAt` page seeks with O(log N) lookup, < 35 MB RSS, zero CGO, and zero Python dependency.
 package main
 
@@ -745,34 +745,34 @@ func resolveDefaultIntelDbPathGo(explicit string) string {
 	if strings.TrimSpace(explicit) != "" {
 		return strings.TrimSpace(explicit)
 	}
-	if envP := strings.TrimSpace(os.Getenv("SPECTRE_INTEL_DB")); envP != "" {
+	if envP := strings.TrimSpace(os.Getenv("DEADHAND_INTEL_DB")); envP != "" {
 		return envP
 	}
 	var cands []string
 	if exeP, err := os.Executable(); err == nil {
 		exeDir := filepath.Dir(exeP)
 		cands = append(cands,
-			filepath.Join(exeDir, "..", "..", "intel", "spectre_intel.db"),
-			filepath.Join(exeDir, "intel", "spectre_intel.db"),
-			filepath.Join(exeDir, "..", "share", "spectre", "intel", "spectre_intel.db"),
+			filepath.Join(exeDir, "..", "..", "intel", "deadhand_intel.db"),
+			filepath.Join(exeDir, "intel", "deadhand_intel.db"),
+			filepath.Join(exeDir, "..", "share", "deadhand", "intel", "deadhand_intel.db"),
 		)
 	}
 	if wd, err := os.Getwd(); err == nil {
-		cands = append(cands, filepath.Join(wd, "intel", "spectre_intel.db"))
+		cands = append(cands, filepath.Join(wd, "intel", "deadhand_intel.db"))
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		cands = append(cands,
-			filepath.Join(home, ".local", "share", "spectre", "intel", "spectre_intel.db"),
-			filepath.Join(home, ".local", "share", "spectre-recon", "intel", "spectre_intel.db"),
+			filepath.Join(home, ".local", "share", "deadhand", "intel", "deadhand_intel.db"),
+			filepath.Join(home, ".local", "share", "deadhand", "intel", "deadhand_intel.db"),
 		)
 	}
-	cands = append(cands, "/opt/spectre/intel/spectre_intel.db")
+	cands = append(cands, "/opt/deadhand/intel/deadhand_intel.db")
 	for _, c := range cands {
 		if fi, err := os.Stat(c); err == nil && fi.Mode().IsRegular() {
 			return filepath.Clean(c)
 		}
 	}
-	return "intel/spectre_intel.db"
+	return "intel/deadhand_intel.db"
 }
 
 func debCharOrderGo(ch int) int {
@@ -1070,7 +1070,7 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 	}
 	defer rd.Close()
 
-	var cat OciArchiveInspectReportGo
+	var cat OciArchiveIndeadhandportGo
 	trimmed := strings.TrimSpace(target)
 	lowTrim := strings.ToLower(trimmed)
 	isLocalOciTar := false
@@ -1088,7 +1088,7 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 		} else if strings.HasPrefix(lowTrim, "oci-registry://") {
 			ref = "oci://" + ref[15:]
 		}
-		cat = InspectOciRegistryGo(OciRegistryInspectReqGo{
+		cat = InspectOciRegistryGo(OciRegistryIndeadhandqGo{
 			ImageRef:     ref,
 			ProxyURL:     proxyURL,
 			VerifyTLS:    !insecureHTTP,
@@ -1096,7 +1096,7 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 			TimeoutMs:    15000,
 		})
 	} else {
-		cat = InspectOciArchiveGo(OciArchiveInspectReqGo{ArchivePath: trimmed})
+		cat = InspectOciArchiveGo(OciArchiveIndeadhandqGo{ArchivePath: trimmed})
 	}
 	if !cat.OK {
 		return nil, fmt.Errorf("oci_catalog_failed: %s", cat.Error)
@@ -1305,7 +1305,7 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 	runtime.ReadMemStats(&ms)
 	return &StandaloneOciAuditReportGo{
 		ABI:             1000,
-		Engine:          "spectre-go-standalone-cgo0",
+		Engine:          "deadhand-go-standalone-cgo0",
 		IntelFormat:     "SQLite format 3 B-Tree (pure-Go io.ReaderAt O(log N) index seek)",
 		IntelDBPath:     dbPath,
 		Target:          trimmed,
@@ -1380,15 +1380,15 @@ func compareSemverSimpleGo(ver, minV, maxV string) bool {
 }
 
 func printStandaloneHelpGo() {
-	fmt.Println("SPECTRE v0.1.0 Standalone Zero-Python Static Security Engine (ABI=1000, CGO_ENABLED=0)")
+	fmt.Println("DEADHAND v0.1.0 Standalone Zero-Python Static Security Engine (ABI=1000, CGO_ENABLED=0)")
 	fmt.Println("Usage:")
-	fmt.Println("  spectre-core audit <target | --manifest FILE> [--bola-mode readonly] [--proxy url] [--json]")
-	fmt.Println("  spectre-core doctor [--intel-db path] [--json]")
-	fmt.Println("  spectre-core oci <image.tar | oci://registry/repo:tag> [--intel-db path] [--sarif out.sarif] [--sbom out.cdx.json] [--json]")
-	fmt.Println("  spectre-core scan <host_or_url> [--ports 22,80,443,6379] [--proxy url] [--sarif out.sarif] [--json]")
-	fmt.Println("  spectre-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--proxy url] [--sarif out.sarif] [--json]")
-	fmt.Println("  spectre-core sync-db [--url <bundle.sqlite.gz>] [--intel-db dest] [--sha256 hex] [--proxy url] [--json]")
-	fmt.Println("  spectre-core bundle-db [--intel-db src] --out <spectre-intel-db.sqlite.gz> [--json]")
+	fmt.Println("  deadhand-core audit <target | --manifest FILE> [--bola-mode readonly] [--proxy url] [--json]")
+	fmt.Println("  deadhand-core doctor [--intel-db path] [--json]")
+	fmt.Println("  deadhand-core oci <image.tar | oci://registry/repo:tag> [--intel-db path] [--sarif out.sarif] [--sbom out.cdx.json] [--json]")
+	fmt.Println("  deadhand-core scan <host_or_url> [--ports 22,80,443,6379] [--proxy url] [--sarif out.sarif] [--json]")
+	fmt.Println("  deadhand-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--proxy url] [--sarif out.sarif] [--json]")
+	fmt.Println("  deadhand-core sync-db [--url <bundle.sqlite.gz>] [--intel-db dest] [--sha256 hex] [--proxy url] [--json]")
+	fmt.Println("  deadhand-core bundle-db [--intel-db src] --out <deadhand-intel-db.sqlite.gz> [--json]")
 }
 
 type standaloneSieveManifestGo struct {
@@ -1586,11 +1586,11 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		printStandaloneHelpGo()
 		return true
 	case "version":
-		fmt.Println("SPECTRE Standalone Go Core v0.1.0 (ABI=1000, CGO_ENABLED=0, Zero-Python)")
+		fmt.Println("DEADHAND Standalone Go Core v0.1.0 (ABI=1000, CGO_ENABLED=0, Zero-Python)")
 		return true
 	case "doctor":
 		fs := flag.NewFlagSet("doctor", flag.ExitOnError)
-		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db SQLite3 B-Tree")
+		dbFlag := fs.String("intel-db", "", "Path to deadhand_intel.db SQLite3 B-Tree")
 		asJson := fs.Bool("json", false, "Output JSON diagnostics")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		dbPath := resolveDefaultIntelDbPathGo(*dbFlag)
@@ -1636,7 +1636,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			fmt.Println(string(b))
 		} else {
 			fmt.Printf(
-				"SPECTRE_GO_STANDALONE_DOCTOR_OK | Version=0.1.0 | ABI=1000 | CGO=0 | PythonRequired=false "+
+				"DEADHAND_GO_STANDALONE_DOCTOR_OK | Version=0.1.0 | ABI=1000 | CGO=0 | PythonRequired=false "+
 					"| Format=SQLite3-BTree-Direct | Pages=%d | IntelDB=%d | NotusLSC=%d | WinMsrcLSC=%d "+
 					"| DefensiveMitNVTs=%d | IndexProbe=%d | Sockets=%s | MemMB=%.2f\n",
 				rd.totalPages, totalRecs, manifests["distro_lsc_advisories"],
@@ -1647,7 +1647,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 
 	case "oci":
 		fs := flag.NewFlagSet("oci", flag.ExitOnError)
-		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db SQLite3 B-Tree")
+		dbFlag := fs.String("intel-db", "", "Path to deadhand_intel.db SQLite3 B-Tree")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
 		insec := fs.Bool("insecure", false, "Skip TLS verification for local registry")
 		sarifOut := fs.String("sarif", "", "Optional OASIS SARIF 2.1.0 output path (or '-')")
@@ -1659,7 +1659,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			target = fs.Arg(0)
 		}
 		if target == "" {
-			fmt.Fprintln(os.Stderr, "Usage: spectre-core oci <archive.tar | oci://image:tag> [--sarif out.sarif] [--sbom out.cdx.json] [--json]")
+			fmt.Fprintln(os.Stderr, "Usage: deadhand-core oci <archive.tar | oci://image:tag> [--sarif out.sarif] [--sbom out.cdx.json] [--json]")
 			os.Exit(2)
 		}
 		rep, err := auditOciStandaloneGo(target, *dbFlag, *pxFlag, *insec)
@@ -1682,7 +1682,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Println(string(b))
 		} else {
-			fmt.Printf("SPECTRE Zero-Python OCI Container Audit (v0.1.0, CGO=0)\n")
+			fmt.Printf("DEADHAND Zero-Python OCI Container Audit (v0.1.0, CGO=0)\n")
 			fmt.Printf("  Target      : %s\n", rep.Target)
 			fmt.Printf("  Intel DB    : %s (%s)\n", rep.IntelDBPath, rep.IntelFormat)
 			fmt.Printf("  Distro / OS : %s (Layers=%d, Packages=%d, Deps=%d, RunsAsRoot=%v)\n",
@@ -1709,7 +1709,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 	case "scan":
 		fs := flag.NewFlagSet("scan", flag.ExitOnError)
 		portsStr := fs.String("ports", "22,80,443,6379,5432,3306,9200", "Comma-separated TCP ports")
-		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db")
+		dbFlag := fs.String("intel-db", "", "Path to deadhand_intel.db")
 		plugDir := fs.String("plugins-dir", "", "Optional YAML plugins directory")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
 		tMs := fs.Int("timeout-ms", 2500, "Probe timeout in milliseconds")
@@ -1717,7 +1717,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		asJson := fs.Bool("json", false, "Emit JSON report")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		if fs.NArg() < 1 {
-			fmt.Fprintln(os.Stderr, "Usage: spectre-core scan <host_or_url> [--ports 22,80,443] [--json]")
+			fmt.Fprintln(os.Stderr, "Usage: deadhand-core scan <host_or_url> [--ports 22,80,443] [--json]")
 			os.Exit(2)
 		}
 		rawTarget := strings.TrimSpace(fs.Arg(0))
@@ -1764,7 +1764,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		}
 		outObj := map[string]any{
 			"abi":             1000,
-			"engine":          "spectre-go-standalone-cgo0",
+			"engine":          "deadhand-go-standalone-cgo0",
 			"target":          rawTarget,
 			"socket_findings": sockHits,
 			"web_findings":    nvtFindings,
@@ -1780,7 +1780,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			b, _ := json.MarshalIndent(outObj, "", "  ")
 			fmt.Println(string(b))
 		} else {
-			fmt.Printf("SPECTRE Standalone Scan: target=%s | socket_findings=%d | web_nvt_findings=%d\n",
+			fmt.Printf("DEADHAND Standalone Scan: target=%s | socket_findings=%d | web_nvt_findings=%d\n",
 				rawTarget, len(sockHits), len(nvtFindings))
 			for _, sf := range sockHits {
 				fmt.Printf("  [SOCKET %s:%d] %s (%s)\n", hostOnly, sf.Port, sf.Title, sf.Severity)
@@ -1803,7 +1803,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		asJson := fs.Bool("json", false, "Emit JSON report")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		if strings.TrimSpace(*uFlag) == "" {
-			fmt.Fprintln(os.Stderr, "Usage: spectre-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--sarif out.sarif] [--json]")
+			fmt.Fprintln(os.Stderr, "Usage: deadhand-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--sarif out.sarif] [--json]")
 			os.Exit(2)
 		}
 		rep, err := RunLiveBolaReplayGo(&LiveBolaReplayRequestGo{
@@ -1829,7 +1829,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Println(string(b))
 		} else {
-			fmt.Printf("SPECTRE Standalone BOLA Differential Check: %s %s\n", rep.Method, rep.URL)
+			fmt.Printf("DEADHAND Standalone BOLA Differential Check: %s %s\n", rep.Method, rep.URL)
 			fmt.Printf("  Role-A HTTP %d | Role-B HTTP %d | Findings=%d\n",
 				rep.RoleAStatus, rep.RoleBStatus, len(rep.Findings))
 			for _, f := range rep.Findings {
@@ -1840,13 +1840,13 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 
 	case "bundle-db":
 		fs := flag.NewFlagSet("bundle-db", flag.ExitOnError)
-		dbFlag := fs.String("intel-db", "", "Source spectre_intel.db SQLite3 B-Tree")
+		dbFlag := fs.String("intel-db", "", "Source deadhand_intel.db SQLite3 B-Tree")
 		dbAlias := fs.String("db", "", "Alias for --intel-db")
 		outFlag := fs.String("out", "", "Destination .sqlite.gz path")
 		asJson := fs.Bool("json", false, "Emit JSON report")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		if strings.TrimSpace(*outFlag) == "" {
-			fmt.Fprintln(os.Stderr, "Usage: spectre-core bundle-db [--intel-db src] --out <spectre-intel-db.sqlite.gz>")
+			fmt.Fprintln(os.Stderr, "Usage: deadhand-core bundle-db [--intel-db src] --out <deadhand-intel-db.sqlite.gz>")
 			os.Exit(2)
 		}
 		effSrcDb := *dbFlag
@@ -1862,7 +1862,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Println(string(b))
 		} else {
-			fmt.Printf("SPECTRE_DB_BUNDLE_OK | Bundle=%s | CompressedMB=%.2f | RawMB=%.2f | SHA256=%s | Records=%d\n",
+			fmt.Printf("DEADHAND_DB_BUNDLE_OK | Bundle=%s | CompressedMB=%.2f | RawMB=%.2f | SHA256=%s | Records=%d\n",
 				rep.BundlePath, float64(rep.CompressedBytes)/(1024*1024),
 				float64(rep.RawBytes)/(1024*1024), rep.CompressedSHA256, rep.TotalRecords)
 		}
@@ -1871,7 +1871,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 	case "sync-db":
 		fs := flag.NewFlagSet("sync-db", flag.ExitOnError)
 		urlFlag := fs.String("url", "", "Threat-Intel DB .sqlite.gz URL")
-		dbFlag := fs.String("intel-db", "", "Destination spectre_intel.db path")
+		dbFlag := fs.String("intel-db", "", "Destination deadhand_intel.db path")
 		dbAlias := fs.String("db", "", "Alias for --intel-db")
 		shaFlag := fs.String("sha256", "", "Expected 64-hex SHA-256 of .sqlite.gz bundle")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
@@ -1899,7 +1899,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			b, _ := json.MarshalIndent(rep, "", "  ")
 			fmt.Println(string(b))
 		} else {
-			fmt.Printf("SPECTRE_SYNC_DB_OK | Dest=%s | Pages=%d | Records=%d | NotusLSC=%d | DefensiveMitNVTs=%d | SHA256=%s\n",
+			fmt.Printf("DEADHAND_SYNC_DB_OK | Dest=%s | Pages=%d | Records=%d | NotusLSC=%d | DefensiveMitNVTs=%d | SHA256=%s\n",
 				rep.DestDBPath, rep.TotalPages, rep.TotalRecords,
 				rep.NotusLSCRows, rep.DefensiveMitNVTs, rep.CompressedSHA256)
 		}
@@ -1913,7 +1913,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		roleB := fs.String("role-b", "", "Optional Role-B Authorization header")
 		adminHdr := fs.String("auth-admin", "", "Optional Admin Authorization header")
 		portsStr := fs.String("ports", "22,80,443,6379,5432,3306,9200", "Comma-separated TCP ports")
-		dbFlag := fs.String("intel-db", "", "Path to spectre_intel.db")
+		dbFlag := fs.String("intel-db", "", "Path to deadhand_intel.db")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
 		insecAudit := fs.Bool("insecure", false, "Allow HTTP/unverified TLS for local test OCI registries")
 		tMs := fs.Int("timeout-ms", 2500, "Probe timeout in milliseconds")
@@ -1926,7 +1926,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			rawTarget = strings.TrimSpace(fs.Arg(0))
 		}
 		if rawTarget == "" {
-			fmt.Fprintln(os.Stderr, "Usage: spectre-core audit <target | --manifest spectre.yaml> [--bola-mode readonly] [--json]")
+			fmt.Fprintln(os.Stderr, "Usage: deadhand-core audit <target | --manifest deadhand.yaml> [--bola-mode readonly] [--json]")
 			os.Exit(2)
 		}
 		setSocketProxyUrlGo(*pxFlag)
@@ -1941,7 +1941,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		}
 		reportMap := map[string]any{
 			"abi":       1000,
-			"engine":    "spectre-go-unified-sieve-cgo0",
+			"engine":    "deadhand-go-unified-sieve-cgo0",
 			"target":    rawTarget,
 			"bola_mode": normalizeBolaModeGo(*bolaMode),
 			"ok":        true,
@@ -2203,7 +2203,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			b, _ := json.MarshalIndent(reportMap, "", "  ")
 			fmt.Println(string(b))
 		} else {
-			fmt.Printf("SPECTRE Unified Sieve Audit: target=%s | layers=%s | bola_mode=%s\n",
+			fmt.Printf("DEADHAND Unified Sieve Audit: target=%s | layers=%s | bola_mode=%s\n",
 				rawTarget, strings.Join(layersExecuted, ","), normalizeBolaModeGo(*bolaMode))
 		}
 		return true

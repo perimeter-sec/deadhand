@@ -1,4 +1,4 @@
-// SPECTRE Native Go Schema, GraphQL, Proxy Route & DNS Posture Checks (ABI=1000)
+// DEADHAND Native Go Schema, GraphQL, Proxy Route & DNS Posture Checks (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -44,18 +44,18 @@ func (e *webPostureBatchEngine) auditProxyNormalizationGo(
 		homeLen = len(rootCap)
 		homeHash = fullSha256HexGo(rootCap)
 	}
-	aclCal, hasAclCal := e.calibrateDualPathGo(baseURL, "/spectre-acl-nonexistent-91827", "/spectre-acl-nonexistent-44821")
-	_, _, bNf := e.fetchGo(true, "GET", baseURL+"/spectre-acl-nonexistent-91827", nil, nil, 32768)
+	aclCal, hasAclCal := e.calibrateDualPathGo(baseURL, "/deadhand-acl-nonexistent-91827", "/deadhand-acl-nonexistent-44821")
+	_, _, bNf := e.fetchGo(true, "GET", baseURL+"/deadhand-acl-nonexistent-91827", nil, nil, 32768)
 	nfHash := fullSha256HexGo(bNf)
 
 	stCalX, _, _ := e.fetchGo(
 		true, "GET", baseURL,
-		map[string]string{"X-Original-URL": "/spectre-acl-nonexistent-91827"}, nil, 8192,
+		map[string]string{"X-Original-URL": "/deadhand-acl-nonexistent-91827"}, nil, 8192,
 	)
 	supportsXOrig := stCalX == 400 || stCalX == 403 || stCalX == 404
 	stCalRw, _, _ := e.fetchGo(
 		true, "GET", baseURL,
-		map[string]string{"X-Rewrite-URL": "/spectre-acl-nonexistent-91827"}, nil, 8192,
+		map[string]string{"X-Rewrite-URL": "/deadhand-acl-nonexistent-91827"}, nil, 8192,
 	)
 	supportsXRewrite := stCalRw == 400 || stCalRw == 403 || stCalRw == 404
 
@@ -127,7 +127,7 @@ func (e *webPostureBatchEngine) auditProxyNormalizationGo(
 					absIntGo(len(bP)-baseBlockLen) > 25 &&
 					(homeLen < 0 || absIntGo(len(bP)-homeLen) > homeTol) {
 					e.addFindingGo(WebPostureFindingGo{
-						Agent:       "SPECTRE-Web",
+						Agent:       "DEADHAND-Web",
 						Title:       fmt.Sprintf("[CONFIRMED] Reverse-Proxy ACL Normalization Discrepancy (%s)", path),
 						Category:    "Broken Access Control",
 						Severity:    "High",
@@ -234,7 +234,7 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 					mutEv = fmt.Sprintf(" | Privileged Mutations (%d): %s", len(privMuts), strings.Join(shownM, ", "))
 				}
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Web (GraphQL-Introspect)",
+					Agent:       "DEADHAND-Web (GraphQL-Introspect)",
 					Title:       fmt.Sprintf("[CONFIRMED] GraphQL Introspection Enabled%s (%s)", titleSuffix, gp),
 					Category:    "API Schema Disclosure",
 					Severity:    sevI,
@@ -255,7 +255,7 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 		sIde := string(bIde)
 		if stIde == 200 && (strings.Contains(sIde, "GraphiQL") || strings.Contains(sIde, "GraphQL Playground") || strings.Contains(sIde, "Apollo Sandbox")) {
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web (GraphQL-IDE)",
+				Agent:       "DEADHAND-Web (GraphQL-IDE)",
 				Title:       fmt.Sprintf("[CONFIRMED] Exposed Interactive GraphQL IDE in Production (%s)", gp),
 				Category:    "Debug / Development Interface Exposure",
 				Severity:    "Low",
@@ -303,7 +303,7 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 					if allData {
 						batchReported = true
 						e.addFindingGo(WebPostureFindingGo{
-							Agent:       "SPECTRE-Schema (GraphQL-Audit)",
+							Agent:       "DEADHAND-Schema (GraphQL-Audit)",
 							Title:       fmt.Sprintf("[CONFIRMED] GraphQL Array Query Batching Enabled (%s)", netloc),
 							Category:    "GraphQL Rate-Limit / DoS Posture",
 							Severity:    "Medium",
@@ -334,7 +334,7 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 						if ok01 && ok16 && len(dMap) >= 16 {
 							aliasReported = true
 							e.addFindingGo(WebPostureFindingGo{
-								Agent:       "SPECTRE-Schema (GraphQL-Audit)",
+								Agent:       "DEADHAND-Schema (GraphQL-Audit)",
 								Title:       fmt.Sprintf("[CONFIRMED] GraphQL Field Alias Amplification Permitted (%s)", netloc),
 								Category:    "GraphQL Rate-Limit / DoS Posture",
 								Severity:    "Medium",
@@ -366,7 +366,7 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 				shownF = shownF[:18]
 			}
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web (GraphQL-Suggest)",
+				Agent:       "DEADHAND-Web (GraphQL-Suggest)",
 				Title:       fmt.Sprintf("[CONFIRMED] GraphQL Schema Leaked via Field Suggestions (%s)", gp),
 				Category:    "API Schema Disclosure",
 				Severity:    "Medium",
@@ -518,7 +518,7 @@ func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPost
 		for _, tx := range mTxts {
 			if strings.Contains(strings.ToLower(tx), "v=sts") {
 				e.addTaskLogGo(WebPostureTaskLogGo{
-					Agent:   "SPECTRE-Intel",
+					Agent:   "DEADHAND-Intel",
 					Tool:    "mta_sts",
 					Status:  "COMPLETED",
 					Command: apex,
@@ -579,7 +579,7 @@ func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPost
 			dmDisp = "NONE"
 		}
 		e.addFindingGo(WebPostureFindingGo{
-			Agent:       "SPECTRE-Protocol (Mail-DNS-Auditor)",
+			Agent:       "DEADHAND-Protocol (Mail-DNS-Auditor)",
 			Title:       fmt.Sprintf("Mail Authentication & SPF/DMARC Policy Weaknesses (%s)", apex),
 			Category:    "Email Infrastructure Security (RFC-7208)",
 			Severity:    sev,
@@ -624,7 +624,7 @@ func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPost
 		}
 		if isNx {
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Protocol (DNS-CNAME)",
+				Agent:       "DEADHAND-Protocol (DNS-CNAME)",
 				Title:       fmt.Sprintf("[CONFIRMED] Dangling DNS CNAME Pointing to NXDOMAIN (%s)", dom),
 				Category:    "Subdomain CNAME Misconfiguration",
 				Severity:    "High",
@@ -643,7 +643,7 @@ func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPost
 		if e.proxyURL == "" && !e.hasProxy {
 			if hit := VerifyDanglingCnameTakeoverWithProxyGo(dom, cn, false, 2000, e.proxyURL); hit != nil {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Protocol (DNS-CNAME)",
+					Agent:       "DEADHAND-Protocol (DNS-CNAME)",
 					Title:       fmt.Sprintf("[CONFIRMED] Unclaimed Cloud CNAME Resource (%s)", dom),
 					Category:    "Subdomain CNAME Misconfiguration",
 					Severity:    "High",
@@ -677,7 +677,7 @@ func (e *webPostureBatchEngine) runApexDnsSuiteGo(apexDomain string, hd *WebPost
 		dnssecDisp = "Enabled"
 	}
 	e.addTaskLogGo(WebPostureTaskLogGo{
-		Agent:   "SPECTRE-Intel",
+		Agent:   "DEADHAND-Intel",
 		Tool:    "dns_caa_dnssec",
 		Status:  "COMPLETED",
 		Command: apex,

@@ -1,8 +1,8 @@
 """
-SPECTRE v0.1.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
+DEADHAND v0.1.0 Offline Threat Intelligence, SecLists & Clean-Room NVT Pack Engine
 =================================================================================
 Compiles and queries a 100% copyright-clean offline intelligence pack (`intel/`):
-  1. `intel/spectre_intel.db` (SQLite WAL B-Tree: KEV/CVE, IEEE OUI, Mozilla PSL, IANA Ports, Favicon MMH3, Tech Fingerprints)
+  1. `intel/deadhand_intel.db` (SQLite WAL B-Tree: KEV/CVE, IEEE OUI, Mozilla PSL, IANA Ports, Favicon MMH3, Tech Fingerprints)
   2. `intel/wordlists/` (MIT License — SecLists Discovery curated offline wordlists)
   3. `intel/cleanroom_kev_nvt_pack.json` (`1,250` Clean-Room KB-Gated Declarative HTTP NVTs)
 """
@@ -29,7 +29,7 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 
 def _resolve_intel_dir(root_dir: Path) -> Path:
     base_intel = root_dir / "intel"
-    if (base_intel / "spectre_intel.db").is_file():
+    if (base_intel / "deadhand_intel.db").is_file():
         return base_intel
     if os.access(root_dir, os.W_OK) and (not base_intel.exists() or os.access(base_intel, os.W_OK)):
         return base_intel
@@ -37,7 +37,7 @@ def _resolve_intel_dir(root_dir: Path) -> Path:
 
 
 INTEL_DIR = _resolve_intel_dir(ROOT_DIR)
-INTEL_DB_PATH = INTEL_DIR / "spectre_intel.db"
+INTEL_DB_PATH = INTEL_DIR / "deadhand_intel.db"
 INTEL_WORDLISTS_DIR = INTEL_DIR / "wordlists"
 INTEL_NVT_PACK_PATH = INTEL_DIR / "cleanroom_kev_nvt_pack.json"
 INTEL_OSV_STREAM_PATH = INTEL_DIR / "cleanroom_osv_nvd_stream.tsv"
@@ -62,7 +62,7 @@ APPROVED_SPDX_LICENSES: frozenset[str] = frozenset({
     "CC-BY-4.0",
     "MPL-2.0",
     "Public-Registry-Data",
-    "SPECTRE-Clean-Room",
+    "DEADHAND-Clean-Room",
 })
 
 FORBIDDEN_SPDX_LICENSES: frozenset[str] = frozenset({
@@ -125,7 +125,7 @@ def _finalize_intel_db_delete_mode(conn: sqlite3.Connection) -> None:
 
 
 def normalize_intel_db_journal_mode(db_path: Path | None = None) -> tuple[int, int]:
-    """Ensures `spectre_intel.db` uses `[1, 1]` rollback-journal header so rootless RO mounts & Go B-Tree readers succeed."""
+    """Ensures `deadhand_intel.db` uses `[1, 1]` rollback-journal header so rootless RO mounts & Go B-Tree readers succeed."""
     global _INTEL_DB_GEN
     target_db = Path(db_path) if db_path is not None else INTEL_DB_PATH
     if not target_db.is_file() or target_db.is_symlink():
@@ -838,7 +838,7 @@ def _sha256_file(path: Path) -> str:
 def _compile_seclists_wordlists(out_dir: Path) -> dict[str, tuple[int, str, str]]:
     """
     Compiles deduplicated MIT-licensed SecLists Discovery wordlists into `intel/wordlists/`.
-    Uses the native Go concurrent Goroutine indexer (`spectre-intel-indexer`) when available.
+    Uses the native Go concurrent Goroutine indexer (`deadhand-intel-indexer`) when available.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     go_idx = get_go_indexer_bin()
@@ -887,7 +887,7 @@ def _compile_seclists_wordlists(out_dir: Path) -> dict[str, tuple[int, str, str]
     manifest_stats["wordlist_subdomains"] = (
         len(subs),
         _sha256_file(sub_pf),
-        "SecLists/Discovery/DNS (MIT)" if used_sec_dns else "SPECTRE-Builtin-Seed (MIT)",
+        "SecLists/Discovery/DNS (MIT)" if used_sec_dns else "DEADHAND-Builtin-Seed (MIT)",
     )
 
     # 2. Web Content & Backup Paths
@@ -917,7 +917,7 @@ def _compile_seclists_wordlists(out_dir: Path) -> dict[str, tuple[int, str, str]
     manifest_stats["wordlist_web_paths"] = (
         len(paths),
         _sha256_file(web_pf),
-        "SecLists/Discovery/Web-Content (MIT)" if used_sec_web else "SPECTRE-Builtin-Seed (MIT)",
+        "SecLists/Discovery/Web-Content (MIT)" if used_sec_web else "DEADHAND-Builtin-Seed (MIT)",
     )
 
     # 3. API & HTTP Parameter Names
@@ -942,7 +942,7 @@ def _compile_seclists_wordlists(out_dir: Path) -> dict[str, tuple[int, str, str]
     manifest_stats["wordlist_api_params"] = (
         len(params),
         _sha256_file(prm_pf),
-        "SecLists/ParamMiner+Variables (MIT)" if used_sec_pm else "SPECTRE-Builtin-Seed (MIT)",
+        "SecLists/ParamMiner+Variables (MIT)" if used_sec_pm else "DEADHAND-Builtin-Seed (MIT)",
     )
     return manifest_stats
 
@@ -1272,16 +1272,16 @@ def _populate_registries_into_db(
     manifests = [
         ("cisa_kev_nvd_osv_cves", "US-Gov-Public-Domain", "CISA KEV (17 U.S.C. 105) + NVD 2.0 CPEMatch + OSV Advisories", cve_count, hashlib.sha256(str(cve_count).encode()).hexdigest(), built_ts),
         ("distro_lsc_advisories", "CC-BY-4.0", "12-OS Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/RHEL/SUSE/Oracle/Amazon/Wolfi/FreeBSD/macOS)", max(1, distro_lsc_cnt), hashlib.sha256(str(distro_lsc_cnt).encode()).hexdigest(), built_ts),
-        ("software_cpe_aliases", "SPECTRE-Clean-Room", "Dual Vendor+Product 3rd-Party Installed Software -> CPE 2.3 Alias Registry", sw_alias_cnt, hashlib.sha256(str(sw_alias_cnt).encode()).hexdigest(), built_ts),
-        ("protocol_cpe_extractors", "SPECTRE-Clean-Room", "5,000+ Multi-Protocol Service Banner, TLS, SNMP & HTTP -> NIST CPE 2.3 B-Tree Extractors", proto_cpe_cnt, hashlib.sha256(str(proto_cpe_cnt).encode()).hexdigest(), built_ts),
+        ("software_cpe_aliases", "DEADHAND-Clean-Room", "Dual Vendor+Product 3rd-Party Installed Software -> CPE 2.3 Alias Registry", sw_alias_cnt, hashlib.sha256(str(sw_alias_cnt).encode()).hexdigest(), built_ts),
+        ("protocol_cpe_extractors", "DEADHAND-Clean-Room", "5,000+ Multi-Protocol Service Banner, TLS, SNMP & HTTP -> NIST CPE 2.3 B-Tree Extractors", proto_cpe_cnt, hashlib.sha256(str(proto_cpe_cnt).encode()).hexdigest(), built_ts),
         ("windows_msrc_lsc", "US-Gov-Public-Domain", "CISA KEV + Microsoft MSRC CVRF v3.0 Build.UBR & KB Supersedence B-Tree", win_msrc_cnt, hashlib.sha256(str(win_msrc_cnt).encode()).hexdigest(), built_ts),
         ("netos_psirt_lsc", "US-Gov-Public-Domain", "CISA KEV + Vendor CSAF 2.0 & NVD Train-Scoped Network OS PSIRT B-Tree", netos_psirt_cnt, hashlib.sha256(str(netos_psirt_cnt).encode()).hexdigest(), built_ts),
         ("ieee_oui_vendors", "Public-Registry-Data", "/usr/share/ieee-data (MA-L/MA-M/MA-S)" if used_ieee else "Builtin-OUI", len(oui_rows), hashlib.sha256(str(len(oui_rows)).encode()).hexdigest(), built_ts),
         ("mozilla_public_suffix", "MPL-2.0", "/usr/share/publicsuffix/public_suffix_list.dat" if used_psl else "Builtin-PSL", len(psl_rows), hashlib.sha256(str(len(psl_rows)).encode()).hexdigest(), built_ts),
         ("iana_service_ports", "Public-Registry-Data", "/etc/services (IANA Registry)", len(iana_rows), hashlib.sha256(str(len(iana_rows)).encode()).hexdigest(), built_ts),
-        ("favicon_mmh3_catalog", "SPECTRE-Clean-Room", "SPECTRE Shodan-Compatible MMH3 Catalog", len(EXTENDED_FAVICON_MMH3), hashlib.sha256(str(len(EXTENDED_FAVICON_MMH3)).encode()).hexdigest(), built_ts),
-        ("tech_fingerprints", "SPECTRE-Clean-Room", "SPECTRE Clean-Room HTTP/DOM CPE 2.3 Signatures", len(CLEANROOM_TECH_SIGNATURES), hashlib.sha256(str(len(CLEANROOM_TECH_SIGNATURES)).encode()).hexdigest(), built_ts),
-        ("cleanroom_kev_nvts", "SPECTRE-Clean-Room", "Synthesized KB-Gated CISA KEV NVTs", nvt_count, _sha256_file(nvt_path), built_ts),
+        ("favicon_mmh3_catalog", "DEADHAND-Clean-Room", "DEADHAND Shodan-Compatible MMH3 Catalog", len(EXTENDED_FAVICON_MMH3), hashlib.sha256(str(len(EXTENDED_FAVICON_MMH3)).encode()).hexdigest(), built_ts),
+        ("tech_fingerprints", "DEADHAND-Clean-Room", "DEADHAND Clean-Room HTTP/DOM CPE 2.3 Signatures", len(CLEANROOM_TECH_SIGNATURES), hashlib.sha256(str(len(CLEANROOM_TECH_SIGNATURES)).encode()).hexdigest(), built_ts),
+        ("cleanroom_kev_nvts", "DEADHAND-Clean-Room", "Synthesized KB-Gated CISA KEV NVTs", nvt_count, _sha256_file(nvt_path), built_ts),
     ]
     if mit_nvt_cnt > 0 and INTEL_DEFENSIVE_MIT_NVTS_PATH.is_file():
         manifests.append((
@@ -1328,7 +1328,7 @@ def build_offline_intel_pack(
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
         _atomic_write_nofollow_intel(
             target_nvt,
-            json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
+            json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "DEADHAND-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
         )
 
         _close_tls_ro_intel_conn()
@@ -1554,7 +1554,7 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
         kev_nvts = generate_cleanroom_kev_nvts(kev_vulns, limit=1750)
         _atomic_write_nofollow_intel(
             INTEL_NVT_PACK_PATH,
-            json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "SPECTRE-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
+            json.dumps({"pack_schema": 3, "nvt_engine_v": 3, "license": "DEADHAND-Clean-Room", "rules": kev_nvts}, indent=2, ensure_ascii=False),
         )
         with contextlib.suppress(OSError):
             st2 = INTEL_NVT_PACK_PATH.stat()
@@ -1580,7 +1580,7 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
 
 
 def ensure_offline_intel_pack() -> Path:
-    """Ensures `intel/spectre_intel.db`, CSAF MSRC/PSIRT B-Trees, wordlists, and `intel/cleanroom_kev_nvt_pack.json` exist on disk without overwriting a synced B-Tree DB."""
+    """Ensures `intel/deadhand_intel.db`, CSAF MSRC/PSIRT B-Trees, wordlists, and `intel/cleanroom_kev_nvt_pack.json` exist on disk without overwriting a synced B-Tree DB."""
     if not INTEL_DB_PATH.is_file():
         build_offline_intel_pack()
     else:
@@ -2041,7 +2041,7 @@ def _seed_12os_and_software_aliases_tables(conn: sqlite3.Connection) -> tuple[in
     alias_tuples = [
         (
             aid, v_toks, p_toks, ex_toks, b_pfxs, cv, cp,
-            f"cpe:2.3:a:{cv}:{cp}:*:*:*:*:*:*:*:*", os_sc, "SPECTRE-Clean-Room",
+            f"cpe:2.3:a:{cv}:{cp}:*:*:*:*:*:*:*:*", os_sc, "DEADHAND-Clean-Room",
         )
         for (aid, v_toks, p_toks, ex_toks, b_pfxs, cv, cp, os_sc) in _CLEANROOM_SOFTWARE_CPE_ALIASES
     ]
@@ -2104,7 +2104,7 @@ def _refresh_12os_and_software_aliases_if_empty() -> None:
             conn.executemany(
                 "INSERT OR REPLACE INTO dataset_manifest VALUES (?,?,?,?,?,?)",
                 [
-                    ("software_cpe_aliases", "SPECTRE-Clean-Room", "Dual Vendor+Product 3rd-Party Installed Software -> CPE 2.3 Alias Registry", sw_tot, hashlib.sha256(str(sw_tot).encode()).hexdigest(), bts),
+                    ("software_cpe_aliases", "DEADHAND-Clean-Room", "Dual Vendor+Product 3rd-Party Installed Software -> CPE 2.3 Alias Registry", sw_tot, hashlib.sha256(str(sw_tot).encode()).hexdigest(), bts),
                     ("distro_lsc_advisories", "CC-BY-4.0", "12-OS Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/RHEL/SUSE/Oracle/Amazon/Wolfi/FreeBSD/macOS)", max(1, d_tot), hashlib.sha256(str(d_tot).encode()).hexdigest(), bts),
                 ],
             )
@@ -2221,18 +2221,18 @@ def _seed_protocol_cpe_extractors_table(conn: sqlite3.Connection) -> int:
             rows[eid] = (eid, proto, field, mt[:96], pt, cv, cp, cpe_t, spdx)
 
     for pr, fld, mtok, pt, cv, cp in _CLEANROOM_125_PROTO_CPE_SEEDS:
-        _add_ext(pr, fld, mtok, pt, cv, cp, "SPECTRE-Clean-Room")
+        _add_ext(pr, fld, mtok, pt, cv, cp, "DEADHAND-Clean-Room")
 
     for ts in CLEANROOM_TECH_SIGNATURES:
         cpe_u = str(ts.get("cpe23") or "").strip().lower()
         segs = cpe_u.split(":")
         if len(segs) >= 5 and segs[0] == "cpe" and segs[1] == "2.3":
             nm_l = str(ts.get("name") or segs[4]).strip().lower()
-            _add_ext("http", str(ts.get("source") or "header"), nm_l, segs[2], segs[3], segs[4], "SPECTRE-Clean-Room")
+            _add_ext("http", str(ts.get("source") or "header"), nm_l, segs[2], segs[3], segs[4], "DEADHAND-Clean-Room")
 
     for (_aid, _vt, _pt, _ex, _bp, cv, cp, _os) in _CLEANROOM_SOFTWARE_CPE_ALIASES:
         tok_s = cp.replace("_", " ").strip() if cv == cp else f"{cv} {cp}".replace("_", " ").strip()
-        _add_ext("lsc-software", "display_name", tok_s, "a", cv, cp, "SPECTRE-Clean-Room")
+        _add_ext("lsc-software", "display_name", tok_s, "a", cv, cp, "DEADHAND-Clean-Room")
 
     with contextlib.suppress(Exception):
         for vnd, os_fam in conn.execute("SELECT DISTINCT vendor, os_family FROM netos_psirt_lsc"):
@@ -2318,7 +2318,7 @@ def _refresh_protocol_cpe_extractors_if_empty() -> None:
                 "INSERT OR REPLACE INTO dataset_manifest VALUES (?,?,?,?,?,?)",
                 (
                     "protocol_cpe_extractors",
-                    "SPECTRE-Clean-Room",
+                    "DEADHAND-Clean-Room",
                     "5,000+ Multi-Protocol Service Banner, TLS, SNMP & HTTP -> NIST CPE 2.3 B-Tree Extractors",
                     tot,
                     hashlib.sha256(str(tot).encode()).hexdigest(),
@@ -2408,7 +2408,7 @@ def sync_cleanroom_feeds_via_go(
     ecosystems: str = "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Wolfi,Bitnami,Linux,GitHub Actions",
     proxy_url: str = "",
 ) -> dict[str, Any]:
-    """Streams official OpenSSF/OSV + CISA KEV advisories via Go and rebuilds `intel/spectre_intel.db`."""
+    """Streams official OpenSSF/OSV + CISA KEV advisories via Go and rebuilds `intel/deadhand_intel.db`."""
     from core.native_bridge import fast_go_sync_feeds
     sync_meta = fast_go_sync_feeds(str(INTEL_OSV_STREAM_PATH), ecosystems=ecosystems, proxy_url=proxy_url) or {"synced": 0}
     st = build_offline_intel_pack()
@@ -2671,7 +2671,7 @@ def query_offline_sca_advisories(
     deps: list[tuple[str, str, str]],
     db_path: Path | None = None,
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
-    """Queries `intel/spectre_intel.db` B-Tree (`idx_cve_eco_pkg_ci`) for SemVer-verified package CVEs."""
+    """Queries `intel/deadhand_intel.db` B-Tree (`idx_cve_eco_pkg_ci`) for SemVer-verified package CVEs."""
     if not deps:
         return {}
     target_db = db_path or ensure_offline_intel_pack()
@@ -2768,7 +2768,7 @@ def query_offline_cpe_advisories(
     banner_context: str = "",
     max_results: int = 5,
 ) -> list[dict[str, Any]]:
-    """Queries `intel/spectre_intel.db` B-Tree (`idx_cve_cpe23` / `idx_cve_eco_pkg_ci`) with strict SemVer & distro-backport QoD."""
+    """Queries `intel/deadhand_intel.db` B-Tree (`idx_cve_cpe23` / `idx_cve_eco_pkg_ci`) with strict SemVer & distro-backport QoD."""
     v_str = str(version or "").strip()
     p_raw = str(product or "").strip().lower()
     vend_raw = str(vendor or "").strip().lower()
@@ -2899,7 +2899,7 @@ def query_offline_distro_advisories(
     pkgs: dict[str, str] | list[tuple[str, ...]] | tuple[tuple[str, ...], ...],
     db_path: Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Queries `intel/spectre_intel.db` B-Tree with dpkg `Source:` / apk `o:` normalization and evaluates via Rust FFI."""
+    """Queries `intel/deadhand_intel.db` B-Tree with dpkg `Source:` / apk `o:` normalization and evaluates via Rust FFI."""
     if not distro_id or not pkgs:
         return []
     target_db = db_path or ensure_offline_intel_pack()
@@ -3175,7 +3175,7 @@ def get_offline_wordlist(kind: str = "subdomains", limit: int = 5000) -> list[st
 
 
 def verify_spdx_compliance(db_path: Path | None = None) -> list[str]:
-    """Verifies 100% SPDX license cleanliness across `THIRD_PARTY_LICENSES.md` and `spectre_intel.db`."""
+    """Verifies 100% SPDX license cleanliness across `THIRD_PARTY_LICENSES.md` and `deadhand_intel.db`."""
     errors: list[str] = []
     if not LICENSES_MANIFEST_PATH.is_file():
         errors.append("[LICENSE_MISSING] THIRD_PARTY_LICENSES.md missing from project root")

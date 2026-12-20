@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
 version: "14.1"
-description: "SPECTRE 49-Module Sovereign Polyglot Native Capability Registry"
+description: "DEADHAND 49-Module Sovereign Polyglot Native Capability Registry"
 
 tools:
   # 1. PASSIVE EASM & OSINT CORRELATION (6 MODULES)
-  - id: spectre_osint_mesh
+  - id: deadhand_osint_mesh
     name: "1.1 Multi-Source Passive CT & OSINT Mesh"
     stage: "1_passive_easm_osint"
     binary: "builtin"
@@ -14,7 +14,7 @@ tools:
     description: "8 ta global passiv CT va OSINT bazadan subdomenlarni parallel yig'ish"
     command_template: "native:osint_mesh {domain}"
 
-  - id: spectre_passive_pivot_graph
+  - id: deadhand_passive_pivot_graph
     name: "1.2 Passive OSINT & Direct-Origin Pivot Graph"
     stage: "1_passive_easm_osint"
     binary: "builtin"
@@ -23,7 +23,7 @@ tools:
     description: "CDN ortidagi to'g'ridan-to'g'ri Origin IP va tarmoq bog'lamalarini passiv ajratish"
     command_template: "native:go_osint_pivot {domain}"
 
-  - id: spectre_ct_san_correlator
+  - id: deadhand_ct_san_correlator
     name: "1.3 X.509 Certificate Transparency & SAN Harvester"
     stage: "1_passive_easm_osint"
     binary: "builtin"
@@ -32,7 +32,7 @@ tools:
     description: "TLS sertifikatlarining Subject Alternative Name (SAN) yozuvlaridan subdomen yig'ish"
     command_template: "native:go_tls_san {domain}"
 
-  - id: spectre_spf_mx_correlator
+  - id: deadhand_spf_mx_correlator
     name: "1.4 Mail Infrastructure (SPF/MX/DMARC/MTA-STS) Mapper"
     stage: "1_passive_easm_osint"
     binary: "builtin"
@@ -41,7 +41,7 @@ tools:
     description: "SPF include, MX, DMARC va MTA-STS yozuvlaridan korporativ pochta yuzasini aniqlash"
     command_template: "native:go_mail_posture {domain}"
 
-  - id: spectre_asn_org_mapper
+  - id: deadhand_asn_org_mapper
     name: "1.5 Autonomous System (ASN) & Direct-Origin Classifier"
     stage: "1_passive_easm_osint"
     binary: "builtin"
@@ -50,7 +50,7 @@ tools:
     description: "Mozilla PSL va CIDR jadvallari asosida CDN Anycast hamda Origin ISP ni farqlash"
     command_template: "native:go_asn_classifier {domain}"
 
-  - id: spectre_contact_osint
+  - id: deadhand_contact_osint
     name: "1.6 Passive Corporate Contact & Metadata Harvester"
     stage: "1_passive_easm_osint"
     binary: "builtin"
@@ -60,7 +60,7 @@ tools:
     command_template: "native:passive_contact_osint {domain}"
 
   # 2. WIRE DNS & ZONE TOPOLOGY (7 MODULES)
-  - id: spectre_dns_resolver
+  - id: deadhand_dns_resolver
     name: "2.1 High-Concurrency Wire DNS & SecLists Resolver"
     stage: "2_dns_wire_topology"
     binary: "builtin"
@@ -70,7 +70,7 @@ tools:
     description: "RFC 1035 simli A/AAAA/CNAME/TXT/NS/SOA resolver va MIT SecLists lug'at qidiruvi"
     command_template: "native:go_recon_dns {domain}"
 
-  - id: spectre_dns_wildcard_shield
+  - id: deadhand_dns_wildcard_shield
     name: "2.2 Multi-Probe Wildcard & Sinkhole DNS Filter"
     stage: "2_dns_wire_topology"
     binary: "builtin"
@@ -79,7 +79,7 @@ tools:
     description: "Wildcard va sinkhole DNS javoblarini avtomatik aniqlab yolg'on xostlarni tozalash"
     command_template: "native:go_wildcard_shield {domain}"
 
-  - id: spectre_dns_permutation
+  - id: deadhand_dns_permutation
     name: "2.3 Environment & Role Subdomain Permutation Engine"
     stage: "2_dns_wire_topology"
     binary: "builtin"
@@ -88,7 +88,7 @@ tools:
     description: "Topilgan subdomenlar asosida dev/stage/api/portal/sso kombinatsiyalarini tekshirish"
     command_template: "native:go_dns_permutation {domain}"
 
-  - id: spectre_dns_axfr_verifier
+  - id: deadhand_dns_axfr_verifier
     name: "2.4 RFC 5936 TCP DNS Zone Transfer (AXFR) Verifier"
     stage: "2_dns_wire_topology"
     binary: "builtin"
@@ -97,7 +97,7 @@ tools:
     description: "Vakolatli NS serverlarda ochiq qolgan TCP AXFR zona ko'chirish xavfini tekshirish"
     command_template: "native:go_dns_axfr {domain}"
 
-  - id: spectre_cname_takeover
+  - id: deadhand_cname_takeover
     name: "2.5 Dangling CNAME & Subdomain Takeover Verifier"
     stage: "2_dns_wire_topology"
     binary: "builtin"
@@ -106,7 +106,7 @@ tools:
     description: "RCODE=3 NXDOMAIN va bulut provayder imzolari orqali uzilgan CNAME yozuvlarini tasdiqlash"
     command_template: "native:go_cname_takeover {domain}"
 
-  - id: spectre_ptr_reverse_sweep
+  - id: deadhand_ptr_reverse_sweep
     name: "2.6 Reverse PTR & Dual-Stack IPv6 (AAAA) Discovery"
     stage: "2_dns_wire_topology"
     binary: "builtin"
@@ -115,7 +115,7 @@ tools:
     description: "Origin IP qo'shnilari uchun teskari PTR va IPv6 AAAA yozuvlarini simli tekshirish"
     command_template: "native:go_ptr_ipv6 {domain}"
 
-  - id: spectre_dnssec_caa_posture
+  - id: deadhand_dnssec_caa_posture
     name: "2.7 DNSKEY / DNSSEC & RFC 8659 CAA Policy Verifier"
     stage: "2_dns_wire_topology"
     binary: "builtin"
@@ -125,7 +125,7 @@ tools:
     command_template: "native:go_dnssec_caa {domain}"
 
   # 3. TRANSPORT, SOCKET & DIRECTORY POSTURE (8 MODULES)
-  - id: spectre_tls_asn_intel
+  - id: deadhand_tls_asn_intel
     name: "3.1 X.509 TLS 1.0-1.3 Chain, Cipher & ALPN Auditor"
     stage: "3_transport_socket_lsc"
     binary: "builtin"
@@ -135,16 +135,16 @@ tools:
     description: "Sertifikat muddati, SAN-mismatch, RSA kalit uzunligi, TLSv1.0/1.1 shifri va ALPN tekshiruvi"
     command_template: "native:go_tls_posture {domain}"
 
-  - id: spectre_epoll_portscan
+  - id: deadhand_epoll_portscan
     name: "3.2 C++17 Linux epoll Multi-Host & CIDR TCP Prober"
     stage: "3_transport_socket_lsc"
     binary: "builtin"
-    kernel: "C++17 (libspectre_accel.so)"
+    kernel: "C++17 (libdeadhand_accel.so)"
     enabled: true
     description: "Top 150 korporativ TCP portni C++17 non-blocking epoll va SYN-canary himoyasi bilan aniqlash"
     command_template: "native:cpp_epoll_tcp {domain}"
 
-  - id: spectre_udp_datagram_prober
+  - id: deadhand_udp_datagram_prober
     name: "3.3 C++17/Go Non-Root 9-Protocol UDP Service Verifier"
     stage: "3_transport_socket_lsc"
     binary: "builtin"
@@ -153,7 +153,7 @@ tools:
     description: "SNMPv2c, IPMI Cipher-0, NTP, Memcached, IKEv2, TFTP, CoAP, mDNS va SSDP UDP tekshiruvi"
     command_template: "native:udp_wire_probe {domain}"
 
-  - id: spectre_proto_demux
+  - id: deadhand_proto_demux
     name: "3.4 2-Phase Port-Agnostic TLS & 83-Protocol Socket Demux"
     stage: "3_transport_socket_lsc"
     binary: "builtin"
@@ -162,7 +162,7 @@ tools:
     description: "Nostandart portlarda dinamik TLS/cleartext ajratish va 83 ta TCP protokol verifikatori"
     command_template: "native:go_service_demux {domain}"
 
-  - id: spectre_cidr_aggregator
+  - id: deadhand_cidr_aggregator
     name: "3.5 In-Memory /24 CIDR & Shared-Backend Aggregator"
     stage: "3_transport_socket_lsc"
     binary: "builtin"
@@ -171,7 +171,7 @@ tools:
     description: "Origin IP va /24 CIDR subnet klasterlarini xotirada yig'ish va backend guruhlash"
     command_template: "native:cidr_aggregate {subnet}"
 
-  - id: spectre_smb_ssh_wire
+  - id: deadhand_smb_ssh_wire
     name: "3.6 SMBv2/v3 Signing, NTLMSSP & SSH Strict-KEX Verifier"
     stage: "3_transport_socket_lsc"
     binary: "builtin"
@@ -180,7 +180,7 @@ tools:
     description: "445-port SMB imzo talabi, NTLMSSP atributlari va 22-port SSH Strict-KEX (CVE-2023-48795) auditi"
     command_template: "native:go_smb_ssh_wire {ip}"
 
-  - id: spectre_kerberos_kdc_wire
+  - id: deadhand_kerberos_kdc_wire
     name: "3.7 Kerberos v5 KDC AS-REQ Pre-Auth Wire Verifier"
     stage: "3_transport_socket_lsc"
     binary: "builtin"
@@ -189,7 +189,7 @@ tools:
     description: "88-port Kerberos KDC realm va AS-REQ pre-authentication holatini read-only tekshirish"
     command_template: "native:go_kerberos_kdc {ip}"
 
-  - id: spectre_ldap_posture
+  - id: deadhand_ldap_posture
     name: "3.8 RFC 4511 ASN.1 BER Active Directory & ADCS Auditor"
     stage: "3_transport_socket_lsc"
     binary: "builtin"
@@ -199,7 +199,7 @@ tools:
     command_template: "native:go_ldap_posture {domain}"
 
   # 4. WEB PROBING & CPE FINGERPRINTING (6 MODULES)
-  - id: spectre_http_prober
+  - id: deadhand_http_prober
     name: "4.1 Parallel HTTP/2 Prober & Parking-Stub Isolator"
     stage: "4_web_cpe_fingerprinting"
     binary: "builtin"
@@ -209,7 +209,7 @@ tools:
     description: "Standart va 32+ nostandart veb-portlarni tekshirish hamda bo'sh hosting parking sahifalarni ajratish"
     command_template: "native:go_http_probe {target_url}"
 
-  - id: spectre_cpe_fingerprinter
+  - id: deadhand_cpe_fingerprinter
     name: "4.2 6-Signal NIST CPE 2.3 (681-Product) Tech Consolidator"
     stage: "4_web_cpe_fingerprinting"
     binary: "builtin"
@@ -218,7 +218,7 @@ tools:
     description: "Header, cookie, DOM, script va banner signallari asosida aniq CPE 2.3 va SemVer aniqlash"
     command_template: "native:rust_cpe_consolidate {target_url}"
 
-  - id: spectre_cdn_waf_classifier
+  - id: deadhand_cdn_waf_classifier
     name: "4.3 Edge CDN, WAF & Direct-Origin Exposure Classifier"
     stage: "4_web_cpe_fingerprinting"
     binary: "builtin"
@@ -227,16 +227,16 @@ tools:
     description: "Cloudflare, Akamai, Fastly, Imperva, CloudFront va WAF himoyasidan chetda qolgan Origin xostlarni topish"
     command_template: "native:go_waf_classifier {target_url}"
 
-  - id: spectre_favicon_mmh3
+  - id: deadhand_favicon_mmh3
     name: "4.4 C++17 MurmurHash3 (540-Sig) Favicon Origin Pivot"
     stage: "4_web_cpe_fingerprinting"
     binary: "builtin"
-    kernel: "C++17 (libspectre_accel.so)"
+    kernel: "C++17 (libdeadhand_accel.so)"
     enabled: true
     description: "Favicon MMH3 .rodata imzolari orqali yashirin boshqaruv panellari va Origin IP mosligini tekshirish"
     command_template: "native:cpp_favicon_mmh3 {target_url}"
 
-  - id: spectre_vhost_hunter
+  - id: deadhand_vhost_hunter
     name: "4.5 Dual-Baseline VirtualHost & SNI Origin Unmasker"
     stage: "4_web_cpe_fingerprinting"
     binary: "builtin"
@@ -245,17 +245,17 @@ tools:
     description: "Origin IP serverlarda ommaviy DNS da ko'rinmaydigan ichki VirtualHost konfiguratsiyalarini aniqlash"
     command_template: "native:go_vhost_hunter {target_url}"
 
-  - id: spectre_dom_cluster_dedup
+  - id: deadhand_dom_cluster_dedup
     name: "4.6 C++17 Structural-Hash DOM Clone Deduplicator"
     stage: "4_web_cpe_fingerprinting"
     binary: "builtin"
-    kernel: "C++17 (spectre_structural_hash)"
+    kernel: "C++17 (deadhand_structural_hash)"
     enabled: true
     description: "Bir xil DOM skeletiga ega klon subdomenlarni guruhlab takroriy so'rovlarni kesish"
     command_template: "native:cpp_dom_cluster {target_url}"
 
   # 5. CRAWLING, SCHEMA & ROUTE DISCOVERY (8 MODULES)
-  - id: spectre_http2_bfs
+  - id: deadhand_http2_bfs
     name: "5.1 Go HTTP/2 Depth-3 BFS Crawler & Sitemap Cartographer"
     stage: "5_crawl_schema_discovery"
     binary: "builtin"
@@ -264,7 +264,7 @@ tools:
     description: "Chuqurlik 3 gacha HTTP/2 BFS indeksatsiya, robots.txt, sitemap.xml va formalarni yig'ish"
     command_template: "native:go_http2_bfs {target_url}"
 
-  - id: spectre_archive_cdx
+  - id: deadhand_archive_cdx
     name: "5.2 Historical CDX Archive & Ghost API Liveness Verifier"
     stage: "5_crawl_schema_discovery"
     binary: "builtin"
@@ -274,7 +274,7 @@ tools:
     description: "Tarixiy CDX arxiv yo'llarini yig'ish va unutilgan (Ghost/v0/v1) API endpointlarni tiriklikka tekshirish"
     command_template: "native:go_archive_cdx {domain}"
 
-  - id: spectre_openapi_schema
+  - id: deadhand_openapi_schema
     name: "5.3 OpenAPI / Swagger / Spectral Schema & Shadow API Auditor"
     stage: "5_crawl_schema_discovery"
     binary: "builtin"
@@ -284,7 +284,7 @@ tools:
     description: "OpenAPI v2/v3 sxemalarini tiklash, Spectral qoidalari (CWE-915/319) va himoyasiz mutatsiya yo'llari auditi"
     command_template: "native:go_openapi_schema {target_url}"
 
-  - id: spectre_graphql_posture
+  - id: deadhand_graphql_posture
     name: "5.4 GraphQL Introspection & 16-Alias Cost Verifier"
     stage: "5_crawl_schema_discovery"
     binary: "builtin"
@@ -293,7 +293,7 @@ tools:
     description: "GraphQL sxema ochiqligi, maydon tavsiyalari va 16-alias so'rov kuchaytirish (CWE-770) tekshiruvi"
     command_template: "native:go_graphql_posture {target_url}"
 
-  - id: spectre_route_cataloger
+  - id: deadhand_route_cataloger
     name: "5.5 Universal Catch-All Calibrated Route Cataloger"
     stage: "5_crawl_schema_discovery"
     binary: "builtin"
@@ -302,7 +302,7 @@ tools:
     description: "200..405 Dual-Baseline catch-all kalibratsiyasi va SecLists lug'ati asosida marshrut kashfiyoti"
     command_template: "native:go_route_cataloger {target_url}"
 
-  - id: spectre_config_artifact_verifier
+  - id: deadhand_config_artifact_verifier
     name: "5.6 Diagnostic, Backup & VCS Artifact Exposure Verifier"
     stage: "5_crawl_schema_discovery"
     binary: "builtin"
@@ -311,7 +311,7 @@ tools:
     description: "MIME va strukturaviy xesh tekshiruvi bilan .env, .git, actuator, metrics va backup fayllarni tasdiqlash"
     command_template: "native:go_config_verifier {target_url}"
 
-  - id: spectre_param_miner
+  - id: deadhand_param_miner
     name: "5.7 Chunked Binary-Split GET/JSON Parameter Schema Miner"
     stage: "5_crawl_schema_discovery"
     binary: "builtin"
@@ -320,7 +320,7 @@ tools:
     description: "Bo'laklangan ikkilik qidiruv (chunkSz=12) orqali yashirin reaktiv GET va JSON parametrlarini topish"
     command_template: "native:go_param_bisect {target_url}"
 
-  - id: spectre_dom_route_lexer
+  - id: deadhand_dom_route_lexer
     name: "5.8 Rust HTML5 DOM, SRI, Lazy-Chunk & WASM Route Extractor"
     stage: "5_crawl_schema_discovery"
     binary: "builtin"
@@ -330,7 +330,7 @@ tools:
     command_template: "native:rust_dom_route_lexer {target_url}"
 
   # 6. ACTIVE POSTURE, NVT & STATEFUL AUTHZ (7 MODULES)
-  - id: spectre_js_ast_intel
+  - id: deadhand_js_ast_intel
     name: "6.1 JS Bundle, SourceMap (.js.map) & DTO Bridge Deconstructor"
     stage: "6_active_posture_authz"
     binary: "builtin"
@@ -340,7 +340,7 @@ tools:
     description: "JS string deobfuskatsiyasi, .js.map tiklash, DOM sinklar va fetch/axios DTO maydonlarini ajratish"
     command_template: "native:rust_js_deconstructor {target_url}"
 
-  - id: spectre_cloud_storage
+  - id: deadhand_cloud_storage
     name: "6.2 Multi-Cloud Storage Bucket (S3/Azure/GCP) ACL Verifier"
     stage: "6_active_posture_authz"
     binary: "builtin"
@@ -349,7 +349,7 @@ tools:
     description: "AWS S3, DigitalOcean Spaces, Azure Blob va GCP Storage ochiq XML/IAM ACL ruxsatlarini tekshirish"
     command_template: "native:go_cloud_storage_acl {domain}"
 
-  - id: spectre_nvt_cluster
+  - id: deadhand_nvt_cluster
     name: "6.3 Request-Clustered 2,295-NVT & Negative-Matcher Engine"
     stage: "6_active_posture_authz"
     binary: "builtin"
@@ -358,7 +358,7 @@ tools:
     description: "KB-gated 2,295 ta haqiqiy NVT qoidasini so'rovlarni birlashtirgan holda Dual-Baseline bilan bajarish"
     command_template: "native:go_nvt_cluster {target_url}"
 
-  - id: spectre_yaml_nvt_v2
+  - id: deadhand_yaml_nvt_v2
     name: "6.4 Stateful Multi-Step YAML NVT v2 SemVer Posture Runner"
     stage: "6_active_posture_authz"
     binary: "builtin"
@@ -367,7 +367,7 @@ tools:
     description: "30 ta ko'p bosqichli (Set-Cookie + CSRF + JSON SemVer) YAML v2 korporativ postura plaginlari"
     command_template: "native:go_yaml_nvt_v2 {target_url}"
 
-  - id: spectre_reflection_ast
+  - id: deadhand_reflection_ast
     name: "6.5 Context-Aware Output Encoding & Differential DAST Verifier"
     stage: "6_active_posture_authz"
     binary: "builtin"
@@ -376,7 +376,7 @@ tools:
     description: "Parametrli endpointlarda HTML5/JS kontekstli refleksiya (CWE-79) va DBMS istisno diagnostikasi"
     command_template: "native:go_reflection_ast {target_url}"
 
-  - id: spectre_stateful_bola
+  - id: deadhand_stateful_bola
     name: "6.6 4-Role Stateful BOLA/AuthZ, OAuth2 Refresh & tRPC Matrix"
     stage: "6_active_posture_authz"
     binary: "builtin"
@@ -385,7 +385,7 @@ tools:
     description: "Admin/Role-A/Role-B/Guest 4-rolli BOLA matritsasi, singleflight token yangilash va Next.js/tRPC/gRPC-Web auditi"
     command_template: "native:go_stateful_bola {target_url}"
 
-  - id: spectre_http_framing_cache
+  - id: deadhand_http_framing_cache
     name: "6.7 RFC 9112 HTTP Framing, CORS & Non-Poisoning Cache Auditor"
     stage: "6_active_posture_authz"
     binary: "builtin"
@@ -395,16 +395,16 @@ tools:
     command_template: "native:go_http_framing_cache {target_url}"
 
   # 7. SAST, SCA/VEX, OCI, IAC & SUPPLY CHAIN (7 MODULES)
-  - id: spectre_secret_vault
+  - id: deadhand_secret_vault
     name: "7.1 157-Format Checksum (CRC32) & Entropy Secret Verifier"
     stage: "7_sast_sca_supply_chain"
     binary: "builtin"
-    kernel: "Rust & C++17 (spectre_rust_scan_secrets)"
+    kernel: "Rust & C++17 (deadhand_rust_scan_secrets)"
     enabled: true
     description: "157 formatdagi API kalit va tokenlarni C++17 prefilter + Rust CRC32/struktura/entropiya bilan tasdiqlash"
     command_template: "native:rust_secret_vault {source_path}"
 
-  - id: spectre_sast_taint
+  - id: deadhand_sast_taint
     name: "7.2 6-Language 4-Hop Monorepo Inter-Procedural SAST Graph"
     stage: "7_sast_sca_supply_chain"
     binary: "builtin"
@@ -413,7 +413,7 @@ tools:
     description: "Python/JS/TS/Go/Java/PHP/C# bo'ylab 4-qadamli maydonga sezgir va monorepo paketlararo manba->sink tahlili"
     command_template: "native:rust_sast_interproc {source_path}"
 
-  - id: spectre_git_diff_ci
+  - id: deadhand_git_diff_ci
     name: "7.3 Pure-Go .git Object-Store & Reverse-Import Diff-CI Engine"
     stage: "7_sast_sca_supply_chain"
     binary: "builtin"
@@ -422,7 +422,7 @@ tools:
     description: "--since-git-ref rejimida .git packfile v2 va Rust 4-qadamli teskari-import grafigi orqali PR tahlili"
     command_template: "native:go_git_diff_ci {source_path}"
 
-  - id: spectre_sca_vex
+  - id: deadhand_sca_vex
     name: "7.4 25-Manifest & Binary/JAR Call-Site Symbol SCA VEX Engine"
     stage: "7_sast_sca_supply_chain"
     binary: "builtin"
@@ -431,7 +431,7 @@ tools:
     description: "25 turdagi lockfile, Go/Rust ELF va Fat-JAR tahlili hamda CycloneDX 1.5 VEX va SPDX 2.3 SBOM sintezi"
     command_template: "native:rust_sca_vex {source_path}"
 
-  - id: spectre_iac_cicd
+  - id: deadhand_iac_cicd
     name: "7.5 JSON-AST Kubernetes, Terraform, Dockerfile & CI/CD Auditor"
     stage: "7_sast_sca_supply_chain"
     binary: "builtin"
@@ -440,7 +440,7 @@ tools:
     description: "K8s/Helm, Docker Compose, ko'p bosqichli Dockerfile, Terraform HCL va GitHub/GitLab CI/CD AST auditi"
     command_template: "native:rust_iac_cicd {source_path}"
 
-  - id: spectre_oci_notus_lsc
+  - id: deadhand_oci_notus_lsc
     name: "7.6 OCI v2/v1.1 zstd/Cosign & 148k Notus Multi-Distro LSC"
     stage: "7_sast_sca_supply_chain"
     binary: "builtin"
@@ -449,7 +449,7 @@ tools:
     description: "Oqimli OCI reestr/tarball (zstd, Cosign, SLSA referrers, whiteout) va 148k+ Debian/Ubuntu/Alpine/RHEL Notus LSC"
     command_template: "native:go_oci_notus_lsc {domain}"
 
-  - id: spectre_ai_k8s_control
+  - id: deadhand_ai_k8s_control
     name: "7.7 Live K8s API RBAC/Pod & AI/LLM/MCP Runtime Auditor"
     stage: "7_sast_sca_supply_chain"
     binary: "builtin"

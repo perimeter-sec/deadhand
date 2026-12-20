@@ -1,6 +1,6 @@
-// SPECTRE Polyglot Rust Security Kernel (`libspectre_rust_core.so` — ABI v1000)
+// DEADHAND Polyglot Rust Security Kernel (`libdeadhand_rust_core.so` — ABI v1000)
 // SPDX-License-Identifier: MIT
-// Compiled with: rustc -O --crate-type cdylib spectre_rust_core.rs -o libspectre_rust_core.so
+// Compiled with: rustc -O --crate-type cdylib deadhand_rust_core.rs -o libdeadhand_rust_core.so
 // Memory-safe, zero-dependency Rust FFI kernel accelerating:
 //   1. Debian Policy 5.6.12 & RPM Epoch-Upstream-Revision Distro LSC Comparator
 //   2. Kahn Topological Wave DAG Planner with Deterministic Tie-Breaking & Cycle Detection
@@ -49,7 +49,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_abi_version() -> u32 {
+pub extern "C" fn deadhand_rust_abi_version() -> u32 {
     1000
 }
 
@@ -190,7 +190,7 @@ fn ffi_slice<'a>(ptr: *const u8, len: usize) -> Option<&'a [u8]> {
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_compare_distro_versions(
+pub extern "C" fn deadhand_rust_compare_distro_versions(
     v1_ptr: *const u8,
     v1_len: usize,
     v2_ptr: *const u8,
@@ -219,7 +219,7 @@ fn write_c_buf(src: &[u8], out_ptr: *mut u8, out_cap: usize) -> bool {
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_topological_waves(
+pub extern "C" fn deadhand_rust_topological_waves(
     spec_ptr: *const u8,
     spec_len: usize,
     out_ptr: *mut u8,
@@ -438,7 +438,7 @@ fn eval_sast_at(rem: &[u8], b0: u8, mask: &mut u32) {
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_sast_prefilter_mask(data_ptr: *const u8, data_len: usize) -> u32 {
+pub extern "C" fn deadhand_rust_sast_prefilter_mask(data_ptr: *const u8, data_len: usize) -> u32 {
     if data_ptr.is_null() || data_len < 2 || data_len > MAX_FFI_SLICE_LEN {
         return 0;
     }
@@ -485,7 +485,7 @@ pub extern "C" fn spectre_rust_sast_prefilter_mask(data_ptr: *const u8, data_len
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_cvss31_score(vec_ptr: *const u8, vec_len: usize) -> f64 {
+pub extern "C" fn deadhand_rust_cvss31_score(vec_ptr: *const u8, vec_len: usize) -> f64 {
     if vec_ptr.is_null() || vec_len == 0 || vec_len > MAX_FFI_SLICE_LEN {
         return 0.0;
     }
@@ -580,7 +580,7 @@ pub extern "C" fn spectre_rust_cvss31_score(vec_ptr: *const u8, vec_len: usize) 
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_is_valid_dns_label(ptr: *const u8, len: usize) -> i32 {
+pub extern "C" fn deadhand_rust_is_valid_dns_label(ptr: *const u8, len: usize) -> i32 {
     if ptr.is_null() || len == 0 || len > 63 {
         return 0;
     }
@@ -601,7 +601,7 @@ pub extern "C" fn spectre_rust_is_valid_dns_label(ptr: *const u8, len: usize) ->
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_tech_fingerprint_mask(data_ptr: *const u8, data_len: usize) -> u32 {
+pub extern "C" fn deadhand_rust_tech_fingerprint_mask(data_ptr: *const u8, data_len: usize) -> u32 {
     if data_ptr.is_null() || data_len < 4 || data_len > MAX_FFI_SLICE_LEN {
         return 0;
     }
@@ -662,17 +662,17 @@ pub extern "C" fn spectre_rust_tech_fingerprint_mask(data_ptr: *const u8, data_l
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_kev_cve_count() -> u32 {
+pub extern "C" fn deadhand_rust_kev_cve_count() -> u32 {
     rust_kev_cve_part3::total_kev_cve_count()
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_cpe_count() -> u32 {
+pub extern "C" fn deadhand_rust_cpe_count() -> u32 {
     rust_cpe_advisory_engine::CPE_PRODUCTS.len() as u32
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_lookup_cve_json(
+pub extern "C" fn deadhand_rust_lookup_cve_json(
     cve_ptr: *const u8,
     cve_len: usize,
     out_ptr: *mut u8,
@@ -711,7 +711,7 @@ pub extern "C" fn spectre_rust_lookup_cve_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_consolidate_cpe_json(
+pub extern "C" fn deadhand_rust_consolidate_cpe_json(
     obs_ptr: *const u8,
     obs_len: usize,
     out_ptr: *mut u8,
@@ -748,7 +748,7 @@ pub extern "C" fn spectre_rust_consolidate_cpe_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_strip_comments(
+pub extern "C" fn deadhand_rust_strip_comments(
     src_ptr: *const u8,
     src_len: usize,
     out_ptr: *mut u8,
@@ -781,7 +781,7 @@ pub extern "C" fn spectre_rust_strip_comments(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_lexical_metrics(
+pub extern "C" fn deadhand_rust_lexical_metrics(
     src_ptr: *const u8,
     src_len: usize,
 ) -> u64 {
@@ -797,7 +797,7 @@ pub extern "C" fn spectre_rust_lexical_metrics(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_strip_comments_lang(
+pub extern "C" fn deadhand_rust_strip_comments_lang(
     src_ptr: *const u8,
     src_len: usize,
     lang_ptr: *const u8,
@@ -840,7 +840,7 @@ pub extern "C" fn spectre_rust_strip_comments_lang(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_triage_brocards_score(
+pub extern "C" fn deadhand_rust_triage_brocards_score(
     tsv_ptr: *const u8,
     tsv_len: usize,
     qod: i32,
@@ -972,7 +972,7 @@ fn extract_json_id_pairs<'a>(body: &'a str) -> Vec<(&'a str, &'a str)> {
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_verify_access_diff(
+pub extern "C" fn deadhand_rust_verify_access_diff(
     path_ptr: *const u8,
     path_len: usize,
     body_a_ptr: *const u8,
@@ -1024,7 +1024,7 @@ pub extern "C" fn spectre_rust_verify_access_diff(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_score_attack_graph(
+pub extern "C" fn deadhand_rust_score_attack_graph(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1060,7 +1060,7 @@ pub extern "C" fn spectre_rust_score_attack_graph(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_refute_triage_7gate(
+pub extern "C" fn deadhand_rust_refute_triage_7gate(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1096,7 +1096,7 @@ pub extern "C" fn spectre_rust_refute_triage_7gate(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_taint_flow_v2(
+pub extern "C" fn deadhand_rust_taint_flow_v2(
     src_ptr: *const u8,
     src_len: usize,
     lang_ptr: *const u8,
@@ -1138,7 +1138,7 @@ pub extern "C" fn spectre_rust_taint_flow_v2(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_audit_k8s_posture(
+pub extern "C" fn deadhand_rust_audit_k8s_posture(
     yaml_ptr: *const u8,
     yaml_len: usize,
     out_ptr: *mut u8,
@@ -1174,7 +1174,7 @@ pub extern "C" fn spectre_rust_audit_k8s_posture(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_extract_js_surface_json(
+pub extern "C" fn deadhand_rust_extract_js_surface_json(
     src_ptr: *const u8,
     src_len: usize,
     url_ptr: *const u8,
@@ -1216,7 +1216,7 @@ pub extern "C" fn spectre_rust_extract_js_surface_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_parse_sourcemap_json(
+pub extern "C" fn deadhand_rust_parse_sourcemap_json(
     map_ptr: *const u8,
     map_len: usize,
     out_ptr: *mut u8,
@@ -1249,7 +1249,7 @@ pub extern "C" fn spectre_rust_parse_sourcemap_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_distro_pkg_comparable(
+pub extern "C" fn deadhand_rust_distro_pkg_comparable(
     inst_ptr: *const u8,
     inst_len: usize,
     fix_ptr: *const u8,
@@ -1277,7 +1277,7 @@ pub extern "C" fn spectre_rust_distro_pkg_comparable(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_threat_bt_score(
+pub extern "C" fn deadhand_rust_threat_bt_score(
     base_cvss: f64,
     is_kev: i32,
     epss_prob: f64,
@@ -1291,7 +1291,7 @@ pub extern "C" fn spectre_rust_threat_bt_score(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_is_authentic_secret(
+pub extern "C" fn deadhand_rust_is_authentic_secret(
     val_ptr: *const u8,
     val_len: usize,
 ) -> i32 {
@@ -1310,12 +1310,12 @@ pub extern "C" fn spectre_rust_is_authentic_secret(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_kernel_selftest() -> i32 {
+pub extern "C" fn deadhand_rust_kernel_selftest() -> i32 {
     catch_unwind(AssertUnwindSafe(|| rust_kernel_selftest::run_all_rust_kernel_selftests())).unwrap_or(-99)
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_verify_reflection_context_json(
+pub extern "C" fn deadhand_rust_verify_reflection_context_json(
     body_ptr: *const u8,
     body_len: usize,
     ctype_ptr: *const u8,
@@ -1366,7 +1366,7 @@ pub extern "C" fn spectre_rust_verify_reflection_context_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_verify_authz_ownership_json(
+pub extern "C" fn deadhand_rust_verify_authz_ownership_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1405,7 +1405,7 @@ pub extern "C" fn spectre_rust_verify_authz_ownership_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_audit_jwt_and_oidc_json(
+pub extern "C" fn deadhand_rust_audit_jwt_and_oidc_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1444,7 +1444,7 @@ pub extern "C" fn spectre_rust_audit_jwt_and_oidc_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_verify_sca_reachability_json(
+pub extern "C" fn deadhand_rust_verify_sca_reachability_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1483,7 +1483,7 @@ pub extern "C" fn spectre_rust_verify_sca_reachability_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_verify_token_checksum_json(
+pub extern "C" fn deadhand_rust_verify_token_checksum_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1522,7 +1522,7 @@ pub extern "C" fn spectre_rust_verify_token_checksum_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_compute_chokepoint_remediations_json(
+pub extern "C" fn deadhand_rust_compute_chokepoint_remediations_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1561,7 +1561,7 @@ pub extern "C" fn spectre_rust_compute_chokepoint_remediations_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_audit_http_posture_json(
+pub extern "C" fn deadhand_rust_audit_http_posture_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1596,7 +1596,7 @@ pub extern "C" fn spectre_rust_audit_http_posture_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_audit_open_ports_json(
+pub extern "C" fn deadhand_rust_audit_open_ports_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1631,7 +1631,7 @@ pub extern "C" fn spectre_rust_audit_open_ports_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_consolidate_js_surface_json(
+pub extern "C" fn deadhand_rust_consolidate_js_surface_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1666,7 +1666,7 @@ pub extern "C" fn spectre_rust_consolidate_js_surface_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_is_exempt_cookie(
+pub extern "C" fn deadhand_rust_is_exempt_cookie(
     name_ptr: *const u8,
     name_len: usize,
 ) -> i32 {
@@ -1688,7 +1688,7 @@ pub extern "C" fn spectre_rust_is_exempt_cookie(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_canonicalize_finding_json(
+pub extern "C" fn deadhand_rust_canonicalize_finding_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1723,7 +1723,7 @@ pub extern "C" fn spectre_rust_canonicalize_finding_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_analyze_sast_polyglot_json(
+pub extern "C" fn deadhand_rust_analyze_sast_polyglot_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1758,7 +1758,7 @@ pub extern "C" fn spectre_rust_analyze_sast_polyglot_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_audit_iac_and_cicd_json(
+pub extern "C" fn deadhand_rust_audit_iac_and_cicd_json(
     tsv_ptr: *const u8,
     tsv_len: usize,
     out_ptr: *mut u8,
@@ -1793,7 +1793,7 @@ pub extern "C" fn spectre_rust_audit_iac_and_cicd_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_extract_html_surface_json(
+pub extern "C" fn deadhand_rust_extract_html_surface_json(
     html_ptr: *const u8,
     html_len: usize,
     out_ptr: *mut u8,
@@ -1828,7 +1828,7 @@ pub extern "C" fn spectre_rust_extract_html_surface_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_correlate_and_build_chains_json(
+pub extern "C" fn deadhand_rust_correlate_and_build_chains_json(
     json_ptr: *const u8,
     json_len: usize,
     out_ptr: *mut u8,
@@ -1863,7 +1863,7 @@ pub extern "C" fn spectre_rust_correlate_and_build_chains_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_analyze_cross_file_sast_json(
+pub extern "C" fn deadhand_rust_analyze_cross_file_sast_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -1902,7 +1902,7 @@ pub extern "C" fn spectre_rust_analyze_cross_file_sast_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_analyze_ast_cfg_ssa_json(
+pub extern "C" fn deadhand_rust_analyze_ast_cfg_ssa_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -1947,7 +1947,7 @@ pub extern "C" fn spectre_rust_analyze_ast_cfg_ssa_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_parse_lockfiles_json(
+pub extern "C" fn deadhand_rust_parse_lockfiles_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2126,7 +2126,7 @@ pub(crate) fn match_distro_lsc_batch_payload_json(in_str: &str) -> String {
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_match_distro_lsc_batch_json(
+pub extern "C" fn deadhand_rust_match_distro_lsc_batch_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2165,7 +2165,7 @@ pub extern "C" fn spectre_rust_match_distro_lsc_batch_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_scan_secrets_verified_json(
+pub extern "C" fn deadhand_rust_scan_secrets_verified_json(
     src_ptr: *const u8,
     src_len: usize,
     asset_ptr: *const u8,
@@ -2217,7 +2217,7 @@ pub extern "C" fn spectre_rust_scan_secrets_verified_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_expand_changed_dependents_json(
+pub extern "C" fn deadhand_rust_expand_changed_dependents_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2256,7 +2256,7 @@ pub extern "C" fn spectre_rust_expand_changed_dependents_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_evaluate_windows_lsc_json(
+pub extern "C" fn deadhand_rust_evaluate_windows_lsc_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2295,7 +2295,7 @@ pub extern "C" fn spectre_rust_evaluate_windows_lsc_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_audit_netos_config_json(
+pub extern "C" fn deadhand_rust_audit_netos_config_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2334,7 +2334,7 @@ pub extern "C" fn spectre_rust_audit_netos_config_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_score_cis_benchmark_json(
+pub extern "C" fn deadhand_rust_score_cis_benchmark_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2373,7 +2373,7 @@ pub extern "C" fn spectre_rust_score_cis_benchmark_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_plan_nvt_v3_dag_json(
+pub extern "C" fn deadhand_rust_plan_nvt_v3_dag_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2412,7 +2412,7 @@ pub extern "C" fn spectre_rust_plan_nvt_v3_dag_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_resolve_asset_identity_json(
+pub extern "C" fn deadhand_rust_resolve_asset_identity_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2451,7 +2451,7 @@ pub extern "C" fn spectre_rust_resolve_asset_identity_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_evaluate_declarative_benchmarks_json(
+pub extern "C" fn deadhand_rust_evaluate_declarative_benchmarks_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2490,7 +2490,7 @@ pub extern "C" fn spectre_rust_evaluate_declarative_benchmarks_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_eval_declarative_sast_rules_json(
+pub extern "C" fn deadhand_rust_eval_declarative_sast_rules_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2529,7 +2529,7 @@ pub extern "C" fn spectre_rust_eval_declarative_sast_rules_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_evaluate_installed_software_cpe_json(
+pub extern "C" fn deadhand_rust_evaluate_installed_software_cpe_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2568,7 +2568,7 @@ pub extern "C" fn spectre_rust_evaluate_installed_software_cpe_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_fingerprint_os_and_device_json(
+pub extern "C" fn deadhand_rust_fingerprint_os_and_device_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2607,7 +2607,7 @@ pub extern "C" fn spectre_rust_fingerprint_os_and_device_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_evaluate_cloud_cspm_graph_json(
+pub extern "C" fn deadhand_rust_evaluate_cloud_cspm_graph_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,
@@ -2646,7 +2646,7 @@ pub extern "C" fn spectre_rust_evaluate_cloud_cspm_graph_json(
 }
 
 #[no_mangle]
-pub extern "C" fn spectre_rust_compute_cvss40_json(
+pub extern "C" fn deadhand_rust_compute_cvss40_json(
     in_ptr: *const u8,
     in_len: usize,
     out_ptr: *mut u8,

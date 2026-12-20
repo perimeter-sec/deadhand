@@ -1,6 +1,6 @@
 //go:build !windows
 
-// SPECTRE Pure-Go Read-Only Linux & Kubernetes Node Fleet Collector (0 shell subprocesses)
+// DEADHAND Pure-Go Read-Only Linux & Kubernetes Node Fleet Collector (0 shell subprocesses)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -291,7 +291,7 @@ func collectPlatformInventoryGo(agentID string, hostname string, rootPrefix stri
 	}
 	inv := FleetAgentInventory{
 		ABI:          1000,
-		AgentVersion: SpectreAgentVersion,
+		AgentVersion: DeadHandAgentVersion,
 		AgentID:      agentID,
 		Hostname:     hostname,
 		OSType:       "linux",

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-SPECTRE Clean-Room OASIS CSAF 2.0 / CPE SemVer -> YAML Plugin SDK Generator
+DEADHAND Clean-Room OASIS CSAF 2.0 / CPE SemVer -> YAML Plugin SDK Generator
 ===========================================================================
 Converts an official permissive OASIS CSAF 2.0 advisory document (or CLI flags)
-into a schema-compliant SPECTRE YAML v2 posture plugin ready for decoy linting.
+into a schema-compliant DEADHAND YAML v2 posture plugin ready for decoy linting.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ def generate_from_csaf(csaf_path: Path, out_dir: Path, probe_path: str = "/api/v
         safe_rem = json.dumps(
             f"Upgrade {prod_slug} to >= {fixed_ver} per official OASIS CSAF 2.0 vendor remediation guidance ({cve})."
         )
-        yaml_text = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+        yaml_text = f"""# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 # SPDX-License-Identifier: MIT
 id: {rid}
 title: {safe_title}
@@ -104,7 +104,7 @@ remediation: {safe_rem}
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="SPECTRE OASIS CSAF 2.0 -> YAML v2 Plugin SDK Generator")
+    ap = argparse.ArgumentParser(description="DEADHAND OASIS CSAF 2.0 -> YAML v2 Plugin SDK Generator")
     ap.add_argument("--from-csaf", required=True, help="Path to OASIS CSAF 2.0 JSON advisory")
     ap.add_argument("--out-dir", required=True, help="Output directory for generated YAML plugins")
     ap.add_argument("--probe-path", default="/api/version", help="Read-only version telemetry HTTP path")

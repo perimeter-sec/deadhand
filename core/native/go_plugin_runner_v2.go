@@ -1,4 +1,4 @@
-// SPECTRE Native Go Clean-Room Multi-Step Stateful YAML NVT v2 Engine (ABI=1000)
+// DEADHAND Native Go Clean-Room Multi-Step Stateful YAML NVT v2 Engine (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Features: Defensive Read-Only HTTP Guard, Per-Rule/Per-Origin Cookie Jar,
 // Same-Origin Redirect Guard (<=2 hops), Typed Extractors (regex/json/header/cookie),
@@ -1138,7 +1138,7 @@ func doStatefulStepFetchGo(
 		if rErr != nil {
 			return 0, nil, "", ""
 		}
-		httpReq.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
+		httpReq.Header.Set("User-Agent", "DEADHAND-Audit/0.1.0")
 		for ek, ev := range extraHdrs {
 			ekTrim := strings.TrimSpace(ek)
 			if ekTrim != "" && ev != "" && !strings.EqualFold(ekTrim, "Proxy-Authorization") {

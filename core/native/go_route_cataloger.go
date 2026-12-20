@@ -1,4 +1,4 @@
-// SPECTRE Native Go HTTP Route & Parameter Schema Cataloger (ABI=1000)
+// DEADHAND Native Go HTTP Route & Parameter Schema Cataloger (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -156,8 +156,8 @@ func calibrateRouteBaselineGo(
 	baseClean string,
 	hdrs map[string]string,
 ) (routeBaselineProfileGo, error) {
-	u1 := baseClean + "/spectre-cal-alpha-918"
-	u2 := baseClean + "/spectre-cal-bravo-742"
+	u1 := baseClean + "/deadhand-cal-alpha-918"
+	u2 := baseClean + "/deadhand-cal-bravo-742"
 	st1, ct1, loc1, b1, err1 := fetchRouteSampleWithLocGo(cli, "GET", u1, hdrs, nil)
 	if err1 != nil {
 		return routeBaselineProfileGo{}, err1

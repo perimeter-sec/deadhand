@@ -1,4 +1,4 @@
-// SPECTRE Native Go Wire Self-Tests #54 & #55: Outbound mTLS 1.3 Signed Zone Scanner Relay & Dual-Custody Guard
+// DEADHAND Native Go Wire Self-Tests #54 & #55: Outbound mTLS 1.3 Signed Zone Scanner Relay & Dual-Custody Guard
 // SPDX-License-Identifier: MIT
 package main
 
@@ -29,7 +29,7 @@ func buildZoneMtlsPkiFixtureGo() (tls.Certificate, tls.Certificate, *x509.CertPo
 	}
 	caTmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(230001),
-		Subject:               pkix.Name{CommonName: "SPECTRE-Zone-Root-CA"},
+		Subject:               pkix.Name{CommonName: "DEADHAND-Zone-Root-CA"},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(time.Hour),
 		IsCA:                  true,
@@ -53,7 +53,7 @@ func buildZoneMtlsPkiFixtureGo() (tls.Certificate, tls.Certificate, *x509.CertPo
 	}
 	srvTmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(230002),
-		Subject:      pkix.Name{CommonName: "zone-hub.spectre.internal"},
+		Subject:      pkix.Name{CommonName: "zone-hub.deadhand.internal"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,

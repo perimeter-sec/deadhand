@@ -1,4 +1,4 @@
-// SPECTRE Native Go Project-Level Web Surface, Well-Known, OAuth, Shadow API & Origin Modes (ABI=1000)
+// DEADHAND Native Go Project-Level Web Surface, Well-Known, OAuth, Shadow API & Origin Modes (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -278,7 +278,7 @@ func (e *webPostureBatchEngine) runWellKnownBatchGo(workers int) {
 						wkMu.Unlock()
 						if !dup {
 							e.addTaskLogGo(WebPostureTaskLogGo{
-								Agent:   "SPECTRE-Intel",
+								Agent:   "DEADHAND-Intel",
 								Tool:    "security_txt",
 								Status:  "COMPLETED",
 								Command: bURL,
@@ -356,7 +356,7 @@ func (e *webPostureBatchEngine) runWellKnownBatchGo(workers int) {
 					wkMu.Unlock()
 					if !dup {
 						e.addTaskLogGo(WebPostureTaskLogGo{
-							Agent:   "SPECTRE-Intel",
+							Agent:   "DEADHAND-Intel",
 							Tool:    "well_known_manifest",
 							Status:  "COMPLETED",
 							Command: fullU,
@@ -445,7 +445,7 @@ func (e *webPostureBatchEngine) runOauthRedirectsBatchGo(workers int) {
 									oauthMu.Unlock()
 									if isNew {
 										e.addFindingGo(WebPostureFindingGo{
-											Agent:       "SPECTRE-OAuth-Auditor",
+											Agent:       "DEADHAND-OAuth-Auditor",
 											Title:       fmt.Sprintf("OAuth2 Authorization Redirect Missing 'state' Parameter (%s)", ohost),
 											Category:    "OAuth2 / SSO Misconfiguration",
 											Severity:    "Medium",
@@ -480,7 +480,7 @@ func (e *webPostureBatchEngine) runOauthRedirectsBatchGo(workers int) {
 									oauthMu.Unlock()
 									if isNewImp {
 										e.addFindingGo(WebPostureFindingGo{
-											Agent:       "SPECTRE-OAuth-Auditor",
+											Agent:       "DEADHAND-OAuth-Auditor",
 											Title:       fmt.Sprintf("Deprecated OAuth2 Implicit Flow ('response_type=token') (%s)", ohost),
 											Category:    "OAuth2 / SSO Misconfiguration",
 											Severity:    "Medium",
@@ -538,7 +538,7 @@ func (e *webPostureBatchEngine) runGhostApisBatchGo(workers int) {
 
 	hostCal := make(map[string]postureCalProfileGo, len(originOrder))
 	for _, orig := range originOrder {
-		cal, ok := e.calibrateDualPathGo(orig, "/spectre-nonexistent-99182", "/spectre-nonexistent-88271")
+		cal, ok := e.calibrateDualPathGo(orig, "/deadhand-nonexistent-99182", "/deadhand-nonexistent-88271")
 		if !ok {
 			hostCal[orig] = postureCalProfileGo{status: -1, length: -1}
 		} else {
@@ -601,7 +601,7 @@ func (e *webPostureBatchEngine) runGhostApisBatchGo(workers int) {
 					Source:     "shadow_twin",
 				})
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Schema",
+					Agent:       "DEADHAND-Schema",
 					Title:       fmt.Sprintf("Active Shadow / Alternate API Version (%s)", pair.MutURL),
 					Category:    "API Version Exposure",
 					Severity:    "Medium",
@@ -704,7 +704,7 @@ func (e *webPostureBatchEngine) runCloudBucketsBatchGo(workers int) {
 			}
 			if !item.isExternal && (strings.Contains(chunk, "<title>Index of /") || strings.Contains(chunk, "<h1>Index of /") || strings.Contains(chunk, "<title>Directory listing for")) {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Recon",
+					Agent:       "DEADHAND-Recon",
 					Title:       fmt.Sprintf("Open Directory / Bucket Listing (%s)", item.url),
 					Category:    "Storage / Bucket Exposure",
 					Severity:    "High",
@@ -746,7 +746,7 @@ func (e *webPostureBatchEngine) runCloudBucketsBatchGo(workers int) {
 			}
 		}
 		e.addFindingGo(WebPostureFindingGo{
-			Agent:       "SPECTRE-Recon",
+			Agent:       "DEADHAND-Recon",
 			Title:       fmt.Sprintf("[CONFIRMED] %s (%s)", strings.Join(words, " "), cf.Asset),
 			Category:    "Cloud Storage / ACL Misconfiguration",
 			Severity:    sev,
@@ -1094,7 +1094,7 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 		)
 	}
 	e.addFindingGo(WebPostureFindingGo{
-		Agent:       "SPECTRE-Origin (SNI-Unmasker)",
+		Agent:       "DEADHAND-Origin (SNI-Unmasker)",
 		Title:       oTitle,
 		Category:    "Origin IP Exposure",
 		Severity:    "Medium",
@@ -1109,7 +1109,7 @@ func (e *webPostureBatchEngine) runOriginUnmaskBatchGo(workers int) {
 		QoD:         92,
 	})
 	e.addTaskLogGo(WebPostureTaskLogGo{
-		Agent:   "SPECTRE-Intel",
+		Agent:   "DEADHAND-Intel",
 		Tool:    "origin_unmask",
 		Status:  "COMPLETED",
 		Command: primaryHost,

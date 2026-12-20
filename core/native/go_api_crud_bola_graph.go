@@ -1,4 +1,4 @@
-// SPECTRE Bosqich 4: Stateful API CRUD Lifecycle BOLA/BOPLA DAG,
+// DEADHAND Bosqich 4: Stateful API CRUD Lifecycle BOLA/BOPLA DAG,
 // GraphQL Nested-Field 4-Role Tree Differ & Native HTTP/2 (h2 + h2c) gRPC Reflection Verifier (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
@@ -232,9 +232,9 @@ func defaultSampleValForSchemaTypeGo(propName string, typ string) any {
 		return map[string]any{}
 	default:
 		if strings.Contains(lowN, "email") {
-			return "spectre-sandbox@example.org"
+			return "deadhand-sandbox@example.org"
 		}
-		return "spectre_verify_item"
+		return "deadhand_verify_item"
 	}
 }
 
@@ -772,7 +772,7 @@ func verifyGraphql4RoleFieldDiffGo(
 	}
 	qList := queries
 	if len(qList) == 0 {
-		qList = []string{`query SpectreReadCheck { me { id email role salary apiKey } }`}
+		qList = []string{`query DeadHandReadCheck { me { id email role salary apiKey } }`}
 	}
 
 	callGql := func(q string, auth map[string]string) map[string]string {
@@ -850,7 +850,7 @@ func verifyGraphql4RoleFieldDiffGo(
 			if anonVal, okA := anonLeaves[fPath]; okA && anonVal == ownerVal && !seen["anon:"+fPath] {
 				seen["anon:"+fPath] = true
 				findings = append(findings, ActiveDastFinding{
-					Agent:       "SPECTRE-Schema",
+					Agent:       "DEADHAND-Schema",
 					Title:       fmt.Sprintf("[CONFIRMED] Unauthenticated GraphQL Nested Sensitive Field Exposure (%s)", fPath),
 					Category:    "GraphQL Field-Level Authorization Bypass",
 					Severity:    "High",
@@ -869,7 +869,7 @@ func verifyGraphql4RoleFieldDiffGo(
 			if roleBVal, okB := roleBLeaves[fPath]; okB && roleBVal == ownerVal && !seen["roleb:"+fPath] {
 				seen["roleb:"+fPath] = true
 				findings = append(findings, ActiveDastFinding{
-					Agent:       "SPECTRE-Schema",
+					Agent:       "DEADHAND-Schema",
 					Title:       fmt.Sprintf("[CONFIRMED] Cross-Role GraphQL Nested Field BOLA/BOPLA (data.%s)", fPath),
 					Category:    "Broken Object Property Level Authorization (GraphQL)",
 					Severity:    "High",
@@ -1272,7 +1272,7 @@ func verifyNativeGrpcReflectionAndAuthzGo(
 			continue
 		}
 		findings = append(findings, ActiveDastFinding{
-			Agent:       "SPECTRE-Protocol",
+			Agent:       "DEADHAND-Protocol",
 			Title:       fmt.Sprintf("[CONFIRMED] Unauthenticated Native gRPC ServerReflection Exposed (%s)", grpcBase+reflPath),
 			Category:    "gRPC HTTP/2 Reflection & Service Schema Exposure",
 			Severity:    "Medium",
@@ -1299,7 +1299,7 @@ func verifyNativeGrpcReflectionAndAuthzGo(
 			anonData, anonSt, anonOk := callGrpc(rpcP, nil, nil)
 			if anonOk && anonSt == 0 && len(anonData) > 0 {
 				findings = append(findings, ActiveDastFinding{
-					Agent:       "SPECTRE-Protocol",
+					Agent:       "DEADHAND-Protocol",
 					Title:       fmt.Sprintf("[CONFIRMED] Unauthenticated Privileged gRPC Method Access (%s)", rpcP),
 					Category:    "Missing Function/Object Authorization (gRPC HTTP/2)",
 					Severity:    "High",
@@ -1395,7 +1395,7 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 					}
 					if rbOk && len(rbBody) > 4 {
 						rep.Findings = append(rep.Findings, ActiveDastFinding{
-							Agent:       "SPECTRE-Schema",
+							Agent:       "DEADHAND-Schema",
 							Title:       fmt.Sprintf("[CONFIRMED] 4-Role Admin Endpoint BFLA Bypass (GET %s)", node.ListPath),
 							Category:    "Broken Function Level Authorization (BFLA)",
 							Severity:    "High",
@@ -1418,7 +1418,7 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 				testID := node.ObservedIDs[0]
 				itemU := instantiateItemURLGo(baseURL, node.ItemPath, testID)
 				// Soft-200 negative baseline with bogus ID
-				bogusU := instantiateItemURLGo(baseURL, node.ItemPath, "spectre_nonexistent_999991")
+				bogusU := instantiateItemURLGo(baseURL, node.ItemPath, "deadhand_nonexistent_999991")
 				bogusSt, _, bogusBody, _ := doApiRoleHttpGo(cli, "GET", bogusU, req.RoleAAuth, nil, "", &rep.RequestsExecuted, &rep.MutationsExecuted)
 
 				anonSt, _, _, _ := doApiRoleHttpGo(cli, "GET", itemU, nil, nil, "", &rep.RequestsExecuted, &rep.MutationsExecuted)
@@ -1451,7 +1451,7 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 					rbID, rbHasID := extractRecId(rbObj)
 					if rbOk && raHasID && rbHasID && raID == rbID && bytes.Equal(bytes.TrimSpace(raBody), bytes.TrimSpace(rbBody)) {
 						rep.Findings = append(rep.Findings, ActiveDastFinding{
-							Agent:       "SPECTRE-Schema",
+							Agent:       "DEADHAND-Schema",
 							Title:       fmt.Sprintf("[CONFIRMED] 4-Role Read-Only Object BOLA (GET %s)", node.ItemPath),
 							Category:    "Broken Object Level Authorization (BOLA)",
 							Severity:    "High",
@@ -1476,7 +1476,7 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 					createPayload[k] = v
 				}
 				if len(createPayload) == 0 {
-					createPayload["title"] = "spectre_sandbox_probe"
+					createPayload["title"] = "deadhand_sandbox_probe"
 				}
 				createBytes, _ := json.Marshal(createPayload)
 				cSt, cHdr, cBody, cErr := doApiRoleHttpGo(
@@ -1528,7 +1528,7 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 					if vObj, okV := isValidJsonObjectRecordGo(vSt, vHdr, vBody); okV {
 						if gotV, hasPriv := vObj[privKey]; hasPriv && fmt.Sprint(gotV) == fmt.Sprint(privInjectVal) {
 							rep.Findings = append(rep.Findings, ActiveDastFinding{
-								Agent:       "SPECTRE-Schema",
+								Agent:       "DEADHAND-Schema",
 								Title:       fmt.Sprintf("[CONFIRMED] Stateful BOPLA / Mass-Assignment Persisted (`%s` on %s %s)", privKey, updMethod, node.ItemPath),
 								Category:    "Broken Object Property Level Authorization (BOPLA / Mass Assignment)",
 								Severity:    "High",
@@ -1556,7 +1556,7 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 					)
 					if rbUpdSt >= 200 && rbUpdSt < 300 {
 						rep.Findings = append(rep.Findings, ActiveDastFinding{
-							Agent:       "SPECTRE-Schema",
+							Agent:       "DEADHAND-Schema",
 							Title:       fmt.Sprintf("[CONFIRMED] Cross-Tenant Write BOLA (%s %s)", updMethod, node.ItemPath),
 							Category:    "Broken Object Level Authorization (Write BOLA)",
 							Severity:    "Critical",
@@ -1582,7 +1582,7 @@ func RunApiCrudBolaAuditGo(req ApiCrudBolaRequestGo) ApiCrudBolaReportGo {
 								deletedByRoleB = true
 								rep.SandboxCleaned++
 								rep.Findings = append(rep.Findings, ActiveDastFinding{
-									Agent:       "SPECTRE-Schema",
+									Agent:       "DEADHAND-Schema",
 									Title:       fmt.Sprintf("[CONFIRMED] Cross-Tenant Destructive Delete BOLA (DELETE %s)", node.ItemPath),
 									Category:    "Broken Object Level Authorization (Delete BOLA)",
 									Severity:    "Critical",

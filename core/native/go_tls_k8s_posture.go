@@ -1,4 +1,4 @@
-// SPECTRE Pure-Go TLS 1.0-1.3 Cipher/Chain Auditor & Live Kubernetes API Posture Verifier (ABI=1000)
+// DEADHAND Pure-Go TLS 1.0-1.3 Cipher/Chain Auditor & Live Kubernetes API Posture Verifier (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -464,7 +464,7 @@ func buildTlsBatchFindingsGo(results []TlsHostPostureResultGo) []TlsPostureFindi
 	}
 	if len(expHosts) > 0 {
 		findings = append(findings, TlsPostureFindingGo{
-			Agent: "SPECTRE-TLS-Audit", Title: fmt.Sprintf("Expired SSL/TLS Certificate (%s)", lblFor(expHosts, "HTTPS Hosts")),
+			Agent: "DEADHAND-TLS-Audit", Title: fmt.Sprintf("Expired SSL/TLS Certificate (%s)", lblFor(expHosts, "HTTPS Hosts")),
 			Category: "Cryptographic Failure (TLS)", Severity: "Medium", CVSS: 5.3,
 			Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", CWE: "CWE-298", OWASP: "A02:2021 - Cryptographic Failures",
 			Asset: expAsset, Evidence: strings.Join(capSlice(expEv, 8), " | "),
@@ -474,7 +474,7 @@ func buildTlsBatchFindingsGo(results []TlsHostPostureResultGo) []TlsPostureFindi
 	}
 	if len(depHosts) > 0 {
 		findings = append(findings, TlsPostureFindingGo{
-			Agent: "SPECTRE-TLS-Audit", Title: fmt.Sprintf("Deprecated TLS Protocol Enabled (%s)", lblFor(depHosts, "HTTPS Hosts")),
+			Agent: "DEADHAND-TLS-Audit", Title: fmt.Sprintf("Deprecated TLS Protocol Enabled (%s)", lblFor(depHosts, "HTTPS Hosts")),
 			Category: "Cryptographic Failure (TLS)", Severity: "Medium", CVSS: 5.3,
 			Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", CWE: "CWE-326", OWASP: "A02:2021 - Cryptographic Failures",
 			Asset: depAsset, Evidence: strings.Join(capSlice(depEv, 8), " | "),
@@ -484,7 +484,7 @@ func buildTlsBatchFindingsGo(results []TlsHostPostureResultGo) []TlsPostureFindi
 	}
 	if len(weakCryptoHosts) > 0 {
 		findings = append(findings, TlsPostureFindingGo{
-			Agent: "SPECTRE-TLS-Audit", Title: fmt.Sprintf("Weak TLS Cipher Suite or Certificate Cryptography (%s)", lblFor(weakCryptoHosts, "HTTPS Hosts")),
+			Agent: "DEADHAND-TLS-Audit", Title: fmt.Sprintf("Weak TLS Cipher Suite or Certificate Cryptography (%s)", lblFor(weakCryptoHosts, "HTTPS Hosts")),
 			Category: "Cryptographic Failure (TLS)", Severity: "Medium", CVSS: 5.9,
 			Vector: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N", CWE: "CWE-327", OWASP: "A02:2021 - Cryptographic Failures",
 			Asset: weakCryptoAsset, Evidence: strings.Join(capSlice(weakCryptoEv, 8), " | "),
@@ -494,7 +494,7 @@ func buildTlsBatchFindingsGo(results []TlsHostPostureResultGo) []TlsPostureFindi
 	}
 	if len(soonHosts) > 0 {
 		findings = append(findings, TlsPostureFindingGo{
-			Agent: "SPECTRE-TLS-Audit", Title: fmt.Sprintf("SSL/TLS Certificate Expiring Within 14 Days (%s)", lblFor(soonHosts, "HTTPS Hosts")),
+			Agent: "DEADHAND-TLS-Audit", Title: fmt.Sprintf("SSL/TLS Certificate Expiring Within 14 Days (%s)", lblFor(soonHosts, "HTTPS Hosts")),
 			Category: "Certificate Lifecycle Warning", Severity: "Low", CVSS: 3.1,
 			Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:N/A:L", CWE: "CWE-298", OWASP: "A02:2021 - Cryptographic Failures",
 			Asset: soonAsset, Evidence: strings.Join(capSlice(soonEv, 8), " | "),
@@ -504,7 +504,7 @@ func buildTlsBatchFindingsGo(results []TlsHostPostureResultGo) []TlsPostureFindi
 	}
 	if len(trustHosts) > 0 {
 		findings = append(findings, TlsPostureFindingGo{
-			Agent: "SPECTRE-TLS-Audit", Title: fmt.Sprintf("Untrusted / Self-Signed / Mismatched SSL Certificate (%s)", lblFor(trustHosts, "Subdomains")),
+			Agent: "DEADHAND-TLS-Audit", Title: fmt.Sprintf("Untrusted / Self-Signed / Mismatched SSL Certificate (%s)", lblFor(trustHosts, "Subdomains")),
 			Category: "Cryptographic / Certificate Misconfiguration", Severity: "Low", CVSS: 3.7,
 			Vector: "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N", CWE: "CWE-295", OWASP: "A02:2021 - Cryptographic Failures",
 			Asset: trustAsset, Evidence: fmt.Sprintf("Affected Hosts (%d): %s", len(trustHosts), strings.Join(capSlice(trustEv, 8), ", ")),
@@ -805,7 +805,7 @@ func k8sReadOnlyGetGo(cli *http.Client, baseURL string, hostHdr string, path str
 	if hostHdr != "" {
 		req.Host = hostHdr
 	}
-	req.Header.Set("User-Agent", "SPECTRE-K8s-Audit/0.1.0")
+	req.Header.Set("User-Agent", "DEADHAND-K8s-Audit/0.1.0")
 	req.Header.Set("Accept", "application/json")
 	if strings.TrimSpace(bearer) != "" {
 		tok := strings.TrimSpace(bearer)
@@ -903,12 +903,12 @@ func auditSingleK8sLiveTargetGo(
 	var findings []TlsPostureFindingGo
 
 	// Dual-Baseline Soft-200 Calibration on 2 deterministic nonexistent routes
-	st1, hdr1, b1, e1 := k8sReadOnlyGetGo(cli, dialBase, hostHdr, "/spectre-k8s-nonexistent-99182-a", "")
+	st1, hdr1, b1, e1 := k8sReadOnlyGetGo(cli, dialBase, hostHdr, "/deadhand-k8s-nonexistent-99182-a", "")
 	if e1 != nil {
 		return out, nil
 	}
 	out.Reachable = true
-	st2, _, b2, _ := k8sReadOnlyGetGo(cli, dialBase, hostHdr, "/spectre-k8s-nonexistent-99182-b", "")
+	st2, _, b2, _ := k8sReadOnlyGetGo(cli, dialBase, hostHdr, "/deadhand-k8s-nonexistent-99182-b", "")
 	t1 := bytes.TrimSpace(b1)
 	t2 := bytes.TrimSpace(b2)
 	baseJitter := len(t1) - len(t2)
@@ -967,7 +967,7 @@ func inspectK8sEndpointsGo(
 			}
 			nsEv := fmt.Sprintf("Anonymous GET /api/v1/namespaces -> HTTP 200 (apiVersion=v1, kind=NamespaceList, count=%d: %s)", len(nsDoc.Items), strings.Join(out.Namespaces, ","))
 			*findings = append(*findings, TlsPostureFindingGo{
-				Agent: "SPECTRE-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Anonymous Kubernetes API Server Access (%s)", dispBase),
+				Agent: "DEADHAND-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Anonymous Kubernetes API Server Access (%s)", dispBase),
 				Category: "Container / Cluster Exposure", Severity: "Critical", CVSS: 9.6,
 				Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N", CWE: "CWE-306", OWASP: "A05:2021 - Security Misconfiguration",
 				Asset: dispBase + "/api/v1/namespaces", Evidence: truncStrGo(nsEv, 220),
@@ -1013,7 +1013,7 @@ func inspectK8sEndpointsGo(
 			}
 			if len(out.WildcardAdminBindings) > 0 {
 				*findings = append(*findings, TlsPostureFindingGo{
-					Agent: "SPECTRE-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Over-Permissive Kubernetes cluster-admin RBAC Binding (%s)", dispBase),
+					Agent: "DEADHAND-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Over-Permissive Kubernetes cluster-admin RBAC Binding (%s)", dispBase),
 					Category: "Kubernetes RBAC Privilege Escalation", Severity: "Critical", CVSS: 9.8,
 					Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", CWE: "CWE-269", OWASP: "A01:2021 - Broken Access Control",
 					Asset: dispBase + rbPath, Evidence: "ClusterRoleBindingList: " + truncStrGo(strings.Join(out.WildcardAdminBindings, "; "), 200),
@@ -1022,7 +1022,7 @@ func inspectK8sEndpointsGo(
 				})
 			} else if rbAnon && !out.AnonymousNamespaces {
 				*findings = append(*findings, TlsPostureFindingGo{
-					Agent: "SPECTRE-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Anonymous Kubernetes RBAC Policy Disclosure (%s)", dispBase),
+					Agent: "DEADHAND-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Anonymous Kubernetes RBAC Policy Disclosure (%s)", dispBase),
 					Category: "Kubernetes RBAC Misconfiguration", Severity: "High", CVSS: 8.2,
 					Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", CWE: "CWE-284", OWASP: "A01:2021 - Broken Access Control",
 					Asset: dispBase + rbPath, Evidence: fmt.Sprintf("Anonymous GET %s -> HTTP 200 (count=%d)", rbPath, len(rbDoc.Items)),
@@ -1066,7 +1066,7 @@ func inspectK8sPodsEndpointGo(
 		out.AnonymousPods = true
 		if !out.AnonymousNamespaces && !out.AnonymousRbac {
 			*findings = append(*findings, TlsPostureFindingGo{
-				Agent: "SPECTRE-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Anonymous Kubernetes Pod Inventory Access (%s)", dispBase),
+				Agent: "DEADHAND-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Anonymous Kubernetes Pod Inventory Access (%s)", dispBase),
 				Category: "Container / Cluster Exposure", Severity: "Critical", CVSS: 9.4,
 				Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N", CWE: "CWE-306", OWASP: "A05:2021 - Security Misconfiguration",
 				Asset: dispBase + podPath, Evidence: fmt.Sprintf("Anonymous GET %s -> HTTP 200 (kind=PodList, items=%d)", podPath, len(podDoc.Items)),
@@ -1139,7 +1139,7 @@ func inspectK8sPodsEndpointGo(
 	}
 	if len(out.PrivilegedPods) > 0 {
 		*findings = append(*findings, TlsPostureFindingGo{
-			Agent: "SPECTRE-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Privileged Kubernetes Pod Workload Detected (%s)", dispBase),
+			Agent: "DEADHAND-Cloud-K8s", Title: fmt.Sprintf("[CONFIRMED] Privileged Kubernetes Pod Workload Detected (%s)", dispBase),
 			Category: "Kubernetes Pod Security Posture", Severity: "High", CVSS: 8.8,
 			Vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H", CWE: "CWE-250", OWASP: "A05:2021 - Security Misconfiguration",
 			Asset: dispBase + podPath, Evidence: "PodList Privileged Specs: " + truncStrGo(strings.Join(out.PrivilegedPods, "; "), 200),
@@ -1183,7 +1183,7 @@ func AuditK8sLivePostureGo(req *K8sLiveAuditReqGo) (*K8sLiveAuditReportGo, error
 		cl, fs := auditSingleK8sLiveTargetGo(t, req.VhostIPMap, px, req.InScope, req.OutOfScope, tms)
 		if cl != nil {
 			if req.InspectRuntimeOci && len(cl.WorkloadLineage) > 0 {
-				ociCache := make(map[string]OciArchiveInspectReportGo)
+				ociCache := make(map[string]OciArchiveIndeadhandportGo)
 				for i := range cl.WorkloadLineage {
 					wl := &cl.WorkloadLineage[i]
 					if wl.OciRegistryRef == "" {
@@ -1191,7 +1191,7 @@ func AuditK8sLivePostureGo(req *K8sLiveAuditReqGo) (*K8sLiveAuditReportGo, error
 					}
 					ociRep, cached := ociCache[wl.OciRegistryRef]
 					if !cached {
-						ociRep = InspectOciRegistryGo(OciRegistryInspectReqGo{
+						ociRep = InspectOciRegistryGo(OciRegistryIndeadhandqGo{
 							ImageRef:     wl.OciRegistryRef,
 							BearerToken:  req.RegistryBearerToken,
 							ProxyURL:     px,

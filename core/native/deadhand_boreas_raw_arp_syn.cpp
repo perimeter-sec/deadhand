@@ -1,9 +1,9 @@
 //go:build ignore
-// SPECTRE Boreas v2 Dual-Mode Hybrid L2 ARP/NDP & 65,535-Port Token-Bucket SYN/Poller Kernel
+// DEADHAND Boreas v2 Dual-Mode Hybrid L2 ARP/NDP & 65,535-Port Token-Bucket SYN/Poller Kernel
 // SPDX-License-Identifier: MIT
-// Compiled into libspectre_accel.so with -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong
+// Compiled into libdeadhand_accel.so with -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong
 
-#include "spectre_poller_compat.hpp"
+#include "deadhand_poller_compat.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -876,7 +876,7 @@ void run_poller_fallback_port_scan(
         PollerSlot& sl = slots[s_idx];
         if (!sl.active) return;
         epoll_ctl(epfd, EPOLL_CTL_DEL, sl.fd, nullptr);
-        spectre_close_socket(sl.fd);
+        deadhand_close_socket(sl.fd);
         sl.fd = -1;
         sl.active = false;
         active_cnt--;
@@ -888,7 +888,7 @@ void run_poller_fallback_port_scan(
             size_t cur_i = next_idx++;
             int pt = clean_ports[cur_i];
             int dom = is_v6 ? AF_INET6 : AF_INET;
-            int fd = spectre_socket_nonblock(dom, SOCK_STREAM, 0);
+            int fd = deadhand_socket_nonblock(dom, SOCK_STREAM, 0);
             if (fd < 0) continue;
             auto now_tp = SteadyClock::now();
             int rc = -1;
@@ -911,18 +911,18 @@ void run_poller_fallback_port_scan(
                 rec.mode = "poller_tcp";
                 rec.rtt_us = 10;
                 extract_connected_socket_telemetry(fd, is_v6, rec);
-                spectre_close_socket(fd);
+                deadhand_close_socket(fd);
                 continue;
             }
-            if (!spectre_sock_in_progress()) {
-                spectre_close_socket(fd);
+            if (!deadhand_sock_in_progress()) {
+                deadhand_close_socket(fd);
                 continue;
             }
             struct epoll_event ev{};
             ev.events = EPOLLOUT | EPOLLERR | EPOLLHUP;
             ev.data.u32 = static_cast<uint32_t>(s_idx);
             if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-                spectre_close_socket(fd);
+                deadhand_close_socket(fd);
                 continue;
             }
             PollerSlot& sl = slots[s_idx];
@@ -949,14 +949,14 @@ void run_poller_fallback_port_scan(
         }
         int wait_ms = (next_idx < clean_ports.size() && active_cnt < slots.size()) ? pacer.next_wait_ms(10) : 15;
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), wait_ms);
-        if (n < 0 && spectre_sock_errno() != EINTR) break;
+        if (n < 0 && deadhand_sock_errno() != EINTR) break;
         auto now_tp = SteadyClock::now();
         for (int i = 0; i < n; ++i) {
             size_t s_idx = static_cast<size_t>(events[static_cast<size_t>(i)].data.u32);
             if (s_idx >= slots.size() || !slots[s_idx].active) continue;
             PollerSlot& sl = slots[s_idx];
             int so_err = 0;
-            if (spectre_getsockopt_error(sl.fd, so_err) == 0 && so_err == 0) {
+            if (deadhand_getsockopt_error(sl.fd, so_err) == 0 && so_err == 0) {
                 auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(now_tp - sl.start_tp).count();
                 PortScanTelemetry& rec = results[sl.idx];
                 rec.open = true;
@@ -977,14 +977,14 @@ void run_poller_fallback_port_scan(
     for (size_t s = 0; s < slots.size(); ++s) {
         if (slots[s].active) close_slot(s);
     }
-    spectre_close_poller(epfd);
+    deadhand_close_poller(epfd);
 }
 
 } // namespace
 
 extern "C" {
 
-int spectre_cpp_boreas_raw_cap_status(const char* proxy_url) {
+int deadhand_cpp_boreas_raw_cap_status(const char* proxy_url) {
     if (has_non_empty_proxy_url(proxy_url)) {
         return 0; // Law 32: strictly 0 raw packet sockets when proxy_url is configured
     }
@@ -1009,7 +1009,7 @@ int spectre_cpp_boreas_raw_cap_status(const char* proxy_url) {
     return mask;
 }
 
-int spectre_cpp_boreas_arp_ndp_lookup(
+int deadhand_cpp_boreas_arp_ndp_lookup(
     const char* ip_csv,
     const char* proxy_url,
     char* out_buf,
@@ -1021,7 +1021,7 @@ int spectre_cpp_boreas_arp_ndp_lookup(
     if (has_non_empty_proxy_url(proxy_url)) {
         return 0; // Law 32: never inspect local L2 ARP/NDP when traffic is proxy-routed
     }
-    spectre_init_net_once();
+    deadhand_init_net_once();
 
     std::vector<NeighborLookupItem> items;
     const char* p = ip_csv;
@@ -1072,7 +1072,7 @@ int spectre_cpp_boreas_arp_ndp_lookup(
     return resolved_cnt;
 }
 
-int spectre_cpp_boreas_hybrid_port_scan(
+int deadhand_cpp_boreas_hybrid_port_scan(
     const char* host_ip,
     const int* ports,
     size_t num_ports,
@@ -1088,7 +1088,7 @@ int spectre_cpp_boreas_hybrid_port_scan(
     if (has_non_empty_proxy_url(proxy_url)) {
         return -3; // Law 32: refuse direct raw/poller sockets when proxy_url is set
     }
-    spectre_init_net_once();
+    deadhand_init_net_once();
 
     std::string clean_ip(host_ip);
     while (!clean_ip.empty() && (clean_ip.front() == ' ' || clean_ip.front() == '[')) {

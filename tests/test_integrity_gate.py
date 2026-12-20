@@ -1,5 +1,5 @@
 """
-SPECTRE — Automated AST, Signature, Schema & Runtime Integrity Gate
+DEADHAND — Automated AST, Signature, Schema & Runtime Integrity Gate
 ===================================================================
 Run before every commit to guarantee zero invalid keys, zero mismatched
 function signatures, zero hardcoded developer paths, and 49/49 tool readiness.
@@ -54,7 +54,7 @@ def run_integrity_gate() -> list[str]:
     py_files = sorted(
         list((ROOT_DIR / "core").rglob("*.py"))
         + list((ROOT_DIR / "agents").rglob("*.py"))
-        + [p for p in (ROOT_DIR / "apex_gtk_app.py", ROOT_DIR / "spectre_cli.py") if p.is_file()]
+        + [p for p in (ROOT_DIR / "deadhand_gtk_app.py", ROOT_DIR / "deadhand_cli.py") if p.is_file()]
     )
 
     for pf in py_files:
@@ -396,7 +396,7 @@ def run_integrity_gate() -> list[str]:
         if not any("secret" in x and "CRITICAL" in x for x in jwt_res.get("issues", [])):
             errors.append(f"[JWT HMAC KEY CHECK BROKEN] {jwt_res}")
 
-        # C++17 Native Accelerator Gate (libspectre_accel.so + Linux epoll + SimHash64)
+        # C++17 Native Accelerator Gate (libdeadhand_accel.so + Linux epoll + SimHash64)
         from core.native_bridge import get_native_lib, fast_epoll_tcp_probe, fast_simhash64, fast_shannon_entropy
         if get_native_lib() is None:
             errors.append("[NATIVE C++ ENGINE FAILED TO COMPILE OR LOAD]")
@@ -431,7 +431,7 @@ def run_integrity_gate() -> list[str]:
         inf_prods = {x["product"] for x in m_infra}
         if not {"fortios", "confluence", "argocd", "django"}.issubset(inf_prods):
             errors.append(f"[68-PRODUCT INFRA CATALOG BROKEN] {inf_prods}")
-        db.upsert_finding(pid_scale, "SPECTRE-Web", "[CONFIRMED] Exposed JavaScript SourceMap (app.js.map)", "Source Code Exposure", "High", 7.5, "", "CWE-540", "A05", "https://example.org/app.js.map", "ev", "rc", "rem")
+        db.upsert_finding(pid_scale, "DEADHAND-Web", "[CONFIRMED] Exposed JavaScript SourceMap (app.js.map)", "Source Code Exposure", "High", 7.5, "", "CWE-540", "A05", "https://example.org/app.js.map", "ev", "rc", "rem")
         db.upsert_endpoint(pid_scale, "https://example.org/api/v1/users", "GET", category="api_endpoint")
         tc_g.run_triage_and_chaining(pid_scale, lambda _m: None)
         reps_g = tc_g.generate_reports(pid_scale)
@@ -450,11 +450,11 @@ def run_integrity_gate() -> list[str]:
         if full_mask != expected_mask:
             errors.append(f"[NATIVE C++ JS TOKEN PRE-SCANNER MISSED BITS] got={full_mask}, expected={expected_mask}")
 
-        db.log_task(pid_scale, "SPECTRE-Intel", "favicon_mmh3", "COMPLETED", "https://example.org", "Favicon MMH3 (-12345)")
+        db.log_task(pid_scale, "DEADHAND-Intel", "favicon_mmh3", "COMPLETED", "https://example.org", "Favicon MMH3 (-12345)")
         dos_intel = surface_prober.build_target_dossier(db, pid_scale, "example.org")
         rep_intel = tc_g.generate_reports(pid_scale)["markdown_preview"]
         if "Favicon MMH3 (-12345)" not in dos_intel or "Favicon MMH3 (-12345)" not in rep_intel:
-            errors.append("[CONSOLIDATED SPECTRE-INTEL DOSSIER OR REPORT MISSING]")
+            errors.append("[CONSOLIDATED DEADHAND-INTEL DOSSIER OR REPORT MISSING]")
 
         # Live-Target #30 Calibration Gate: Out-of-scope JS isolation, DLE comment non-IDOR & www. port canonicalization
         ext_js_g: list[str] = []
@@ -498,7 +498,7 @@ def run_integrity_gate() -> list[str]:
         ext_prods = {x["product"] for x in m_ext}
         if not {"kibana", "roundcube", "owncloud", "gitea", "solr", "activemq", "metabase", "ollama", "mlflow"}.issubset(ext_prods):
             errors.append(f"[120-PRODUCT ENTERPRISE CPE MATCHING BROKEN] {ext_prods}")
-        if surface_prober.murmur3_32(b"spectre_favicon_check") != active_web_auditor.murmurhash3_32_signed(b"spectre_favicon_check"):
+        if surface_prober.murmur3_32(b"deadhand_favicon_check") != active_web_auditor.murmurhash3_32_signed(b"deadhand_favicon_check"):
             errors.append("[C++17 MURMUR3 UNIFICATION MISMATCH]")
         from core.sca_engine import extract_js_bundle_libraries, match_dependencies_advisories, parse_manifest_dependencies
         _sca_deps = parse_manifest_dependencies("package.json", '{"dependencies": {"lodash": "^4.17.15", "express": "4.18.2"}}')
@@ -513,9 +513,9 @@ def run_integrity_gate() -> list[str]:
         if _sarif.get("version") != "2.1.0" or _sbom.get("bomFormat") != "CycloneDX":
             errors.append("[SARIF 2.1.0 OR CYCLONEDX 1.5 EXPORTER BROKEN]")
         from core.credentialed_auditor import parse_sshd_posture
-        import spectre_cli
+        import deadhand_cli
         _ssh_issues = parse_sshd_posture("PermitRootLogin yes\nPermitEmptyPasswords yes\n")
-        if len(_ssh_issues) < 2 or spectre_cli.build_parser() is None:
+        if len(_ssh_issues) < 2 or deadhand_cli.build_parser() is None:
             errors.append(f"[CREDENTIALED SSH OR HEADLESS CLI BROKEN] {_ssh_issues}")
         from core.native_bridge import (
             fast_distro_pkg_comparable,
@@ -527,7 +527,7 @@ def run_integrity_gate() -> list[str]:
         )
         from core.advisory_kb import detect_distro_family
         _rlib_v10 = get_rust_lib()
-        if _rlib_v10 is None or int(_rlib_v10.spectre_rust_abi_version()) != 1000 or int(_rlib_v10.spectre_rust_kernel_selftest()) < 12:
+        if _rlib_v10 is None or int(_rlib_v10.deadhand_rust_abi_version()) != 1000 or int(_rlib_v10.deadhand_rust_kernel_selftest()) < 12:
             errors.append("[RUST ABI=1000 OR 12/12 KERNEL SELFTEST BROKEN]")
         _ag_sc = fast_rust_score_attack_graph("auth.example.org\t9.8\t1\t90.0\t1\t1\t0\t1\t0\t1\t1\n")
         if not _ag_sc or int(_ag_sc[0].get("score", 0)) < 90 or not _ag_sc[0].get("is_crown_jewel"):

@@ -24,7 +24,7 @@ export WEBKIT_DISABLE_COMPOSITING_MODE=1
 
 ulimit -n 65536 2>/dev/null || true
 
-GO_CORE_BIN="${SCRIPT_DIR}/core/native/spectre-intel-indexer"
+GO_CORE_BIN="${SCRIPT_DIR}/core/native/deadhand-intel-indexer"
 if [[ $# -gt 0 ]]; then
     case "$1" in
         oci|scan|bola|doctor|version|sync-db|bundle-db)
@@ -33,8 +33,8 @@ if [[ $# -gt 0 ]]; then
             fi
             ;;
         audit)
-            if command -v python3 >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/spectre_cli.py" ]]; then
-                exec python3 "${SCRIPT_DIR}/spectre_cli.py" "$@"
+            if command -v python3 >/dev/null 2>&1 && [[ -f "${SCRIPT_DIR}/deadhand_cli.py" ]]; then
+                exec python3 "${SCRIPT_DIR}/deadhand_cli.py" "$@"
             elif [[ -x "${GO_CORE_BIN}" ]]; then
                 exec "${GO_CORE_BIN}" "$@"
             fi
@@ -50,7 +50,7 @@ if ! command -v python3 >/dev/null 2>&1 && [[ -x "${GO_CORE_BIN}" ]]; then
 fi
 
 if [[ $# -gt 0 && "$1" == -* && "$1" != "--ui" && "$1" != "--browser" && "$1" != "--browser-ui" ]]; then
-    exec python3 "${SCRIPT_DIR}/spectre_cli.py" "$@"
+    exec python3 "${SCRIPT_DIR}/deadhand_cli.py" "$@"
 fi
 cd "${SCRIPT_DIR}"
-exec python3 "${SCRIPT_DIR}/spectre_studio.py" "$@"
+exec python3 "${SCRIPT_DIR}/deadhand_studio.py" "$@"

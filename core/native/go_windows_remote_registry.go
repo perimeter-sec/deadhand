@@ -1,4 +1,4 @@
-// SPECTRE Pure-Go Agentless SMB2 IPC$ \pipe\winreg DCE/RPC [MS-RRP] & WinRM 3rd-Party Software LSC Collector
+// DEADHAND Pure-Go Agentless SMB2 IPC$ \pipe\winreg DCE/RPC [MS-RRP] & WinRM 3rd-Party Software LSC Collector
 // Read-Only Registry & Enterprise Application/CU Inventory (ABI=1000, CGO_ENABLED=0, 0 PowerShell spawns)
 // SPDX-License-Identifier: MIT
 package main

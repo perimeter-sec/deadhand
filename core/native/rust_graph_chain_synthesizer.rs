@@ -1,4 +1,4 @@
-// SPECTRE Asset-Bound Multi-Hop Posture Graph Correlation & Chain Synthesizer (ABI v1000)
+// DEADHAND Asset-Bound Multi-Hop Posture Graph Correlation & Chain Synthesizer (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Memory-safe, zero-dependency Phase-3 correlation engine executing:
 //   1. In-process 7-Gate Refuting Triage & Distro Backport QoD Downgrade
@@ -1914,14 +1914,14 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
 
     let cicd_first = active_findings.iter().map(|(f, _)| f).find(|f| {
         !is_low_qod_or_passive_unverified(f)
-            && (matches!(f.agent.as_str(), "SPECTRE-CICD" | "Agent-2 (CICD-Auditor)")
+            && (matches!(f.agent.as_str(), "DEADHAND-CICD" | "Agent-2 (CICD-Auditor)")
                 || f.category.to_ascii_lowercase().contains("ci/cd"))
     });
     let iac_sca_first = active_findings.iter().map(|(f, _)| f).find(|f| {
         !is_low_qod_or_passive_unverified(f)
             && (matches!(
                 f.agent.as_str(),
-                "SPECTRE-IaC" | "SPECTRE-SCA" | "Agent-2 (IaC-Auditor)" | "Agent-2 (SCA-Engine)"
+                "DEADHAND-IaC" | "DEADHAND-SCA" | "Agent-2 (IaC-Auditor)" | "Agent-2 (SCA-Engine)"
             ) || {
                 let cl = f.category.to_ascii_lowercase();
                 cl.contains("iac") || cl.contains("container") || cl.contains("sca")
@@ -1956,7 +1956,7 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
     let ai_first = active_findings.iter().map(|(f, _)| f).find(|f| {
         !is_low_qod_or_passive_unverified(f)
             && !is_google_browser_key_advisory(f)
-            && (matches!(f.agent.as_str(), "SPECTRE-AI-Security" | "Agent-2 (AI-Posture)") || {
+            && (matches!(f.agent.as_str(), "DEADHAND-AI-Security" | "Agent-2 (AI-Posture)") || {
                 let cl = f.category.to_ascii_lowercase();
                 cl.contains("ai /")
                     || has_ascii_word(&cl, b"llm")
@@ -2080,10 +2080,10 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         let ag = f.agent.as_str();
         let cwe_u = f.cwe.to_ascii_uppercase();
 
-        if (ag == "SPECTRE-SAST"
+        if (ag == "DEADHAND-SAST"
             || cl.contains("(sast)")
             || tl.contains("[reachable in code]")
-            || (ag == "SPECTRE-SCA" && f.evidence.to_ascii_lowercase().contains("reachable")))
+            || (ag == "DEADHAND-SCA" && f.evidence.to_ascii_lowercase().contains("reachable")))
             && layer_hits[7].is_none()
         {
             layer_hits[7] = Some(f);
@@ -2129,8 +2129,8 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
             && layer_hits[2].is_none()
         {
             layer_hits[2] = Some(f);
-        } else if (ag == "SPECTRE-Protocol"
-            || ag == "SPECTRE-Network"
+        } else if (ag == "DEADHAND-Protocol"
+            || ag == "DEADHAND-Network"
             || cl.contains("protocol")
             || cl.contains("socket")
             || cl.contains("tls"))

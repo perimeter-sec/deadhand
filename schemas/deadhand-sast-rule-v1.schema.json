@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/AmaQi701/spectre-recon/schemas/spectre-sast-rule-v1.schema.json",
-  "title": "SPECTRE Declarative tree-sitter SAST Rule v1",
-  "description": "Open YAML rule schema for SPECTRE's 12-language Hybrid CST (8 tree-sitter + 4 pure-Rust compiler CSTs), Basic-Block CFG, and Phi-SSA static analysis engine.",
+  "$id": "https://github.com/perimeter-sec/deadhand/schemas/deadhand-sast-rule-v1.schema.json",
+  "title": "DEADHAND Declarative tree-sitter SAST Rule v1",
+  "description": "Open YAML rule schema for DEADHAND's 12-language Hybrid CST (8 tree-sitter + 4 pure-Rust compiler CSTs), Basic-Block CFG, and Phi-SSA static analysis engine.",
   "type": "object",
   "required": [
     "id",

@@ -1,4 +1,4 @@
-// SPECTRE Rust Windows MSRC (Build.UBR / KB Supersedence) & Network OS CIS/PSIRT LSC Kernel (ABI v1000)
+// DEADHAND Rust Windows MSRC (Build.UBR / KB Supersedence) & Network OS CIS/PSIRT LSC Kernel (ABI v1000)
 // SPDX-License-Identifier: MIT
 // 100% Clean-Room memory-safe evaluator for:
 //   1. Microsoft Windows & Windows Server Build.UBR + Transitive KB Supersedence DAG + CIS Registry Posture

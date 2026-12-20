@@ -8,7 +8,7 @@ labels: ["bug", "triage-qod"]
 ## Classification
 
 - **Issue Type:** `False Positive` / `False Negative (Recall Gap)` / `Native Kernel / CLI Bug` / `Browser Studio UI`
-- **SPECTRE Version & OS:** (run `python3 spectre_cli.py --doctor` and paste the 1-line summary)
+- **DEADHAND Version & OS:** (run `python3 deadhand_cli.py --doctor` and paste the 1-line summary)
 - **Subsystem:** (`4-Role BOLA` / `YAML v2 Plugin` / `127-Protocol Socket` / `Rust 12-Lang Hybrid CST-CFG-SSA SAST` / `OCI Container LSC` / `Studio UI`)
 
 ## Minimal Reproducer (Sanitized — Never Paste Live Domains or Secrets)

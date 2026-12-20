@@ -1,5 +1,5 @@
 """
-SPECTRE 9-Language Enterprise Localization Catalog (`core/i18n_catalog.py`)
+DEADHAND 9-Language Enterprise Localization Catalog (`core/i18n_catalog.py`)
 ===========================================================================
 Provides SHA-256-verified translations across all 9 canonical languages in exact order:
   1. English (`en`, default)
@@ -30,7 +30,7 @@ CATALOG_PATH: Path = Path(__file__).resolve().parent.parent / "config" / "i18n_9
 
 
 def normalize_lang_code(raw: str | None) -> str:
-    code = str(raw or os.environ.get("SPECTRE_LANG") or DEFAULT_LANGUAGE).strip().lower()
+    code = str(raw or os.environ.get("DEADHAND_LANG") or DEFAULT_LANGUAGE).strip().lower()
     if "-" in code:
         code = code.split("-", 1)[0]
     if "_" in code:

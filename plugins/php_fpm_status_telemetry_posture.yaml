@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 id: YAML-NVT-053
 title: Publicly Exposed PHP-FPM Real-Time Process Pool Telemetry (/status?json)
 category: Web Server & Runtime Posture

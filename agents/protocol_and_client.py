@@ -1,5 +1,5 @@
 """
-SPECTRE — Protocol, Cache, VCS & Client-State Analysis Modules
+DEADHAND — Protocol, Cache, VCS & Client-State Analysis Modules
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ def audit_vcs_metadata_exposure(db, session, project_id: int, base_url: str, log
             ]
             branches = re.findall(r'\[branch\s+"([^"]+)"\]', rc.text)
             db.upsert_finding(
-                project_id, "SPECTRE-Protocol (VCS-Auditor)",
+                project_id, "DEADHAND-Protocol (VCS-Auditor)",
                 "[CONFIRMED] Exposed Git Configuration File (/.git/config)",
                 "Source Control Metadata Exposure", "Critical", 9.1,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-538", "A05:2021 - Security Misconfiguration",
@@ -79,7 +79,7 @@ def audit_vcs_metadata_exposure(db, session, project_id: int, base_url: str, log
             commits = re.findall(r"\s([0-9a-f]{40})\s+([^\r\n<]+<[^>]+>)", rl.text)
             sample = ", ".join([f"{c[0][:8]} ({c[1].strip()})" for c in commits[:4]])
             db.upsert_finding(
-                project_id, "SPECTRE-Protocol (VCS-Auditor)",
+                project_id, "DEADHAND-Protocol (VCS-Auditor)",
                 "[CONFIRMED] Exposed Git Commit Reflog (/.git/logs/HEAD)",
                 "Source Control History Exposure", "High", 7.5,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-538", "A05:2021 - Security Misconfiguration",
@@ -107,7 +107,7 @@ def audit_static_routing_headers(db, session, project_id: int, base_url: str, lo
                 issues += 1
                 files_listed = re.findall(r'href="([^"?/][^"]*)"', r.text)[:8]
                 db.upsert_finding(
-                    project_id, "SPECTRE-Protocol (Static-Auditor)",
+                    project_id, "DEADHAND-Protocol (Static-Auditor)",
                     f"[CONFIRMED] Open Directory Listing Enabled ({pfx})",
                     "Directory Listing Exposure", "Medium", 5.3,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-548", "A05:2021 - Security Misconfiguration",
@@ -127,7 +127,7 @@ def audit_static_routing_headers(db, session, project_id: int, base_url: str, lo
         for f_hit in fast_go_audit_http_framing([{"asset": base_url, "status_code": r_root.status_code, "raw_headers": raw_h}]):
             issues += 1
             db.upsert_finding(
-                project_id, "SPECTRE-Protocol (RFC9112-Framing)",
+                project_id, "DEADHAND-Protocol (RFC9112-Framing)",
                 f"[CONFIRMED] RFC 9112 HTTP/1.1 Framing Ambiguity ({f_hit.get('rule_id')})",
                 "HTTP Proxy Framing Hygiene", str(f_hit.get("severity") or "High"), 7.5,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N", "CWE-444",
@@ -168,7 +168,7 @@ def extract_grpc_and_protobuf_schemas(db, session, project_id: int, base_url: st
         m_list, p_list = sorted(grpc_methods), sorted(proto_types)
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "grpc_schema",
             "COMPLETED",
             base_url,
@@ -218,7 +218,7 @@ def analyze_postmessage_handlers(db, session, project_id: int, base_url: str, js
                     issues += 1
                     sink_name = sink_match.group(1)
                     db.upsert_finding(
-                        project_id, "SPECTRE-Protocol (postMessage-AST)",
+                        project_id, "DEADHAND-Protocol (postMessage-AST)",
                         f"[CONFIRMED] Unvalidated DOM postMessage Handler Flowing to '{sink_name}'",
                         "DOM-Based Cross-Site Scripting (CWE-345)", "High", 7.8,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:H/A:N", "CWE-345", "A03:2021 - Injection",
@@ -253,15 +253,15 @@ def audit_cache_policy_and_headers(db, session, project_id: int, base_url: str, 
                 low_body = r_api.text.lower()
                 if any(err_k in low_body for err_k in ('"unauthorized"', '"unauthenticated"', '"not found"', '"status":401', '"status":403', '"status":404')):
                     continue
-                u_ext = urllib.parse.urljoin(base_url, f"{api_p}/spectre_check.css")
+                u_ext = urllib.parse.urljoin(base_url, f"{api_p}/deadhand_check.css")
                 r_ext = session.get(u_ext, timeout=4, verify=False, allow_redirects=False)
                 ext_cache = (r_ext.headers.get("CF-Cache-Status") or r_ext.headers.get("X-Cache") or "").upper()
                 # Faqat haqiqiy keshlangan (HIT / MISS / EXPIRED) holatni olish (DYNAMIC = keshlanmagan!)
                 if r_ext.status_code == 200 and r_ext.text == r_api.text and any(k in ext_cache for k in ("HIT", "MISS", "EXPIRED")):
                     issues += 1
                     db.upsert_finding(
-                        project_id, "SPECTRE-Protocol (Cache-Auditor)",
-                        f"[CONFIRMED] Dynamic API Path Ignores Static Suffix ({api_p}/spectre_check.css)",
+                        project_id, "DEADHAND-Protocol (Cache-Auditor)",
+                        f"[CONFIRMED] Dynamic API Path Ignores Static Suffix ({api_p}/deadhand_check.css)",
                         "Web Cache Configuration Weakness", "High", 7.5,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N", "CWE-525", "A05:2021 - Security Misconfiguration",
                         u_ext, f"Endpoint returned identical JSON ({len(r_ext.text)}B) on .css suffix | Cache-Header: {ext_cache}",
@@ -280,7 +280,7 @@ def audit_cache_policy_and_headers(db, session, project_id: int, base_url: str, 
         if is_truly_cached and "origin" not in vary.lower() and acao_v and acao_v != "*":
             issues += 1
             db.upsert_finding(
-                project_id, "SPECTRE-Protocol (Cache-Auditor)",
+                project_id, "DEADHAND-Protocol (Cache-Auditor)",
                 "Cached CORS Response Missing 'Vary: Origin' Header",
                 "Cache Key Configuration", "Low", 3.7,
                 "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-525", "A05:2021 - Security Misconfiguration",
@@ -374,7 +374,7 @@ def validate_spf_dmarc_recursive(db, project_id: int, apex_domain: str, log_fn, 
             elif tgt_l.startswith("_mta-sts.") and "v=sts" in s_str.lower() and not mta_sts_txt:
                 mta_sts_txt = s_str
     if mta_sts_txt:
-        db.log_task(project_id, "SPECTRE-Intel", "mta_sts", "COMPLETED", apex_domain, f"MTA-STS Enabled: {mta_sts_txt[:100]}")
+        db.log_task(project_id, "DEADHAND-Intel", "mta_sts", "COMPLETED", apex_domain, f"MTA-STS Enabled: {mta_sts_txt[:100]}")
 
     issues = []
     if not root_spf:
@@ -406,7 +406,7 @@ def validate_spf_dmarc_recursive(db, project_id: int, apex_domain: str, log_fn, 
         sev = "High" if (dangling_includes or "+all" in root_spf.lower()) else "Medium" if (not dmarc_txt or dmarc_p_none or total_lookups > 10) else "Low"
         cvss = 7.5 if sev == "High" else 5.3 if sev == "Medium" else 3.7
         db.upsert_finding(
-            project_id, "SPECTRE-Protocol (Mail-DNS-Auditor)",
+            project_id, "DEADHAND-Protocol (Mail-DNS-Auditor)",
             f"Mail Authentication & SPF/DMARC Policy Weaknesses ({apex_domain})",
             "Email Infrastructure Security (RFC-7208)", sev, cvss,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:H/A:N", "CWE-290", "A05:2021 - Security Misconfiguration",
@@ -491,7 +491,7 @@ def parse_service_worker_manifests(db, session, project_id: int, base_url: str, 
     if actionable_routes:
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "service_worker_routes",
             "COMPLETED",
             base_url,
@@ -514,7 +514,7 @@ def inspect_http_protocol_and_proxy_topology(db, session, project_id: int, base_
         if topo:
             summary = " | ".join([f"{k}: {v}" for k, v in topo.items()])
             db.merge_http_tech_stack(project_id, base_url, [f"Topology:{k}" for k in topo.keys()])
-            db.log_task(project_id, "SPECTRE-Intel", "topology_headers", "COMPLETED", base_url, f"Topology Headers: {summary[:220]}")
+            db.log_task(project_id, "DEADHAND-Intel", "topology_headers", "COMPLETED", base_url, f"Topology Headers: {summary[:220]}")
             log_fn(f"  [TOPOLOGY-MAP] {base_url} -> {summary[:100]}")
     except Exception:
         pass
@@ -567,7 +567,7 @@ def audit_oauth_oidc_parameters(db, project_id: int, base_url: str, log_fn) -> i
             sev = "High" if ("state" not in all_pkeys or "token" in rtype) else "Medium"
             cvss = 7.4 if sev == "High" else 5.3
             db.upsert_finding(
-                project_id, "SPECTRE-Protocol (OAuth-Auditor)",
+                project_id, "DEADHAND-Protocol (OAuth-Auditor)",
                 f"[CONFIRMED] OAuth 2.0 / OIDC Parameter Security Weakness ({parsed.path or '/'})",
                 "Authentication & OAuth Security", sev, cvss,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N", "CWE-352", "A07:2021 - Identification and Authentication Failures",
@@ -605,7 +605,7 @@ def correlate_analytics_and_tag_ids(db, session, project_id: int, base_url: str,
         flat_str = " | ".join([f"{k}: {', '.join(vals)}" for k, vals in clean_map.items()])
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "analytics_correlation",
             "COMPLETED",
             base_url,
@@ -711,7 +711,7 @@ def verify_archive_magic_bytes_range(db, session, project_id: int, apex_domain: 
                     path, fmt_name, u, status_c, ctype, magic_sample = hit
                     verified += 1
                     db.upsert_finding(
-                        project_id, "SPECTRE-Protocol (MagicByte-Verifier)",
+                        project_id, "DEADHAND-Protocol (MagicByte-Verifier)",
                         f"[CONFIRMED] Binary-Verified Exposed Archive / DB ({path} — {fmt_name})",
                         "Sensitive Backup Exposure", "Critical", 9.1,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-530", "A05:2021 - Security Misconfiguration",
@@ -780,7 +780,7 @@ def extract_client_storage_keys_and_checks(db, session, project_id: int, base_ur
         k_list = sorted(keys)
         if role_checks:
             db.upsert_finding(
-                project_id, "SPECTRE-Protocol (WebStorage-Mapper)",
+                project_id, "DEADHAND-Protocol (WebStorage-Mapper)",
                 f"Client-Side Storage Keys & State Conditions ({len(k_list)} keys) [Client Role Check!]",
                 "Client-Side State & Storage Security", "Medium", 5.3,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-922", "A04:2021 - Insecure Design",
@@ -792,7 +792,7 @@ def extract_client_storage_keys_and_checks(db, session, project_id: int, base_ur
         else:
             db.log_task(
                 project_id,
-                "SPECTRE-Intel",
+                "DEADHAND-Intel",
                 "web_storage_keys",
                 "COMPLETED",
                 base_url,
@@ -851,7 +851,7 @@ def audit_dangling_cname_and_dns_caa(db, session, project_id: int, apex_domain: 
         if cn in nx_cnames:
             hits += 1
             db.upsert_finding(
-                project_id, "SPECTRE-Protocol (DNS-CNAME)",
+                project_id, "DEADHAND-Protocol (DNS-CNAME)",
                 f"[CONFIRMED] Dangling DNS CNAME Pointing to NXDOMAIN ({dom})",
                 "Subdomain CNAME Misconfiguration", "High", 8.1,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N", "CWE-350", "A05:2021 - Security Misconfiguration",
@@ -870,7 +870,7 @@ def audit_dangling_cname_and_dns_caa(db, session, project_id: int, apex_domain: 
                         if body_sig.lower() in (rp.text or "")[:16384].lower():
                             hits += 1
                             db.upsert_finding(
-                                project_id, "SPECTRE-Protocol (DNS-CNAME)",
+                                project_id, "DEADHAND-Protocol (DNS-CNAME)",
                                 f"[CONFIRMED] Unclaimed Cloud CNAME Resource ({dom})",
                                 "Subdomain CNAME Misconfiguration", "High", 8.6,
                                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N", "CWE-350", "A05:2021 - Security Misconfiguration",
@@ -901,7 +901,7 @@ def audit_dangling_cname_and_dns_caa(db, session, project_id: int, apex_domain: 
         elif qt_s == "DNSKEY" and (it_s.get("records") or it_s.get("exists")):
             has_dnssec = True
     db.log_task(
-        project_id, "SPECTRE-Intel", "dns_caa_dnssec", "COMPLETED", apex_domain,
+        project_id, "DEADHAND-Intel", "dns_caa_dnssec", "COMPLETED", apex_domain,
         f"CAA: {', '.join(caa_vals[:4]) or 'Not Configured'} | DNSSEC: {'Enabled' if has_dnssec else 'Unsigned'}",
     )
     return hits
@@ -940,7 +940,7 @@ def run_protocol_client_suite(agent, project_id: int, apex_domain: str, base_url
     run_plugin_safely(db, project_id, "pc_analytics_corr", correlate_analytics_and_tag_ids, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "pc_archive_magic", verify_archive_magic_bytes_range, db, session, project_id, apex_domain, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     run_plugin_safely(db, project_id, "pc_web_storage", extract_client_storage_keys_and_checks, db, session, project_id, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-    db.log_task(project_id, "SPECTRE-Protocol", "protocol_client_suite", "COMPLETED", f"protocol_suite {base_url}", f"Executed 12 protocol/client modules on {base_url}")
+    db.log_task(project_id, "DEADHAND-Protocol", "protocol_client_suite", "COMPLETED", f"protocol_suite {base_url}", f"Executed 12 protocol/client modules on {base_url}")
 
 
 

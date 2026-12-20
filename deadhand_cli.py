@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SPECTRE Autonomous Headless CLI & CI/CD Security Runner (`spectre_cli.py`)
+DEADHAND Autonomous Headless CLI & CI/CD Security Runner (`deadhand_cli.py`)
 ==========================================================================
 Executes the full 3-phase reconnaissance, NVT/AI/SCA/SAST verification,
 attack-graph chaining, and SARIF 2.1.0 / CycloneDX 1.5 SBOM reporting pipeline
@@ -21,9 +21,9 @@ BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
 from agents import cli_orchestrator
-from agents.recon_agent import SpectreReconEngine, clear_virtual_host_ip_map
-from agents.triage_chain_agent import SpectreTriageEngine
-from agents.vuln_agent import SpectreVulnAuditor
+from agents.recon_agent import DeadHandReconEngine, clear_virtual_host_ip_map
+from agents.triage_chain_agent import DeadHandTriageEngine
+from agents.vuln_agent import DeadHandVulnAuditor
 from core.credentialed_auditor import run_credentialed_ssh_audit
 from core.database import DatabaseManager
 from core.i18n_catalog import SUPPORTED_LANGUAGE_CODES, get_ordered_languages, normalize_lang_code
@@ -36,22 +36,22 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description="SPECTRE Headless Enterprise Recon, NVT & SARIF/SBOM CLI v0.1.0")
+    p = argparse.ArgumentParser(description="DEADHAND Headless Enterprise Recon, NVT & SARIF/SBOM CLI v0.1.0")
     p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
     p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
-    p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize SPECTRE-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
+    p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize DEADHAND-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
     p.add_argument("--reevaluate-fleet", nargs="?", const="all", default="", help="Zero-traffic instant re-evaluation of cached mTLS fleet agent inventories ('all' or project ID)")
     p.add_argument("--benchmark", action="store_true", help="Run live 1 MB C++17 + Rust + Go native kernel throughput benchmark and exit")
     p.add_argument("--doctor", action="store_true", help="Verify C++17, Rust & Go kernels, UDS Daemon, Offline Threat Intel & Notus/CSAF LSC Pack, 2,355-NVT/681-CPE catalogs, 101 socket protocols, and 49/49 native capabilities")
     p.add_argument("--intel-status", action="store_true", help="Inspect Offline Threat Intelligence, SecLists & Clean-Room NVT Pack status and SPDX compliance")
-    p.add_argument("--rebuild-intel", action="store_true", help="Compile/refresh intel/spectre_intel.db, Go-indexed SecLists wordlists, and Clean-Room KEV NVTs")
+    p.add_argument("--rebuild-intel", action="store_true", help="Compile/refresh intel/deadhand_intel.db, Go-indexed SecLists wordlists, and Clean-Room KEV NVTs")
     p.add_argument("--mcp-server", action="store_true", help="Launch local read-only JSON-RPC 2.0 MCP server on stdio via Go native engine")
     p.add_argument("--sync-feeds", nargs="?", const="auto", default="", help="Stream clean-room OSV/NVD advisories via Go native engine and rebuild intel DB")
     p.add_argument("--sync-db", nargs="?", const="auto", default="", help="Download & SHA-256 verify precompiled Threat-Intel SQLite B-Tree bundle (.sqlite.gz) without compilers")
     p.add_argument("--sync-db-sha256", default="", help="Optional expected 64-hex SHA-256 digest for --sync-db")
     p.add_argument("--allow-loopback-db-mirror", action="store_true", help="Allow loopback http://127.0.0.1 or file:// mirror URL for --sync-db")
-    p.add_argument("--bundle-intel-db", default="", help="Package current intel/spectre_intel.db into a SHA-256 manifested .sqlite.gz release bundle")
-    p.add_argument("--sync-csaf", default="", help="Sync official OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT JSON file or HTTPS URL into intel/spectre_intel.db")
+    p.add_argument("--bundle-intel-db", default="", help="Package current intel/deadhand_intel.db into a SHA-256 manifested .sqlite.gz release bundle")
+    p.add_argument("--sync-csaf", default="", help="Sync official OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT JSON file or HTTPS URL into intel/deadhand_intel.db")
     p.add_argument("--import-sarif", default="", help="Ingest external Semgrep/CodeQL/Trivy OASIS SARIF 2.1.0 report via 7-Gate Refuting Triage")
     p.add_argument("-n", "--name", default="", help="Project name (defaults to target host)")
     p.add_argument("--in-scope", default="", help="Comma/newline-separated in-scope rules")
@@ -74,7 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--mode", choices=("full", "subdomains", "ports", "web_js"), default="full")
     p.add_argument("--no-cli", action="store_true", help="Disable external CLI binaries (100%% standalone Rust/Go/C++17/Python mode)")
     p.add_argument("--db", default=str(resolve_default_state_db_path(RUNTIME_DIR)), help="SQLite state DB path")
-    p.add_argument("--db-url", default="", help="Optional SQLite WAL database DSN (e.g. sqlite:////abs/path/to/spectre_state.db)")
+    p.add_argument("--db-url", default="", help="Optional SQLite WAL database DSN (e.g. sqlite:////abs/path/to/deadhand_state.db)")
     p.add_argument("--cis-level", choices=(0, 1, 2), type=int, default=0, help="CIS Benchmark evaluation level (1 or 2)")
     p.add_argument("--enroll-agent", default="", help="Enroll an outbound mTLS 1.3 + Ed25519-pinned fleet sensor ID")
     p.add_argument("--enroll-dir", default=str(RUNTIME_DIR / "workspaces" / "fleet_pki"), help="Directory for mTLS 1.3 fleet PKI bundle")
@@ -87,7 +87,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--discover-alive", default="", help="Run Boreas multi-probe CIDR/subnet alive & identity discovery (comma-separated CIDRs/hosts)")
     p.add_argument("--asset-cmdb", nargs="?", const="all", default="", help="Inspect Asset-Centric CMDB inventory & cross-scan finding lifecycle ('all' or project ID)")
     p.add_argument("--audit-benchmark", default="", help="Evaluate 360-control CIS/DISA STIG posture ('<platform>:<config_or_json_path>', e.g. linux_os:/etc/ssh/sshd_config)")
-    p.add_argument("--audit-manifest", default="", help="Run Unified 6-Layer Full-Spectrum Sieve from YAML/JSON manifest or target ('spectre_cli.py audit <target|--manifest FILE>')")
+    p.add_argument("--audit-manifest", default="", help="Run Unified 6-Layer Full-Spectrum Sieve from YAML/JSON manifest or target ('deadhand_cli.py audit <target|--manifest FILE>')")
     p.add_argument("--json", action="store_true", help="Emit structured JSON summary on stdout for unified audit mode")
     p.add_argument("--new-plugin", default="", help="Scaffold a schema-linked YAML v3 plugin template for a CVE or rule ID (e.g. CVE-2026-1001)")
     p.add_argument("--plugin-kind", choices=("http-nvt", "tcp-udp-wire", "host-lsc", "cloud-cspm", "sast-treesitter"), default="http-nvt", help="Open YAML Plugin SDK v3 kind for --new-plugin")
@@ -259,7 +259,7 @@ def _enroll_mtls_fleet_agent(agent_id: str, enroll_dir_raw: str) -> dict:
         ca_name = ca_cert.subject
     else:
         ca_key = ed25519.Ed25519PrivateKey.generate()
-        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "SPECTRE-Fleet-Root-CA")])
+        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "DEADHAND-Fleet-Root-CA")])
         ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
         ca_cert = (
             x509.CertificateBuilder()
@@ -308,7 +308,7 @@ def _enroll_mtls_fleet_agent(agent_id: str, enroll_dir_raw: str) -> dict:
         )
         srv_cert = (
             x509.CertificateBuilder()
-            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fleet.spectre.local")]))
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fleet.deadhand.local")]))
             .issuer_name(ca_name)
             .public_key(srv_key.public_key())
             .serial_number(x509.random_serial_number())
@@ -320,7 +320,7 @@ def _enroll_mtls_fleet_agent(agent_id: str, enroll_dir_raw: str) -> dict:
             .add_extension(
                 x509.SubjectAlternativeName([
                     x509.DNSName("localhost"),
-                    x509.DNSName("fleet.spectre.local"),
+                    x509.DNSName("fleet.deadhand.local"),
                     x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
                     x509.IPAddress(ipaddress.ip_address("::1")),
                 ]),
@@ -535,7 +535,7 @@ def _run_live_cpp_benchmark() -> int:
     r_sast = _rate(fast_sast_prefilter_mask)
     r_tech = _rate(fast_tech_fingerprint_mask)
     r_str = _rate(fast_structural_hash, iters=4)
-    print(f"SPECTRE v0.1.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
+    print(f"DEADHAND v0.1.0 Polyglot Rust + Go + C++17 Kernel Benchmark (Cpp={lib is not None} | Rust={rlib is not None} | Go={gobin is not None})")
     print("=" * 80)
     print(f"  1. C++17 MurmurHash3 (Favicon/Asset Fingerprint) : {r_mmh:8.1f} MB/s")
     print(f"  2. C++17 FNV-1a64 Case-Insensitive Indexer       : {r_fnv:8.1f} MB/s")
@@ -575,7 +575,7 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
 
     cpp_ok = get_native_lib() is not None
     rlib_d = get_rust_lib()
-    rust_ok = rlib_d is not None and (not hasattr(rlib_d, "spectre_rust_kernel_selftest") or int(rlib_d.spectre_rust_kernel_selftest()) >= 6)
+    rust_ok = rlib_d is not None and (not hasattr(rlib_d, "deadhand_rust_kernel_selftest") or int(rlib_d.deadhand_rust_kernel_selftest()) >= 6)
     rust_ffi_ok, rust_ffi_exp = count_verified_rust_ffi_exports()
     go_ok = get_go_indexer_bin() is not None
     go_st = fast_go_selftest_sockets()
@@ -638,11 +638,11 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
         return 1
     projs = len(db_chk.get_projects())
     db_chk.close()
-    print("SPECTRE v0.1.0 Sovereign Native Diagnostics (ABI=1000)")
+    print("DEADHAND v0.1.0 Sovereign Native Diagnostics (ABI=1000)")
     print(
-        f"  [KERNELS] C++17=libspectre_accel.so (Barrier={bar_ok_n}/4) "
-        f"| Rust=libspectre_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
-        f"| Go=spectre-intel-indexer (WireSelfTests={go_wire_ok}/{go_wire_tot} | Sockets={tcp_n} TCP + {udp_n} UDP = {tcp_n + udp_n})"
+        f"  [KERNELS] C++17=libdeadhand_accel.so (Barrier={bar_ok_n}/4) "
+        f"| Rust=libdeadhand_rust_core.so (FFI={rust_ffi_ok}/{rust_ffi_exp}) "
+        f"| Go=deadhand-intel-indexer (WireSelfTests={go_wire_ok}/{go_wire_tot} | Sockets={tcp_n} TCP + {udp_n} UDP = {tcp_n + udp_n})"
     )
     print(
         f"  [DAEMON]  IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
@@ -655,7 +655,7 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
         f"| SecretFormats={sec_fmts} | BuiltinCaps={builtin_caps}/{total_caps} | ExternalScannerDeps={ext_deps}"
     )
     print(
-        f"SPECTRE_DOCTOR_OK | Version=0.1.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
+        f"DEADHAND_DOCTOR_OK | Version=0.1.0 | CppKernel={cpp_ok} | RustKernel={rust_ok} | RustFFI={rust_ffi_ok} "
         f"| GoIndexer={go_ok} | GoWireSelfTests={go_wire_ok}/{go_wire_tot} | IPC={ipc_lbl} | SO_PEERCRED={peercred_lbl} "
         f"| SocketProtocols={tcp_n}TCP+{udp_n}UDP | NVTs={nvts} | CircularStubs={circ_stubs} | CPEs={cpe_sigs} "
         f"| FaviconMMH3={fav_mmh3} | NotusLSC={distro_rows} | WinMsrcLSC={win_msrc_rows} | NetOsPsirtLSC={netos_psirt_rows} "
@@ -952,7 +952,7 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:
             print(f"[UI-FAIL-CLOSED] {exc}", file=sys.stderr)
             return 1
-        print(f"[SPECTRE-STUDIO-UI] Listening on {srv.launch_url}", flush=True)
+        print(f"[DEADHAND-STUDIO-UI] Listening on {srv.launch_url}", flush=True)
         srv.serve_forever(open_browser=not bool(args.ui_no_open))
         return 0
     if args.enroll_agent.strip():
@@ -984,7 +984,7 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
             bootstrap_spec=args.bootstrap_user.strip(),
             config_arg=args.control_plane.strip(),
         )
-    triage = SpectreTriageEngine(db, args.reports_dir, lang=args.lang)
+    triage = DeadHandTriageEngine(db, args.reports_dir, lang=args.lang)
 
     if args.sla_report > 0:
         from core.compliance_exporter import build_sla_executive_report
@@ -1262,7 +1262,7 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
     reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
     if not reg_pf.is_file():
         reg_pf = BASE_DIR / "config" / "tools_registry.yaml"
-    recon = SpectreReconEngine(db, str(reg_pf))
+    recon = DeadHandReconEngine(db, str(reg_pf))
     recon.session.cookies.clear()
     parsed_cli_auth = _sanitize_cli_auth_header(args.auth_a)
     if parsed_cli_auth is not None:
@@ -1272,7 +1272,7 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
         if hasattr(recon, "osint_session"):
             recon.osint_session.proxies.update({"http": px_cli, "https": px_cli})
 
-    vuln = SpectreVulnAuditor(db, shared_session=recon.session)
+    vuln = DeadHandVulnAuditor(db, shared_session=recon.session)
     vuln.configure_context(
         primary_auth=args.auth_a,
         secondary_auth=args.auth_b,

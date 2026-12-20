@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 id: YAML-NVT-047
 title: Unauthenticated Elasticsearch Cluster Health & Shard Inventory Exposed (/_cluster/health)
 category: Database & Search Posture

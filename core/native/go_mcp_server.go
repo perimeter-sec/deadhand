@@ -1,4 +1,4 @@
-// SPECTRE Native Go Read-Only Local JSON-RPC 2.0 MCP Server (`--mcp-server`)
+// DEADHAND Native Go Read-Only Local JSON-RPC 2.0 MCP Server (`--mcp-server`)
 // SPDX-License-Identifier: MIT
 // 100% Local stdio transport, zero external API keys, zero network egress.
 package main
@@ -109,9 +109,9 @@ func searchCleanroomAdvisoryGo(query string, tsvHintPath string) []map[string]an
 
 func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError) {
 	switch params.Name {
-	case "spectre_engine_posture":
+	case "deadhand_engine_posture":
 		info := map[string]any{
-			"engine":          "SPECTRE Polyglot Native Security Engine",
+			"engine":          "DEADHAND Polyglot Native Security Engine",
 			"version":         "0.1.0",
 			"abi":             1000,
 			"socket_ports":    len(SupportedSocketPorts),
@@ -122,21 +122,21 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 		}
 		b, _ := json.Marshal(info)
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
-	case "spectre_lookup_oui":
+	case "deadhand_lookup_oui":
 		mac, _ := params.Arguments["mac"].(string)
 		hit := LookupOuiBinaryGo(mac)
 		b, _ := json.Marshal(hit)
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
-	case "spectre_check_public_suffix":
+	case "deadhand_check_public_suffix":
 		dom, _ := params.Arguments["suffix"].(string)
 		ok := LookupPslBinaryGo(dom)
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": fmt.Sprintf(`{"suffix":%q,"is_public_suffix":%v}`, dom, ok)}}}, nil
-	case "spectre_query_advisory":
+	case "deadhand_query_advisory":
 		q, _ := params.Arguments["query"].(string)
 		hits := searchCleanroomAdvisoryGo(q, intelHint)
 		b, _ := json.Marshal(hits)
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
-	case "spectre_list_scan_profiles":
+	case "deadhand_list_scan_profiles":
 		profiles := []map[string]any{
 			{"id": "passive_light", "title": "Safe Passive / Light", "recon_mode": "subdomains", "active_dast": false, "socket_audit": false},
 			{"id": "external_easm", "title": "External Domain EASM", "recon_mode": "full", "active_dast": true, "socket_audit": true},
@@ -147,7 +147,7 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 		}
 		b, _ := json.Marshal(profiles)
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
-	case "spectre_verify_feed_manifest":
+	case "deadhand_verify_feed_manifest":
 		targetP := strings.TrimSpace(intelHint)
 		if argP, ok := params.Arguments["path"].(string); ok && strings.TrimSpace(argP) != "" {
 			rawA := strings.TrimSpace(argP)
@@ -167,7 +167,7 @@ func handleMcpToolCallGo(params mcpCallParams, intelHint string) (any, *mcpError
 		b, _ := json.Marshal(ver)
 		return map[string]any{"content": []map[string]any{{"type": "text", "text": string(b)}}}, nil
 	default:
-		return nil, &mcpError{Code: -32601, Message: "Unknown SPECTRE MCP tool: " + params.Name}
+		return nil, &mcpError{Code: -32601, Message: "Unknown DEADHAND MCP tool: " + params.Name}
 	}
 }
 
@@ -322,7 +322,7 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 			resp.Result = map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "spectre-local-mcp", "version": "0.1.0"},
+				"serverInfo":      map[string]any{"name": "deadhand-local-mcp", "version": "0.1.0"},
 			}
 		case "ping":
 			resp.Result = map[string]any{}
@@ -337,33 +337,33 @@ func RunLocalMcpStdioServerGo(intelHintPath string) error {
 			resp.Result = map[string]any{
 				"tools": []map[string]any{
 					{
-						"name":        "spectre_engine_posture",
-						"description": "Read-only SPECTRE v0.1.0 native engine status",
+						"name":        "deadhand_engine_posture",
+						"description": "Read-only DEADHAND v0.1.0 native engine status",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{
-						"name":        "spectre_lookup_oui",
+						"name":        "deadhand_lookup_oui",
 						"description": "Lookup IEEE MAC OUI hardware vendor offline",
 						"inputSchema": strProp("mac"),
 					},
 					{
-						"name":        "spectre_check_public_suffix",
+						"name":        "deadhand_check_public_suffix",
 						"description": "Check Mozilla Public Suffix List boundary offline",
 						"inputSchema": strProp("suffix"),
 					},
 					{
-						"name":        "spectre_query_advisory",
+						"name":        "deadhand_query_advisory",
 						"description": "Query Clean-Room CVE/OSV/KEV advisories offline",
 						"inputSchema": strProp("query"),
 					},
 					{
-						"name":        "spectre_list_scan_profiles",
-						"description": "List 6 canonical SPECTRE Enterprise Scan Profiles",
+						"name":        "deadhand_list_scan_profiles",
+						"description": "List 6 canonical DEADHAND Enterprise Scan Profiles",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 					},
 					{
-						"name":        "spectre_verify_feed_manifest",
-						"description": "Verify SHA-256 digest of local SPECTRE threat feed file",
+						"name":        "deadhand_verify_feed_manifest",
+						"description": "Verify SHA-256 digest of local DEADHAND threat feed file",
 						"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"path": map[string]any{"type": "string"}}},
 					},
 				},

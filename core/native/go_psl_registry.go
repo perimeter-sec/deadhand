@@ -1,4 +1,4 @@
-// SPECTRE Go Binary-Search .rodata Mozilla Public Suffix List (PSL) Registry
+// DEADHAND Go Binary-Search .rodata Mozilla Public Suffix List (PSL) Registry
 // SPDX-License-Identifier: MIT
 package main
 

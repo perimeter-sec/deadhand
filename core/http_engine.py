@@ -1,5 +1,5 @@
 """
-SPECTRE — Rate-Limited & Circuit-Protected Concurrent HTTP Engine
+DEADHAND — Rate-Limited & Circuit-Protected Concurrent HTTP Engine
 =================================================================
 Provides per-host token-bucket pacing, fast circuit-breaking on unreachable
 or firewall-tarpitted origins, and non-blocking parallel batch fetching.
@@ -27,31 +27,31 @@ from typing import Any
 from core.scope_guard import ScopeGuard
 
 
-class SpectreHttpError(OSError):
+class DeadHandHttpError(OSError):
     """Base network/HTTP transport error for Go-UDS HTTP sessions."""
 
 
-class SpectreInvalidURL(SpectreHttpError, ValueError):
+class DeadHandInvalidURL(DeadHandHttpError, ValueError):
     """Raised when a URL fails scheme, scope, or SSRF/rebinding validation."""
 
 
-class SpectreConnectionError(SpectreHttpError):
+class DeadHandConnectionError(DeadHandHttpError):
     """Raised on socket, TLS, DNS, or fail-closed proxy transport failures."""
 
 
-class SpectreConnectTimeout(SpectreConnectionError, TimeoutError):
+class DeadHandConnectTimeout(DeadHandConnectionError, TimeoutError):
     """Raised when origin circuit-breaker or connect deadline trips."""
 
 
-class SpectreReadTimeout(SpectreHttpError, TimeoutError):
+class DeadHandReadTimeout(DeadHandHttpError, TimeoutError):
     """Raised when an HTTP exchange exceeds its read/wall-clock timeout."""
 
 
-class SpectreTooManyRedirects(SpectreHttpError):
+class DeadHandTooManyRedirects(DeadHandHttpError):
     """Raised when redirect hops exceed the bounded hop budget."""
 
 
-class SpectreCaseInsensitiveDict(collections.abc.MutableMapping):
+class DeadHandCaseInsensitiveDict(collections.abc.MutableMapping):
     """Case-insensitive HTTP header mapping preserving original header key casing."""
 
     def __init__(self, data: Any = None, **kwargs: Any) -> None:
@@ -77,8 +77,8 @@ class SpectreCaseInsensitiveDict(collections.abc.MutableMapping):
     def __len__(self) -> int:
         return len(self._store)
 
-    def copy(self) -> SpectreCaseInsensitiveDict:
-        out = SpectreCaseInsensitiveDict()
+    def copy(self) -> DeadHandCaseInsensitiveDict:
+        out = DeadHandCaseInsensitiveDict()
         out._store = dict(self._store)
         return out
 
@@ -168,8 +168,8 @@ def _rfc6265_path_matches(req_path: str, cookie_path: str) -> bool:
     return False
 
 
-class SpectreCookie:
-    """RFC 6265 domain/path/Secure-scoped cookie record stored inside `SpectreCookieJar`."""
+class DeadHandCookie:
+    """RFC 6265 domain/path/Secure-scoped cookie record stored inside `DeadHandCookieJar`."""
 
     __slots__ = ("name", "value", "domain", "path", "secure", "host_only")
 
@@ -190,12 +190,12 @@ class SpectreCookie:
         self.host_only = bool(host_only)
 
 
-class SpectreCookieJar:
+class DeadHandCookieJar:
     """RFC 6265 host/domain/path/Secure-isolated cookie jar with dict-compatible session ergonomics."""
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
-        self._entries: dict[tuple[str, str, str], SpectreCookie] = {}
+        self._entries: dict[tuple[str, str, str], DeadHandCookie] = {}
 
     def set(
         self,
@@ -223,7 +223,7 @@ class SpectreCookieJar:
             ho = (not raw_dom.startswith(".")) if (host_only is None and clean_dom) else bool(host_only)
             if not clean_dom:
                 ho = False
-            self._entries[(clean_dom, clean_path, nm)] = SpectreCookie(
+            self._entries[(clean_dom, clean_path, nm)] = DeadHandCookie(
                 nm,
                 str(value),
                 domain=clean_dom,
@@ -238,7 +238,7 @@ class SpectreCookieJar:
         origin_url: str = "",
         *,
         enforce_secure_origin: bool = True,
-    ) -> SpectreCookie | None:
+    ) -> DeadHandCookie | None:
         line = str(raw_sc or "").strip()
         if not line or "=" not in line:
             return None
@@ -344,7 +344,7 @@ class SpectreCookieJar:
                         if _rfc6265_path_matches(path_key, ex_ck.path) or _rfc6265_path_matches(ex_ck.path, path_key):
                             return None
 
-            ck_obj = SpectreCookie(
+            ck_obj = DeadHandCookie(
                 c_name,
                 c_val,
                 domain=dom_key,
@@ -355,12 +355,12 @@ class SpectreCookieJar:
             self._entries[(dom_key, path_key, c_name)] = ck_obj
         return ck_obj
 
-    def cookies_for_url(self, req_url: str) -> list[SpectreCookie]:
+    def cookies_for_url(self, req_url: str) -> list[DeadHandCookie]:
         pu = urllib.parse.urlparse(str(req_url or ""))
         req_scheme = (pu.scheme or "http").lower()
         req_host = (pu.hostname or "").lower().strip("[]")
         req_path = pu.path or "/"
-        matched: list[SpectreCookie] = []
+        matched: list[DeadHandCookie] = []
         with self._lock:
             snap_entries = list(self._entries.values())
         for ck in snap_entries:
@@ -378,7 +378,7 @@ class SpectreCookieJar:
                 continue
             matched.append(ck)
         matched.sort(key=lambda c: (-len(c.path), 0 if c.domain else 1, -len(c.domain)))
-        out: list[SpectreCookie] = []
+        out: list[DeadHandCookie] = []
         seen_names: set[str] = set()
         for ck in matched:
             if ck.name not in seen_names:
@@ -429,11 +429,11 @@ class SpectreCookieJar:
 
     def update(self, other: Any = None, **kwargs: Any) -> None:
         with self._lock:
-            if isinstance(other, SpectreCookieJar):
+            if isinstance(other, DeadHandCookieJar):
                 with other._lock:
                     other_items = list(other._entries.items())
                 for ek, ck in other_items:
-                    self._entries[ek] = SpectreCookie(
+                    self._entries[ek] = DeadHandCookie(
                         ck.name, ck.value, domain=ck.domain, path=ck.path, secure=ck.secure, host_only=ck.host_only
                     )
             elif isinstance(other, collections.abc.Mapping):
@@ -488,10 +488,10 @@ class SpectreCookieJar:
             return iter(list(self._entries.values()))
 
 
-class _SpectreRawHeaders:
+class _DeadHandRawHeaders:
     """Provides `.getlist()` multi-header access (e.g., multiple `Set-Cookie` lines)."""
 
-    def __init__(self, headers: SpectreCaseInsensitiveDict, set_cookies: list[str] | None = None) -> None:
+    def __init__(self, headers: DeadHandCaseInsensitiveDict, set_cookies: list[str] | None = None) -> None:
         self._headers = headers
         self._set_cookies = [str(x) for x in (set_cookies or []) if x]
 
@@ -502,12 +502,12 @@ class _SpectreRawHeaders:
         return [str(val)] if val is not None else []
 
 
-class _SpectreRawStream:
+class _DeadHandRawStream:
     """In-memory byte stream backing `resp.raw.read(..., decode_content=True)`."""
 
-    def __init__(self, payload: bytes, headers: SpectreCaseInsensitiveDict, set_cookies: list[str] | None = None) -> None:
+    def __init__(self, payload: bytes, headers: DeadHandCaseInsensitiveDict, set_cookies: list[str] | None = None) -> None:
         self._buf = io.BytesIO(payload)
-        self.headers = _SpectreRawHeaders(headers, set_cookies)
+        self.headers = _DeadHandRawHeaders(headers, set_cookies)
 
     def read(self, amt: int | None = None, decode_content: bool = True, **_kwargs: Any) -> bytes:
         _ = decode_content
@@ -519,7 +519,7 @@ class _SpectreRawStream:
         self._buf.close()
 
 
-class SpectreHttpResponse:
+class DeadHandHttpResponse:
     """Zero-dependency HTTP response object returned by Go `-http-exchange`."""
 
     def __init__(self) -> None:
@@ -528,10 +528,10 @@ class SpectreHttpResponse:
         self.url: str = ""
         self._content: bytes = b""
         self.encoding: str = "utf-8"
-        self.headers: SpectreCaseInsensitiveDict = SpectreCaseInsensitiveDict()
-        self.cookies: SpectreCookieJar = SpectreCookieJar()
-        self.history: list[SpectreHttpResponse] = []
-        self.raw: _SpectreRawStream = _SpectreRawStream(b"", self.headers)
+        self.headers: DeadHandCaseInsensitiveDict = DeadHandCaseInsensitiveDict()
+        self.cookies: DeadHandCookieJar = DeadHandCookieJar()
+        self.history: list[DeadHandHttpResponse] = []
+        self.raw: _DeadHandRawStream = _DeadHandRawStream(b"", self.headers)
 
     @property
     def content(self) -> bytes:
@@ -564,7 +564,7 @@ class SpectreHttpResponse:
 
     def raise_for_status(self) -> None:
         if int(self.status_code) >= 400:
-            raise SpectreHttpError(f"HTTP {self.status_code} Error: {self.reason} ({self.url})")
+            raise DeadHandHttpError(f"HTTP {self.status_code} Error: {self.reason} ({self.url})")
 
     def close(self) -> None:
         self.raw.close()
@@ -572,28 +572,28 @@ class SpectreHttpResponse:
     def __bool__(self) -> bool:
         return self.ok
 
-    def __enter__(self) -> SpectreHttpResponse:
+    def __enter__(self) -> DeadHandHttpResponse:
         return self
 
     def __exit__(self, *_args: Any) -> None:
         self.close()
 
 
-class SpectrePreparedRequest:
+class DeadHandPreparedRequest:
     """Minimal prepared-request structure preserving header scrubbing compatibility."""
 
     def __init__(self, method: str = "GET", url: str = "", headers: Any = None) -> None:
         self.method = str(method or "GET").upper()
         self.url = str(url or "")
-        self.headers = SpectreCaseInsensitiveDict(headers)
+        self.headers = DeadHandCaseInsensitiveDict(headers)
 
 
-class SpectreHttpSession:
+class DeadHandHttpSession:
     """Native Go-UDS-backed HTTP session with zero Python `requests` or `urllib3` sockets."""
 
     def __init__(self, scope: ScopeGuard | None = None) -> None:
-        self.headers: SpectreCaseInsensitiveDict = SpectreCaseInsensitiveDict()
-        self.cookies: SpectreCookieJar = SpectreCookieJar()
+        self.headers: DeadHandCaseInsensitiveDict = DeadHandCaseInsensitiveDict()
+        self.cookies: DeadHandCookieJar = DeadHandCookieJar()
         self.proxies: dict[str, str] = {}
         self.auth: Any = None
         self.cert: Any = None
@@ -605,28 +605,28 @@ class SpectreHttpSession:
     def mount(self, prefix: str, adapter: Any) -> None:
         self.adapters[str(prefix)] = adapter
 
-    def prepare_request(self, request: Any) -> SpectrePreparedRequest:
+    def prepare_request(self, request: Any) -> DeadHandPreparedRequest:
         merged = self.headers.copy()
         req_h = getattr(request, "headers", None)
         if req_h:
             merged.update(req_h)
-        return SpectrePreparedRequest(
+        return DeadHandPreparedRequest(
             getattr(request, "method", "GET"),
             getattr(request, "url", ""),
             merged,
         )
 
-    def request(self, method: str, url: str, **kwargs: Any) -> SpectreHttpResponse:
+    def request(self, method: str, url: str, **kwargs: Any) -> DeadHandHttpResponse:
         want_redirects = bool(kwargs.pop("allow_redirects", True))
         eff_scope: ScopeGuard | None = kwargs.pop("scope", None) or getattr(self, "scope", None)
         cur_url = str(url or "")
         cur_method = str(method or "GET").upper()
         px_init = bool(kwargs.get("proxies") or self.proxies)
         if eff_scope is not None and not eff_scope.is_in_scope(cur_url, proxy_active=px_init)[0]:
-            raise SpectreInvalidURL(f"ScopeGuard blocked request: {cur_url}")
+            raise DeadHandInvalidURL(f"ScopeGuard blocked request: {cur_url}")
         _, init_orig = _canonical_http_origin(cur_url)
         max_hops = 4 if want_redirects else 0
-        history: list[SpectreHttpResponse] = []
+        history: list[DeadHandHttpResponse] = []
         crossed_origin = False
         for hop in range(max_hops + 1):
             p_u = urllib.parse.urlparse(cur_url)
@@ -664,21 +664,21 @@ class SpectreHttpSession:
                 continue
             resp.history = history
             return resp
-        raise SpectreTooManyRedirects(f"Redirect limit exceeded: {url}")
+        raise DeadHandTooManyRedirects(f"Redirect limit exceeded: {url}")
 
-    def get(self, url: str, **kwargs: Any) -> SpectreHttpResponse:
+    def get(self, url: str, **kwargs: Any) -> DeadHandHttpResponse:
         kwargs.setdefault("allow_redirects", True)
         return self.request("GET", url, **kwargs)
 
-    def options(self, url: str, **kwargs: Any) -> SpectreHttpResponse:
+    def options(self, url: str, **kwargs: Any) -> DeadHandHttpResponse:
         kwargs.setdefault("allow_redirects", True)
         return self.request("OPTIONS", url, **kwargs)
 
-    def head(self, url: str, **kwargs: Any) -> SpectreHttpResponse:
+    def head(self, url: str, **kwargs: Any) -> DeadHandHttpResponse:
         kwargs.setdefault("allow_redirects", False)
         return self.request("HEAD", url, **kwargs)
 
-    def post(self, url: str, data: Any = None, json: Any = None, **kwargs: Any) -> SpectreHttpResponse:
+    def post(self, url: str, data: Any = None, json: Any = None, **kwargs: Any) -> DeadHandHttpResponse:
         if data is not None:
             kwargs["data"] = data
         if json is not None:
@@ -686,23 +686,23 @@ class SpectreHttpSession:
         kwargs.setdefault("allow_redirects", True)
         return self.request("POST", url, **kwargs)
 
-    def put(self, url: str, data: Any = None, **kwargs: Any) -> SpectreHttpResponse:
+    def put(self, url: str, data: Any = None, **kwargs: Any) -> DeadHandHttpResponse:
         if data is not None:
             kwargs["data"] = data
         return self.request("PUT", url, **kwargs)
 
-    def patch(self, url: str, data: Any = None, **kwargs: Any) -> SpectreHttpResponse:
+    def patch(self, url: str, data: Any = None, **kwargs: Any) -> DeadHandHttpResponse:
         if data is not None:
             kwargs["data"] = data
         return self.request("PATCH", url, **kwargs)
 
-    def delete(self, url: str, **kwargs: Any) -> SpectreHttpResponse:
+    def delete(self, url: str, **kwargs: Any) -> DeadHandHttpResponse:
         return self.request("DELETE", url, **kwargs)
 
     def close(self) -> None:
         return None
 
-    def __enter__(self) -> SpectreHttpSession:
+    def __enter__(self) -> DeadHandHttpSession:
         return self
 
     def __exit__(self, *_args: Any) -> None:
@@ -824,8 +824,8 @@ def execute_via_go_http_exchange(
     scope: ScopeGuard | None = None,
     strict_block_unscoped_loopback: bool = False,
     strip_auth: bool = False,
-) -> SpectreHttpResponse:
-    """Executes a single HTTP hop via Go `-engine-daemon` (`-http-exchange`) and returns a `SpectreHttpResponse`."""
+) -> DeadHandHttpResponse:
+    """Executes a single HTTP hop via Go `-engine-daemon` (`-http-exchange`) and returns a `DeadHandHttpResponse`."""
     from core.native_bridge import fast_go_http_exchange
 
     target_u = str(url or "").strip()
@@ -979,12 +979,12 @@ def execute_via_go_http_exchange(
         ek = str(rep.get("error_kind") or "")
         err_msg = str(rep.get("error") or f"Go HTTP exchange failed for {target_u}")
         if ek == "invalid_url":
-            raise SpectreInvalidURL(err_msg)
+            raise DeadHandInvalidURL(err_msg)
         if ek == "timeout":
-            raise SpectreReadTimeout(err_msg)
-        raise SpectreConnectionError(err_msg)
+            raise DeadHandReadTimeout(err_msg)
+        raise DeadHandConnectionError(err_msg)
 
-    resp = SpectreHttpResponse()
+    resp = DeadHandHttpResponse()
     resp.status_code = int(rep.get("status_code") or 0)
     resp.reason = str(rep.get("reason") or "")
     resp.url = str(rep.get("final_url") or target_u)
@@ -994,7 +994,7 @@ def execute_via_go_http_exchange(
         if hk:
             resp.headers[str(hk)] = str(hv)
     raw_sc_list = [str(x) for x in (rep.get("set_cookies") or []) if x]
-    resp.raw = _SpectreRawStream(resp._content, resp.headers, raw_sc_list)
+    resp.raw = _DeadHandRawStream(resp._content, resp.headers, raw_sc_list)
     for raw_sc in raw_sc_list:
         resp.cookies.ingest_set_cookie(str(raw_sc), origin_url=resp.url or target_u, enforce_secure_origin=False)
         if session is not None and not strip_auth:
@@ -1015,7 +1015,7 @@ def execute_via_go_http_exchange(
 
 def get_project_js_cache_dir(project_id: int) -> Path:
     uid = os.geteuid() if hasattr(os, "geteuid") else 0
-    cdir = Path(tempfile.gettempdir()) / f"spectre_js_cache_{uid}_{int(project_id)}"
+    cdir = Path(tempfile.gettempdir()) / f"deadhand_js_cache_{uid}_{int(project_id)}"
     if cdir.is_symlink():
         raise RuntimeError(f"Refusing symlinked JS cache directory: {cdir}")
     if project_id > 0 and not cdir.exists():
@@ -1102,9 +1102,9 @@ class RateLimitedHttpEngine:
         max_response_bytes: int = 524288,
         scope: ScopeGuard | None = None,
     ) -> None:
-        self.session = session if session is not None else SpectreHttpSession(scope=scope)
+        self.session = session if session is not None else DeadHandHttpSession(scope=scope)
         self.scope: ScopeGuard | None = scope
-        if isinstance(self.session, SpectreHttpSession) and getattr(self.session, "scope", None) is None and scope is not None:
+        if isinstance(self.session, DeadHandHttpSession) and getattr(self.session, "scope", None) is None and scope is not None:
             self.session.scope = scope
         self.max_rps_per_host = max(1.0, float(max_rps_per_host))
         self.min_interval = 1.0 / self.max_rps_per_host
@@ -1162,7 +1162,7 @@ class RateLimitedHttpEngine:
         sleep_needed = 0.0
         with self._lock:
             if host in self._dead_hosts or orig in self._dead_origins:
-                raise SpectreConnectTimeout(f"Circuit-Breaker: {orig} unreachable")
+                raise DeadHandConnectTimeout(f"Circuit-Breaker: {orig} unreachable")
             now = time.monotonic()
             eff_iv = self._origin_interval.get(orig, self.min_interval)
             base_start = max(now, self._backoff_until.get(orig, 0.0))
@@ -1175,14 +1175,14 @@ class RateLimitedHttpEngine:
         if sleep_needed > 0:
             time.sleep(min(sleep_needed, 2.5))
 
-    def request(self, method: str, url: str, **kwargs: Any) -> SpectreHttpResponse:
+    def request(self, method: str, url: str, **kwargs: Any) -> DeadHandHttpResponse:
         want_redirects = bool(kwargs.pop("allow_redirects", False))
         cur_url = str(url)
         cur_method = method.upper()
         init_host, init_orig = self._parse_keys(cur_url)
         px_active_rl = bool(kwargs.get("proxies") or getattr(self.session, "proxies", None))
         if self.scope is not None and not self.scope.is_in_scope(cur_url, proxy_active=px_active_rl)[0]:
-            raise SpectreInvalidURL(f"ScopeGuard blocked request: {cur_url}")
+            raise DeadHandInvalidURL(f"ScopeGuard blocked request: {cur_url}")
 
         max_hops = 4 if want_redirects else 0
         crossed_origin = False
@@ -1294,9 +1294,9 @@ class RateLimitedHttpEngine:
                     cur_url = nxt_url
                     continue
                 return resp
-            except (SpectreInvalidURL, SpectreTooManyRedirects):
+            except (DeadHandInvalidURL, DeadHandTooManyRedirects):
                 raise
-            except (SpectreConnectTimeout, SpectreConnectionError, SpectreReadTimeout, OSError) as exc:
+            except (DeadHandConnectTimeout, DeadHandConnectionError, DeadHandReadTimeout, OSError) as exc:
                 if type(exc).__name__ in ("InvalidURL", "TooManyRedirects"):
                     raise
                 if orig:
@@ -1310,7 +1310,7 @@ class RateLimitedHttpEngine:
                         if cnt >= self.fail_threshold:
                             self._dead_origins.add(orig)
                 raise
-        raise SpectreTooManyRedirects(f"Redirect limit exceeded: {url}")
+        raise DeadHandTooManyRedirects(f"Redirect limit exceeded: {url}")
 
     def fetch_many(
         self,
@@ -1320,8 +1320,8 @@ class RateLimitedHttpEngine:
         allow_redirects: bool = False,
         max_workers: int = 8,
         overall_timeout: float = 16.0,
-    ) -> dict[str, SpectreHttpResponse]:
-        results: dict[str, SpectreHttpResponse] = {}
+    ) -> dict[str, DeadHandHttpResponse]:
+        results: dict[str, DeadHandHttpResponse] = {}
         res_lock = threading.Lock()
 
         def _one(u: str) -> None:

@@ -1,4 +1,4 @@
-// SPECTRE 6-Language State-Machine SAST Lexer & Scope Analyzer (ABI v1000)
+// DEADHAND 6-Language State-Machine SAST Lexer & Scope Analyzer (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Grammar-aware comment stripper and scope depth analyzer across Python,
 // JavaScript, TypeScript, Go, Java, and PHP while preserving exact line numbers.

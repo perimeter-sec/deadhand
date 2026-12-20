@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-SPECTRE Peer-Audit Remediation & Security Regression Test Suite
+DEADHAND Peer-Audit Remediation & Security Regression Test Suite
 ===============================================================
 Covers P0-P3 security, concurrency, FFI, SAST/IaC/SCA, DB WAL, and UI contracts.
 Compatible with both `pytest` and direct `python3 tests/test_audit_remediation_suite.py`.
@@ -37,9 +37,9 @@ def test_studio_html_dom_xss_and_qod_contracts() -> None:
 
 def test_go_stdin_ipc_creates_zero_tmp_files() -> None:
     tmp_dir = Path(tempfile.gettempdir())
-    before = set(tmp_dir.glob(f"spectre_go_ipc_{os.getpid()}_*.json"))
+    before = set(tmp_dir.glob(f"deadhand_go_ipc_{os.getpid()}_*.json"))
     rep = fast_go_osint_pivot_graph([{"domain": "app.corp.local", "ip": "10.10.1.5"}])
-    after = set(tmp_dir.glob(f"spectre_go_ipc_{os.getpid()}_*.json"))
+    after = set(tmp_dir.glob(f"deadhand_go_ipc_{os.getpid()}_*.json"))
     assert isinstance(rep, dict)
     assert after == before, f"Unexpected /tmp IPC file created: {after - before}"
 
@@ -124,7 +124,7 @@ def test_op171_op172_op173_bsearch_proxy_and_playbook() -> None:
     httpd = http.server.HTTPServer(("127.0.0.1", 0), _Handler)
     up_port = httpd.server_address[1]
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    with tempfile.TemporaryDirectory(prefix="spectre_prx_ca_") as ca_dir:
+    with tempfile.TemporaryDirectory(prefix="deadhand_prx_ca_") as ca_dir:
         proc = subprocess.Popen(
             [str(gobin), "-live-proxy", "127.0.0.1:0", "-proxy-mitm", "-proxy-ca-dir", ca_dir],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
@@ -132,7 +132,7 @@ def test_op171_op172_op173_bsearch_proxy_and_playbook() -> None:
         try:
             assert proc.stdout is not None
             ready = json.loads(proc.stdout.readline().strip())
-            assert ready["type"] == "proxy_ready" and Path(ca_dir, "spectre_proxy_ca.key").stat().st_mode & 0o777 == 0o600
+            assert ready["type"] == "proxy_ready" and Path(ca_dir, "deadhand_proxy_ca.key").stat().st_mode & 0o777 == 0o600
             opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": f"http://{ready['addr']}"}))
             req = urllib.request.Request(f"http://127.0.0.1:{up_port}/api/v1/orders?item=7", data=b'{"qty":2}', headers={"Authorization": "Bearer tok1", "Content-Type": "application/json"}, method="POST")
             with opener.open(req, timeout=5) as resp:
@@ -261,7 +261,7 @@ def test_op181_crit_and_high_audit_remediation() -> None:
 
     db1 = DatabaseManager(":memory:")
     p1 = db1.create_project("T7G", "example.com", "example.com")
-    db1.upsert_finding(p1, "SPECTRE-Web", "Decoy Hit", "Web", "High", 7.5, "", "CWE-79", "A03", "https://example.com/s", "<html><title>Welcome to nginx!</title></html>", "rc", "rem remediation text", confidence="High (QoD: 90%)")
+    db1.upsert_finding(p1, "DEADHAND-Web", "Decoy Hit", "Web", "High", 7.5, "", "CWE-79", "A03", "https://example.com/s", "<html><title>Welcome to nginx!</title></html>", "rc", "rem remediation text", confidence="High (QoD: 90%)")
     tc1 = TriageAndChainSuperAgent(db1, tempfile.mkdtemp(prefix="sp_t7g_"))
     tc1.run_triage_and_chaining(p1, lambda _m: None)
     assert db1.get_project_bundle(p1)["findings"][0]["triage_status"] == "False-Positive"
@@ -311,7 +311,7 @@ def test_op181_retriage_sbom_ipv6_and_diff() -> None:
         "http_services": [],
         "ports": [],
         "findings": [{
-            "id": 1, "agent": "SPECTRE-SCA", "title": "Vuln Deps", "category": "SCA",
+            "id": 1, "agent": "DEADHAND-SCA", "title": "Vuln Deps", "category": "SCA",
             "severity": "Critical", "cvss_score": 9.8, "cwe": "CWE-1395", "asset": "requirements.txt",
             "evidence": "PyPI requests@2.25.0 (< 2.31.0) -> CVE-2023-32681 [High 7.5] | PyPI pyyaml@5.3.1 (< 5.4) -> CVE-2020-14343 [Critical 9.8]",
             "triage_status": "Verified",
@@ -392,10 +392,10 @@ def test_op183_live_telemetry_post_audit_stabilization() -> None:
 
     db = DatabaseManager(":memory:")
     pid = db.create_project("P183", "corp.local", "corp.local")
-    db.log_task(pid, "SPECTRE-Agent1", "subfinder", "COMPLETED", "corp.local", "ok")
+    db.log_task(pid, "DEADHAND-Agent1", "subfinder", "COMPLETED", "corp.local", "ok")
     res = db.retriage_and_clean_project(pid)
     assert res["normalized_agents"] == 1
-    assert db.get_project_bundle(pid)["task_logs"][0]["agent"] == "SPECTRE-Recon"
+    assert db.get_project_bundle(pid)["task_logs"][0]["agent"] == "DEADHAND-Recon"
 
 
 def test_op185_webkit_dmabuf_shodan_qod_and_js_precision() -> None:
@@ -408,8 +408,8 @@ def test_op185_webkit_dmabuf_shodan_qod_and_js_precision() -> None:
     )
     from core.remediation_cookbook import build_fix_patch_snippet
 
-    gtk_src = (ROOT / "apex_gtk_app.py").read_text(encoding="utf-8")
-    sh_src = (ROOT / "launch_apex.sh").read_text(encoding="utf-8")
+    gtk_src = (ROOT / "deadhand_gtk_app.py").read_text(encoding="utf-8")
+    sh_src = (ROOT / "launch_studio.sh").read_text(encoding="utf-8")
     assert "WEBKIT_DISABLE_DMABUF_RENDERER" in gtk_src and "WEBKIT_DISABLE_DMABUF_RENDERER=1" in sh_src
     assert "web-process-terminated" in gtk_src and "_flush_log_queue" in gtk_src
 
@@ -434,7 +434,7 @@ def test_op185_webkit_dmabuf_shodan_qod_and_js_precision() -> None:
 
     db = DatabaseManager(":memory:")
     pid = db.create_project("P185", "corp.local", "corp.local")
-    db.upsert_finding(pid, "SPECTRE-SAST", "[CONFIRMED] Gitleaks Secret Leak (generic-api-key)", "Secret", "High", 8.5, "", "CWE-798", "A07", "u_5812eec1e39573131766.js", 'Rule: generic-api-key | Match: siteKey:"6LftPVYUAAAAAKAudZAR..."', "rc", "rem", confidence="Confirmed-PoC")
+    db.upsert_finding(pid, "DEADHAND-SAST", "[CONFIRMED] Gitleaks Secret Leak (generic-api-key)", "Secret", "High", 8.5, "", "CWE-798", "A07", "u_5812eec1e39573131766.js", 'Rule: generic-api-key | Match: siteKey:"6LftPVYUAAAAAKAudZAR..."', "rc", "rem", confidence="Confirmed-PoC")
     res = db.retriage_and_clean_project(pid)
     assert res["removed_findings"] == 1 and db.get_project_bundle(pid)["findings"] == []
 
@@ -458,7 +458,7 @@ def test_op186_enterprise_scale_clone_k8s_and_timing() -> None:
 
     db = DatabaseManager(":memory:")
     pid = db.create_project("P186", "corp.local\n*.corp.local", "corp.local")
-    db.upsert_finding(pid, "SPECTRE-Runtime", "Internal Microservice Metrics Disclosed in Server-Timing Header", "Info", "Low", 3.1, "", "CWE-200", "A05", "https://id.corp.local", 'Server-Timing: cache;desc="hit-front", host;desc="cp3068"', "rc", "rem")
+    db.upsert_finding(pid, "DEADHAND-Runtime", "Internal Microservice Metrics Disclosed in Server-Timing Header", "Info", "Low", 3.1, "", "CWE-200", "A05", "https://id.corp.local", 'Server-Timing: cache;desc="hit-front", host;desc="cp3068"', "rc", "rem")
     st = db.retriage_and_clean_project(pid)
     assert st["removed_findings"] == 1 and db.get_project_bundle(pid)["findings"] == []
 
@@ -474,7 +474,7 @@ def test_op187_full_audit_cli_sbom_diff_dockerfile_and_trufflehog() -> None:
     from core.database import DatabaseManager
     from core.iac_auditor import audit_dockerfile_text
     from core.surface_diff_engine import compute_project_diff
-    from spectre_cli import main as cli_main
+    from deadhand_cli import main as cli_main
 
     assert cli_main(["-t", "corp.local", "--proxy", "127.0.0.1:8080"]) == 1
     sbom = build_cyclonedx_sbom({"ports": [{"host": "corp.local", "port": 80, "version": "cpe:/a:php:php:7.2.19", "source": "shodan_internetdb"}]})
@@ -487,7 +487,7 @@ def test_op187_full_audit_cli_sbom_diff_dockerfile_and_trufflehog() -> None:
 
     db = DatabaseManager(":memory:")
     pid = db.create_project("P187", "app.corp.local", "app.corp.local")
-    db.upsert_finding(pid, "SPECTRE-SAST", "[CONFIRMED] TruffleHog Verified Secret: Key", "Secret", "Critical", 9.1, "", "CWE-798", "A07", "/tmp/spectre_js_cache_1000_99", "Sample: sk-...", "rc", "rem")
+    db.upsert_finding(pid, "DEADHAND-SAST", "[CONFIRMED] TruffleHog Verified Secret: Key", "Secret", "Critical", 9.1, "", "CWE-798", "A07", "/tmp/deadhand_js_cache_1000_99", "Sample: sk-...", "rc", "rem")
     db.retriage_and_clean_project(pid)
     assert db.get_project_bundle(pid)["findings"][0]["asset"] == "https://app.corp.local"
 
@@ -527,8 +527,8 @@ def test_op188_csrf_cookie_waf_sibling_hex_hash_and_parallel_speed() -> None:
     db.upsert_domain(pid, "testfront.corp.local", ip="104.21.5.6", cdn_waf="Cloudflare")
     db.upsert_http_service(pid, "https://corp.local", 200, title="Corp App", server="istio-envoy", cookies=[{"name": "PHPSESSID", "httponly": True, "secure": False}])
     db.upsert_js_asset(pid, "https://corp.local/main.js", [], [], ["innerHTML"], [])
-    db.upsert_finding(pid, "SPECTRE-Web", "Insecure Cookie Flags (PHPSESSID)", "Session Management", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Cookie: PHPSESSID=s1; Path=/; HttpOnly", "old", "rem")
-    db.upsert_finding(pid, "SPECTRE-Origin", "Direct Origin Server IP Confirmed: 198.51.100.3 (corp.local)", "Origin IP Exposure", "Medium", 5.3, "", "CWE-200", "A05", "https://198.51.100.3", "ev", "rc", "rem")
+    db.upsert_finding(pid, "DEADHAND-Web", "Insecure Cookie Flags (PHPSESSID)", "Session Management", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Cookie: PHPSESSID=s1; Path=/; HttpOnly", "old", "rem")
+    db.upsert_finding(pid, "DEADHAND-Origin", "Direct Origin Server IP Confirmed: 198.51.100.3 (corp.local)", "Origin IP Exposure", "Medium", 5.3, "", "CWE-200", "A05", "https://198.51.100.3", "ev", "rc", "rem")
     db.retriage_and_clean_project(pid)
     TriageAndChainSuperAgent(db).run_triage_and_chaining(pid, lambda _m: None)
     b = db.get_project_bundle(pid)
@@ -547,12 +547,12 @@ def test_op189_single_rust_ingest_funnel_typed_schema_and_scoped_dns() -> None:
 
     db = DatabaseManager(":memory:")
     pid = db.create_project("P189", "corp.local", "corp.local")
-    db.upsert_finding(pid, "SPECTRE-Web", "Insecure Cookie Flags (csrftoken)", "Session", "Low", 3.1, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: csrftoken=1", "rc", "rem")
-    db.upsert_finding(pid, "SPECTRE-Recon", "Exposed Web Interface on Non-Standard Port (:8443)", "Surface", "Low", 3.7, "", "CWE-200", "A05", "https://corp.local:8443", "HTTP 403 | Title: '403 Forbidden'", "rc", "rem")
+    db.upsert_finding(pid, "DEADHAND-Web", "Insecure Cookie Flags (csrftoken)", "Session", "Low", 3.1, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: csrftoken=1", "rc", "rem")
+    db.upsert_finding(pid, "DEADHAND-Recon", "Exposed Web Interface on Non-Standard Port (:8443)", "Surface", "Low", 3.7, "", "CWE-200", "A05", "https://corp.local:8443", "HTTP 403 | Title: '403 Forbidden'", "rc", "rem")
     db.upsert_finding(pid, "Agent-2 (Socket-NVT)", "Prometheus Node Exporter Metrics Exposed (:9100)", "Telemetry", "Medium", 5.3, "", "CWE-200", "A05", "https://node.corp.local:9100/metrics", "HELP go_gc", "rc", "rem", confidence="Confirmed-PoC")
     rows = db.get_project_bundle(pid)["findings"]
     assert len(rows) == 1
-    assert rows[0]["agent"] == "SPECTRE-Socket-NVT"
+    assert rows[0]["agent"] == "DEADHAND-Socket-NVT"
     assert rows[0]["rule_id"] == "SEM_NODE_EXPORTER_9100"
     assert rows[0]["qod_score"] == 95
     assert rows[0]["canonical_host"] == "node.corp.local:9100"
@@ -572,18 +572,18 @@ def test_op190_typed_sarif_drift_and_op191_rust_ast_iac() -> None:
     from core.compliance_exporter import build_sarif_report
     from core.iac_auditor import audit_compose_yaml, audit_dockerfile_text, audit_k8s_yaml, audit_nginx_conf_text, audit_terraform_hcl
     from core.surface_diff_engine import compute_project_diff
-    from spectre_cli import _extract_qod_pct
+    from deadhand_cli import _extract_qod_pct
 
     db = DatabaseManager(":memory:")
     pid_a = db.create_project("OP190Base", "corp.local", "corp.local")
     pid_b = db.create_project("OP190Curr", "corp.local", "corp.local")
     db.upsert_finding(
-        pid_a, "SPECTRE-Socket-NVT", "Publicly Exposed SSH Service (corp.local:22)",
+        pid_a, "DEADHAND-Socket-NVT", "Publicly Exposed SSH Service (corp.local:22)",
         "Network Exposure", "Low", 3.7, "", "CWE-284", "A05", "corp.local:22",
         "Port 22/tcp open", "rc", "rem", confidence="High (QoD: 80% — Header / Configuration Verified)",
     )
     db.upsert_finding(
-        pid_b, "SPECTRE-Socket-NVT", "Publicly Exposed SSH Service (5 Cluster Hosts)",
+        pid_b, "DEADHAND-Socket-NVT", "Publicly Exposed SSH Service (5 Cluster Hosts)",
         "Network Exposure", "Low", 3.7, "", "CWE-284", "A05", "corp.local:22",
         "Port 22/tcp open across 5 hosts", "rc", "rem", confidence="High (QoD: 80% — Header / Configuration Verified)",
     )
@@ -627,7 +627,7 @@ def test_op191_utf8_dockerfile_ffi_rc_minus1_terraform_fmt_and_cicd_dedup() -> N
     rlib = get_rust_lib()
     assert rlib is not None
     buf = ctypes.create_string_buffer(64)
-    assert int(rlib.spectre_rust_audit_iac_and_cicd_json(b"\xff\xfe\xfd", 3, buf, 64)) == -1
+    assert int(rlib.deadhand_rust_audit_iac_and_cicd_json(b"\xff\xfe\xfd", 3, buf, 64)) == -1
 
     with tempfile.TemporaryDirectory() as td:
         (Path(td) / "Jenkinsfile").write_text('sh "echo ${params.X}"\n', encoding="utf-8")
@@ -668,7 +668,7 @@ def test_op191_2_full_audit_remediations() -> None:
     db = DatabaseManager(":memory:")
     pid = db.create_project("OP191_2_Triage", "corp.local", "corp.local\n*.corp.local")
     db.upsert_finding(
-        pid, "SPECTRE-Socket-NVT", "OpenSSH Legacy Banner Advisory (corp.local:22)",
+        pid, "DEADHAND-Socket-NVT", "OpenSSH Legacy Banner Advisory (corp.local:22)",
         "Outdated Software", "High", 7.5, "", "CWE-1395", "A06", "corp.local:22",
         "SSH Banner: OpenSSH_8.9p1 Ubuntu-3ubuntu0.6", "rc", "Upgrade openssh-server.",
         confidence="High (QoD: 80%)",
@@ -682,24 +682,24 @@ def test_op191_2_full_audit_remediations() -> None:
     js_u = "https://corp.local/main.js"
     db.upsert_js_asset(pid_rt, js_u, ["/api/v1"], [], [], [])
     h20 = hashlib.sha256(js_u.encode("utf-8")).hexdigest()[:20]
-    db.upsert_finding(pid_rt, "SPECTRE-SAST", "Verified API Token Exposure", "Secret", "High", 7.5, "", "CWE-798", "A07", js_u, "tok_a", "rc", "rem")
-    db.upsert_finding(pid_rt, "SPECTRE-SAST", "Verified API Token Exposure", "Secret", "High", 7.5, "", "CWE-798", "A07", f"u_{h20}.js", "tok_a", "rc", "rem")
+    db.upsert_finding(pid_rt, "DEADHAND-SAST", "Verified API Token Exposure", "Secret", "High", 7.5, "", "CWE-798", "A07", js_u, "tok_a", "rc", "rem")
+    db.upsert_finding(pid_rt, "DEADHAND-SAST", "Verified API Token Exposure", "Secret", "High", 7.5, "", "CWE-798", "A07", f"u_{h20}.js", "tok_a", "rc", "rem")
     db.upsert_finding(
-        pid_rt, "SPECTRE-Origin", "Direct Origin Server IPs Confirmed (2 Nodes for sub.corp.local)",
+        pid_rt, "DEADHAND-Origin", "Direct Origin Server IPs Confirmed (2 Nodes for sub.corp.local)",
         "Origin Exposure", "Medium", 5.3, "", "CWE-200", "A05",
         "https://198.51.100.11 (+1 nodes, Host: sub.corp.local)", "Confirmed Origin Nodes (2): 198.51.100.11, 198.51.100.12", "rc", "rem",
     )
-    db.upsert_finding(pid_rt, "SPECTRE-Origin", "Direct Origin Server IP Confirmed: 198.51.100.11 (sub.corp.local)", "Origin Exposure", "Medium", 5.3, "", "CWE-200", "A05", "https://198.51.100.11", "ev1", "rc", "rem")
-    db.upsert_finding(pid_rt, "SPECTRE-Origin", "Direct Origin Server IP Confirmed: 198.51.100.12 (sub.corp.local)", "Origin Exposure", "Medium", 5.3, "", "CWE-200", "A05", "https://198.51.100.12", "ev2", "rc", "rem")
+    db.upsert_finding(pid_rt, "DEADHAND-Origin", "Direct Origin Server IP Confirmed: 198.51.100.11 (sub.corp.local)", "Origin Exposure", "Medium", 5.3, "", "CWE-200", "A05", "https://198.51.100.11", "ev1", "rc", "rem")
+    db.upsert_finding(pid_rt, "DEADHAND-Origin", "Direct Origin Server IP Confirmed: 198.51.100.12 (sub.corp.local)", "Origin Exposure", "Medium", 5.3, "", "CWE-200", "A05", "https://198.51.100.12", "ev2", "rc", "rem")
     rt_stats = db.retriage_and_clean_project(pid_rt)
     assert rt_stats["removed_findings"] >= 3 and len(db.get_project_bundle(pid_rt)["findings"]) == 2, rt_stats
 
     # 5. surface_diff_engine detects newly added Insecure Cookie Flags (admin_session) alongside legacy_pref
     pid_d1 = db.create_project("OP191_2_DiffBase", "corp.local", "corp.local")
     pid_d2 = db.create_project("OP191_2_DiffCurr", "corp.local", "corp.local")
-    db.upsert_finding(pid_d1, "SPECTRE-Web", "Insecure Cookie Flags (legacy_pref)", "Session", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: legacy_pref=1", "rc", "rem")
-    db.upsert_finding(pid_d2, "SPECTRE-Web", "Insecure Cookie Flags (legacy_pref)", "Session", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: legacy_pref=1", "rc", "rem")
-    db.upsert_finding(pid_d2, "SPECTRE-Web", "Insecure Cookie Flags (admin_session)", "Session", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: admin_session=xyz", "rc", "rem")
+    db.upsert_finding(pid_d1, "DEADHAND-Web", "Insecure Cookie Flags (legacy_pref)", "Session", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: legacy_pref=1", "rc", "rem")
+    db.upsert_finding(pid_d2, "DEADHAND-Web", "Insecure Cookie Flags (legacy_pref)", "Session", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: legacy_pref=1", "rc", "rem")
+    db.upsert_finding(pid_d2, "DEADHAND-Web", "Insecure Cookie Flags (admin_session)", "Session", "Medium", 5.3, "", "CWE-614", "A07", "https://corp.local", "Set-Cookie: admin_session=xyz", "rc", "rem")
     diff_ck = compute_project_diff(db.get_project_bundle(pid_d1), db.get_project_bundle(pid_d2))
     assert any("admin_session" in str(nf.get("title") or "") for nf in diff_ck["new_findings"]), diff_ck
 
@@ -1094,7 +1094,7 @@ def test_op194_rust_graph_chainer_and_baseline_sast_sinks() -> None:
         "findings": [
             {
                 "id": 10,
-                "agent": "SPECTRE-Web",
+                "agent": "DEADHAND-Web",
                 "title": "Parameter Surface Review (/media/bolalarim-koridor-view)",
                 "category": "Application Surface",
                 "severity": "Low",
@@ -1113,7 +1113,7 @@ def test_op194_rust_graph_chainer_and_baseline_sast_sinks() -> None:
     tp_bola_bundle["findings"] = [
         {
             "id": 11,
-            "agent": "SPECTRE-Schema",
+            "agent": "DEADHAND-Schema",
             "title": "[CONFIRMED] Cross-Account BOLA on /api/v1/notes",
             "category": "API Security",
             "severity": "High",
@@ -1144,7 +1144,7 @@ def test_op194_rust_graph_chainer_and_baseline_sast_sinks() -> None:
         "findings": [
             {
                 "id": 21,
-                "agent": "SPECTRE-Web",
+                "agent": "DEADHAND-Web",
                 "title": "Insecure Cookie Flags (PHPSESSID)",
                 "category": "Session Management",
                 "severity": "Medium",
@@ -1185,22 +1185,22 @@ def test_op194_rust_graph_chainer_and_baseline_sast_sinks() -> None:
     db.upsert_http_service(pid, "https://core.corp.local", 200, title="Core Platform", server="nginx")
     db.upsert_endpoint(pid, "https://core.corp.local/api/v1/search", method="GET", category="api_endpoint")
     db.upsert_finding(
-        pid, "SPECTRE-CICD", "GitHub Actions pull_request_target Checkout Posture", "CI/CD Workflow",
+        pid, "DEADHAND-CICD", "GitHub Actions pull_request_target Checkout Posture", "CI/CD Workflow",
         "Critical", 9.3, "", "CWE-829", "A08", ".github/workflows/build.yml",
         "actions/checkout with untrusted ref", "rc", "Pin immutable commit SHA and isolate workflow.",
     )
     db.upsert_finding(
-        pid, "SPECTRE-IaC", "Privileged Container SecurityContext Enabled", "IaC / Container",
+        pid, "DEADHAND-IaC", "Privileged Container SecurityContext Enabled", "IaC / Container",
         "Critical", 9.0, "", "CWE-250", "A05", "k8s/deploy.yaml",
         "securityContext.privileged: true", "rc", "Disable privileged container execution.",
     )
     db.upsert_finding(
-        pid, "SPECTRE-AI-Security", "[CONFIRMED] Unauthenticated MCP Tool Server Exposed", "AI / MCP Posture",
+        pid, "DEADHAND-AI-Security", "[CONFIRMED] Unauthenticated MCP Tool Server Exposed", "AI / MCP Posture",
         "Critical", 9.4, "", "CWE-306", "A05", "https://core.corp.local/mcp",
         "jsonrpc 2.0 tools/list returned 2 tools", "rc", "Require OAuth 2.1 / mTLS on MCP endpoint.",
     )
     db.upsert_finding(
-        pid, "SPECTRE-Socket-NVT", "[CONFIRMED] Exposed NFSv4 ONC-RPC File Service (core.corp.local:2049)",
+        pid, "DEADHAND-Socket-NVT", "[CONFIRMED] Exposed NFSv4 ONC-RPC File Service (core.corp.local:2049)",
         "Network File Share Exposure", "High", 7.5, "", "CWE-284", "A05", "core.corp.local:2049",
         "ONC-RPC MSG_ACCEPTED reply verified", "rc", "Restrict port 2049 to internal storage VLAN.",
     )
@@ -1268,7 +1268,7 @@ def test_op194_1_adversarial_audit2_remediations() -> None:
         "findings": [
             {
                 "id": 1,
-                "agent": "SPECTRE-Web",
+                "agent": "DEADHAND-Web",
                 "title": "Public S3 Bucket Listing Enabled",
                 "category": "Cloud Storage Exposure",
                 "severity": "High",
@@ -1288,7 +1288,7 @@ def test_op194_1_adversarial_audit2_remediations() -> None:
     rag_bundle["findings"] = [
         {
             "id": 2,
-            "agent": "SPECTRE-Web",
+            "agent": "DEADHAND-Web",
             "title": "[CONFIRMED] Unauthenticated Qdrant Collections Endpoint",
             "category": "AI / RAG Vector Store Posture",
             "severity": "High",
@@ -1610,7 +1610,7 @@ def test_op195_vex_reachability_js_dto_bridge_and_cache_verifier() -> None:
                 self.send_response(201)
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b'{"id":"prj-101","tenantId":"1","ownerId":"alice-1","projectName":"spectre_diag"}')
+                self.wfile.write(b'{"id":"prj-101","tenantId":"1","ownerId":"alice-1","projectName":"deadhand_diag"}')
                 return
             self.send_response(404)
             self.end_headers()
@@ -1678,7 +1678,7 @@ def test_op195_vex_reachability_js_dto_bridge_and_cache_verifier() -> None:
         assert any(f["cwe"] == "CWE-639" and f["asset"].endswith("/api/v1/projects") for f in az_finds), az_finds
         assert not any("projects-safe" in f["asset"] for f in az_finds), az_finds
         assert any(
-            d == {"ownerId": "1", "projectName": "spectre_diag"} and th == "1"
+            d == {"ownerId": "1", "projectName": "deadhand_diag"} and th == "1"
             for _, th, d in observed_195["dto_bodies"]
         ), observed_195["dto_bodies"]
 
@@ -1764,7 +1764,7 @@ def test_op195_1_audit3_zero_defect_verifications() -> None:
                 (parsed.path, self.headers.get("Authorization") or "", self.headers.get("Cookie") or "")
             )
             self.send_response(302)
-            self.send_header("Location", "https://oauth-diag.spectre.invalid/cb?code=leak1")
+            self.send_header("Location", "https://oauth-diag.deadhand.invalid/cb?code=leak1")
             self.end_headers()
 
     class _AppHandler1951(http.server.BaseHTTPRequestHandler):
@@ -1907,7 +1907,7 @@ def test_op195_1_audit3_zero_defect_verifications() -> None:
             "in_scope_hosts": ["127.0.0.1"],
             "timeout_ms": 1500,
         })
-        assert any(h == "spectre_diag" for h in state_1951["origin_a_hdrs"]), state_1951["origin_a_hdrs"]
+        assert any(h == "deadhand_diag" for h in state_1951["origin_a_hdrs"]), state_1951["origin_a_hdrs"]
         assert state_1951["origin_b_hdrs"] and all(h == "" for h in state_1951["origin_b_hdrs"]), state_1951["origin_b_hdrs"]
     finally:
         srv_app.shutdown()
@@ -1919,7 +1919,7 @@ def test_op195_1_audit3_zero_defect_verifications() -> None:
     #    and manifest SCA with eco_cnt < 3 -> no contradictory SBOM VEX not_affected state
     with tempfile.TemporaryDirectory() as tmp_sm, tempfile.TemporaryDirectory() as tmp_mf:
         sm_dir = Path(tmp_sm)
-        (sm_dir / "_spectre_sourcemap_deps.json").write_text(
+        (sm_dir / "_deadhand_sourcemap_deps.json").write_text(
             json.dumps([{"pkg": "lodash", "ver": "4.17.15"}]), encoding="utf-8"
         )
         for idx_f in range(65):
@@ -2720,7 +2720,7 @@ def test_op198_stateful_token_refresh_and_modern_spa_rpc_authz() -> None:
                     self.end_headers()
                     self.wfile.write(_grpc_frame(b"\x0a\x10vault_master_key"))
                 return
-            if self.path in ("/acme.v1.AdminService/LockedTrap", "/spectre.Diag991/Ping"):
+            if self.path in ("/acme.v1.AdminService/LockedTrap", "/deadhand.Diag991/Ping"):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/grpc-web+proto")
                 self.send_header("Grpc-Status", "16" if "LockedTrap" in self.path else "12")
@@ -2877,16 +2877,16 @@ def test_op195_6_live_telemetry_eight_remediations() -> None:
     db_k = DatabaseManager(":memory:")
     pid_k = db_k.create_project("OP1956_Key", "corp.local\n*.corp.local", "corp.local")
     db_k.upsert_http_service(pid_k, "https://corp.local", 200, title="Portal")
-    db_k.upsert_finding(pid_k, "SPECTRE-SAST", "[CONFIRMED] Gitleaks Secret Leak (generic-api-key)", "Secret", "High", 8.5, "", "CWE-798", "A07", "app.js", 'Rule: generic-api-key | Match: "handleS3PresignedUrl"', "rc", "rem")
-    db_k.upsert_finding(pid_k, "SPECTRE-Recon", "TruffleHog Candidate Secret Pattern: GoogleGeminiAPIKey", "Secret", "Medium", 5.3, "", "CWE-798", "A07", "https://corp.local/app.js", "Detector: GoogleGeminiAPIKey | Verified: False", "rc", "rem")
-    db_k.upsert_finding(pid_k, "SPECTRE-SAST", "[CONFIRMED] Gitleaks Secret Leak (gcp-api-key)", "Secret", "High", 8.5, "", "CWE-798", "A07", "https://corp.local/app.js", f'Rule: gcp-api-key | Match: "{aiza_key}"', "rc", "rem")
-    db_k.upsert_finding(pid_k, "SPECTRE-Origin", "Exposed Google Cloud / Firebase API Key in app.js", "Secret", "Medium", 6.5, "", "CWE-798", "A07", "https://corp.local/app.js", f"Matched key: {aiza_key}", "rc", "rem")
+    db_k.upsert_finding(pid_k, "DEADHAND-SAST", "[CONFIRMED] Gitleaks Secret Leak (generic-api-key)", "Secret", "High", 8.5, "", "CWE-798", "A07", "app.js", 'Rule: generic-api-key | Match: "handleS3PresignedUrl"', "rc", "rem")
+    db_k.upsert_finding(pid_k, "DEADHAND-Recon", "TruffleHog Candidate Secret Pattern: GoogleGeminiAPIKey", "Secret", "Medium", 5.3, "", "CWE-798", "A07", "https://corp.local/app.js", "Detector: GoogleGeminiAPIKey | Verified: False", "rc", "rem")
+    db_k.upsert_finding(pid_k, "DEADHAND-SAST", "[CONFIRMED] Gitleaks Secret Leak (gcp-api-key)", "Secret", "High", 8.5, "", "CWE-798", "A07", "https://corp.local/app.js", f'Rule: gcp-api-key | Match: "{aiza_key}"', "rc", "rem")
+    db_k.upsert_finding(pid_k, "DEADHAND-Origin", "Exposed Google Cloud / Firebase API Key in app.js", "Secret", "Medium", 6.5, "", "CWE-798", "A07", "https://corp.local/app.js", f"Matched key: {aiza_key}", "rc", "rem")
     with tempfile.TemporaryDirectory() as td_ai:
         (Path(td_ai) / "config.js").write_text(f'export const FIREBASE_KEY = "{aiza_key}";\n', encoding="utf-8")
         audit_ai_code_and_mcp_configs(db_k, pid_k, [td_ai], lambda _m: None)
     sast_aiza = fast_rust_sast_polyglot("BASELINE_SINKS", "src/config.js", f'const api_key = "{aiza_key}";\n')
     assert sast_aiza and sast_aiza[0]["cwe"] == "CWE-284" and sast_aiza[0]["severity"] == "Low", sast_aiza
-    db_k.upsert_finding(pid_k, "SPECTRE-SAST", sast_aiza[0]["title"], "API Key", sast_aiza[0]["severity"], sast_aiza[0]["cvss"], "", sast_aiza[0]["cwe"], "A05", "src/config.js", f"Key: {aiza_key[:20]}...", "rc", "rem")
+    db_k.upsert_finding(pid_k, "DEADHAND-SAST", sast_aiza[0]["title"], "API Key", sast_aiza[0]["severity"], sast_aiza[0]["cvss"], "", sast_aiza[0]["cwe"], "A05", "src/config.js", f"Key: {aiza_key[:20]}...", "rc", "rem")
     fk_rows = db_k.get_project_bundle(pid_k)["findings"]
     assert len(fk_rows) == 1 and fk_rows[0]["rule_id"] == "SEM_GOOGLE_BROWSER_API_KEY" and fk_rows[0]["severity"] == "Low", fk_rows
     TriageAndChainSuperAgent(db_k).run_triage_and_chaining(pid_k, lambda _m: None)
@@ -2918,12 +2918,12 @@ def test_op195_6_live_telemetry_eight_remediations() -> None:
         db_net.upsert_port(pid_n, dh, 139, "tcp", ip="203.0.113.10", service="netbios-ssn", banner="signing:false")
         db_net.upsert_port(pid_n, dh, 445, "tcp", ip="203.0.113.10", service="microsoft-ds", banner="SMBv1 signing:false")
     db_net.upsert_finding(
-        pid_n, "SPECTRE-NetExec", "[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (sub1.corp.local:445)",
+        pid_n, "DEADHAND-NetExec", "[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (sub1.corp.local:445)",
         "Network Protocol Misconfiguration", "Medium", 6.5, "", "CWE-300", "A05",
         "sub1.corp.local:445", "IP: 203.0.113.10 | signing:False", "rc", "rem",
     )
     db_net.upsert_finding(
-        pid_n, "SPECTRE-Socket-NVT", "[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (sub2.corp.local:445)",
+        pid_n, "DEADHAND-Socket-NVT", "[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 (sub2.corp.local:445)",
         "Network Protocol Misconfiguration", "Medium", 6.5, "", "CWE-300", "A05",
         "sub2.corp.local:445", "IP: 203.0.113.10 | Port 445/tcp | SMBv3.1.1", "rc", "rem",
     )
@@ -2968,8 +2968,8 @@ def test_op195_6_live_telemetry_eight_remediations() -> None:
             self.end_headers()
 
         def do_TRACE(self):
-            diag = self.headers.get("X-Spectre-Diag", "")
-            body = f"TRACE / HTTP/1.1\r\nX-Spectre-Diag: {diag}\r\n".encode()
+            diag = self.headers.get("X-DeadHand-Diag", "")
+            body = f"TRACE / HTTP/1.1\r\nX-DeadHand-Diag: {diag}\r\n".encode()
             self.send_response(200)
             self.send_header("Content-Type", "message/http")
             self.send_header("Content-Length", str(len(body)))
@@ -3069,7 +3069,7 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
     from core.models import SCAN_PROFILES, get_scan_profile, resolve_writable_runtime_dir
     from core.native_bridge import get_go_indexer_bin
     from core.scope_guard import ScopeGuard
-    from spectre_cli import build_parser
+    from deadhand_cli import build_parser
 
     # 1) 6-Profile TRAP159 Parity across models.py, studio_app.html, CLI parser & Go MCP server
     expected_6 = {"passive_light", "external_easm", "internal_lan", "deep_web_dast", "credentialed_compliance", "enterprise_deep"}
@@ -3091,7 +3091,7 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
     assert gobin is not None
     mcp_in = (
         '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}\n'
-        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spectre_list_scan_profiles","arguments":{}}}\n'
+        '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"deadhand_list_scan_profiles","arguments":{}}}\n'
     )
     mcp_p = subprocess.run([str(gobin), "-mcp-server"], input=mcp_in, capture_output=True, text=True, timeout=8)
     mcp_lines = [json.loads(x) for x in (mcp_p.stdout or "").splitlines() if x.strip().startswith("{")]
@@ -3104,8 +3104,8 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
     ra_t = ReconSuperAgent(db_t)
     no_cli_ids = set(ra_t.resolve_active_tool_ids(enable_cli=False))
     expected_builtins = {
-        "spectre_osint_mesh", "spectre_dns_resolver", "spectre_tls_asn_intel", "spectre_http_prober",
-        "spectre_archive_cdx", "spectre_openapi_schema", "spectre_js_ast_intel",
+        "deadhand_osint_mesh", "deadhand_dns_resolver", "deadhand_tls_asn_intel", "deadhand_http_prober",
+        "deadhand_archive_cdx", "deadhand_openapi_schema", "deadhand_js_ast_intel",
     }
     assert no_cli_ids == expected_builtins, no_cli_ids
 
@@ -3185,7 +3185,7 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
         pid_tog = db_t.create_project("Toggle_Native", f"http://127.0.0.1:{pt}", "127.0.0.1", scan_profile="deep_web_dast")
         ra_t.run_full_recon(pid_tog, [], lambda _m: None, recon_mode="web_js")
         assert hit_paths == [], hit_paths
-        ra_t.run_full_recon(pid_tog, ["spectre_http_prober"], lambda _m: None, recon_mode="web_js")
+        ra_t.run_full_recon(pid_tog, ["deadhand_http_prober"], lambda _m: None, recon_mode="web_js")
         assert "/" in hit_paths and "/swagger.json" not in hit_paths, hit_paths
 
         # 4b) Sovereign native capability execution (0 external subprocesses) + Dual-Baseline soft-200 suppression + fail-closed --proxy
@@ -3197,31 +3197,31 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
         pid_mc = db_t.create_project("CIDR_Native", "corp.local", "corp.local\n*.corp.local", scan_profile="enterprise_deep")
         db_t.upsert_domain(pid_mc, "a.corp.local", ip="198.51.100.11")
         db_t.upsert_domain(pid_mc, "b.corp.local", ip="198.51.100.22")
-        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"spectre_cidr_aggregator"}, lambda _m: None)
+        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"deadhand_cidr_aggregator"}, lambda _m: None)
         assert inv_log.read_text(encoding="utf-8") == "", inv_log.read_text(encoding="utf-8")
-        mc_logs = sorted([t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["tool"] == "spectre_cidr_aggregator"], key=lambda r: r["id"])
+        mc_logs = sorted([t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["tool"] == "deadhand_cidr_aggregator"], key=lambda r: r["id"])
         assert mc_logs and mc_logs[-1]["command"] == "native:cidr_aggregate" and "198.51.100.0/24" in mc_logs[-1]["summary"], mc_logs
 
         pid_fz = db_t.create_project("Route_Native", f"127.0.0.1:{pt}", "127.0.0.1", scan_profile="enterprise_deep")
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_t, pid_fz, base_u, "127.0.0.1", "127.0.0.1", True, sg_loc,
-            {"spectre_config_artifact_verifier"}, [], lambda _m: None,
+            {"deadhand_config_artifact_verifier"}, [], lambda _m: None,
             phase="fuzz_only", representative_urls={base_u}, prof_spec=ed,
         )
         ep_urls = {e["url"] for e in db_t.get_project_bundle(pid_fz)["endpoints"]}
         assert f"{base_u}/swagger.json" in ep_urls and f"{base_u}/metrics" in ep_urls, ep_urls
         assert f"{base_u}/admin" not in ep_urls and f"{base_u}/.env" not in ep_urls, ep_urls
         fz_tools = {t["tool"] for t in db_t.get_project_bundle(pid_fz)["task_logs"]}
-        assert "spectre_config_artifact_verifier" in fz_tools, fz_tools
+        assert "deadhand_config_artifact_verifier" in fz_tools, fz_tools
 
         db_t.upsert_endpoint(pid_fz, f"{base_u}/search", "GET", params=["q"], category="web_page")
         va_t = VulnAssessmentSuperAgent(db_t)
         va_t.http_engine.scope = sg_loc
         tags_str = va_t._derive_nvt_tech_tags([{"tech_stack": "WordPress 6.5, GraphQL", "server": "nginx"}])
         assert "wordpress" in tags_str and "graphql" in tags_str and "nginx" in tags_str, tags_str
-        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["spectre_reflection_ast"])
+        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["deadhand_reflection_ast"])
         assert inv_log.read_text(encoding="utf-8") == "", inv_log.read_text(encoding="utf-8")
-        df_logs = [t for t in db_t.get_project_bundle(pid_fz)["task_logs"] if t["tool"] == "spectre_reflection_ast"]
+        df_logs = [t for t in db_t.get_project_bundle(pid_fz)["task_logs"] if t["tool"] == "deadhand_reflection_ast"]
         assert df_logs and "native:go_reflection_ast" in df_logs[-1]["command"], df_logs
         df_finds = [f for f in db_t.get_project_bundle(pid_fz)["findings"] if f["cwe"] == "CWE-79"]
         assert len(df_finds) == 1, df_finds
@@ -3231,11 +3231,11 @@ def test_op197b_enterprise_deep_profile_and_49_arsenal_wiring() -> None:
         ra_t.session.proxies.update({"http": "http://127.0.0.1:1", "https": "http://127.0.0.1:1"})
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_t, pid_fz, base_u, "127.0.0.1", "127.0.0.1", True, sg_loc,
-            {"spectre_config_artifact_verifier"}, [], lambda _m: None, phase="fuzz_only", prof_spec=ed,
+            {"deadhand_config_artifact_verifier"}, [], lambda _m: None, phase="fuzz_only", prof_spec=ed,
         )
-        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"spectre_cidr_aggregator"}, lambda _m: None)
+        cli_orchestrator.run_deep_network_and_ad_tools(ra_t, pid_mc, "corp.local", {"deadhand_cidr_aggregator"}, lambda _m: None)
         va_t.configure_context(proxy_url="http://127.0.0.1:1")
-        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["spectre_reflection_ast"])
+        va_t._run_cli_vuln_scanners(pid_fz, db_t.get_project_bundle(pid_fz), lambda _m: None, enable_cli=True, active_tool_ids=["deadhand_reflection_ast"])
         assert len(hit_paths) == hits_before_px and inv_log.read_text(encoding="utf-8") == "", (len(hit_paths), hits_before_px)
         mc_off = [t for t in db_t.get_project_bundle(pid_mc)["task_logs"] if t["command"] == "offline:cidr_aggregate"]
         assert len(mc_off) == 1, mc_off
@@ -3257,7 +3257,7 @@ def test_op199_rust_20_format_lockfile_parser_and_supply_chain_parity() -> None:
     )
 
     rlib = get_rust_lib()
-    assert rlib is not None and int(rlib.spectre_rust_kernel_selftest()) >= 15
+    assert rlib is not None and int(rlib.deadhand_rust_kernel_selftest()) >= 15
     assert "uv.lock" in SUPPORTED_MANIFEST_NAMES
 
     # 1) npm: package.json, package-lock.json (v1+v3), yarn.lock (v1+Berry), pnpm-lock.yaml (v5+v6+v9)
@@ -3352,7 +3352,7 @@ def test_op199_rust_20_format_lockfile_parser_and_supply_chain_parity() -> None:
 
     # 3) Maven (pom.xml ${prop} + comment strip + gradle/kts), NuGet (.csproj Trap 39 + packages.lock.json), Pub & Hex (Trap 49)
     batch_res = _call_rust_json_fn(
-        "spectre_rust_parse_lockfiles_json",
+        "deadhand_rust_parse_lockfiles_json",
         json.dumps([
             {
                 "filename": "pom.xml",
@@ -3435,7 +3435,7 @@ def test_op200_studio_reverify_fix_and_side_by_side_role_diff():
     from agents import cli_orchestrator
     from agents.triage_chain_agent import TriageAndChainSuperAgent
     from core.compliance_exporter import build_compliance_matrix, build_sarif_report
-    import spectre_cli
+    import deadhand_cli
 
     srv_state = {"bola_patched": False, "cors_patched": False}
 
@@ -3506,14 +3506,14 @@ def test_op200_studio_reverify_fix_and_side_by_side_role_diff():
             bola_url = f"http://127.0.0.1:{port}/api/v1/orders/101"
             cors_url = f"http://127.0.0.1:{port}/api/v1/profile"
             db.upsert_finding(
-                pid, "SPECTRE-Schema", "[CONFIRMED] HORIZONTAL_BOLA on GET /api/v1/orders/101",
+                pid, "DEADHAND-Schema", "[CONFIRMED] HORIZONTAL_BOLA on GET /api/v1/orders/101",
                 "Broken Object / Function Level Authorization", "High", 8.6,
                 "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N", "CWE-639", "A01:2021",
                 bola_url, "Anon=401, UserB=200 accessed UserA object record",
                 "Missing owner check", "Enforce owner_id check", confidence="Confirmed-PoC (QoD: 95%)",
             )
             db.upsert_finding(
-                pid, "SPECTRE-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({cors_url})",
+                pid, "DEADHAND-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({cors_url})",
                 "CORS Origin Reflection", "Critical", 8.8,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N", "CWE-942", "A05:2021",
                 cors_url, "Reflected ACAO with ACAC: true",
@@ -3543,7 +3543,7 @@ def test_op200_studio_reverify_fix_and_side_by_side_role_diff():
             assert rv_dead_px["ok"] is False and rv_dead_px["unreachable"] is True and db.get_finding_by_id(fid_bola)["triage_status"] == "Verified", rv_dead_px
 
             db.upsert_finding(
-                pid, "SPECTRE-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection (http://127.0.0.1:{closed_port}/dead)",
+                pid, "DEADHAND-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection (http://127.0.0.1:{closed_port}/dead)",
                 "CORS Origin Reflection", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:N/A:N",
                 "CWE-942", "A05:2021", f"http://127.0.0.1:{closed_port}/dead", "Dead port test", "Test", "Test",
                 confidence="Confirmed-PoC (QoD: 95%)",
@@ -3577,9 +3577,9 @@ def test_op200_studio_reverify_fix_and_side_by_side_role_diff():
             lk_f = tp / "uv.lock"
             lk_f.write_text('version = 1\n[[package]]\nname = "pyyaml"\nversion = "5.3.1"\n', encoding="utf-8")
 
-            db.upsert_finding(pid, "SPECTRE-SAST", "Potential SQL Injection (AST Multi-Line Data-Flow)", "Injection (SAST)", "High", 8.6, "", "CWE-89", "A03:2021", f"{py_f}:2", "Line 2", "SQLi", "Param", confidence="Static-AST (QoD: 85%)")
-            db.upsert_finding(pid, "SPECTRE-SAST", "DOM-Based XSS Sink (innerHTML Assignment)", "DOM XSS (SAST)", "High", 7.4, "", "CWE-79", "A03:2021", f"{js_f}:2", "Line 2", "DOM", "textContent", confidence="Static-AST (QoD: 85%)")
-            db.upsert_finding(pid, "SPECTRE-SCA", "[CONFIRMED] Vulnerable PyPI Dependency pyyaml@5.3.1 (CVE-2020-14343)", "SCA", "Critical", 9.8, "", "CWE-1395", "A06:2021", str(lk_f), "pkg:pypi/pyyaml@5.3.1 | CVE-2020-14343", "Old PyYAML", "Upgrade", confidence="Confirmed-PoC (QoD: 95%)")
+            db.upsert_finding(pid, "DEADHAND-SAST", "Potential SQL Injection (AST Multi-Line Data-Flow)", "Injection (SAST)", "High", 8.6, "", "CWE-89", "A03:2021", f"{py_f}:2", "Line 2", "SQLi", "Param", confidence="Static-AST (QoD: 85%)")
+            db.upsert_finding(pid, "DEADHAND-SAST", "DOM-Based XSS Sink (innerHTML Assignment)", "DOM XSS (SAST)", "High", 7.4, "", "CWE-79", "A03:2021", f"{js_f}:2", "Line 2", "DOM", "textContent", confidence="Static-AST (QoD: 85%)")
+            db.upsert_finding(pid, "DEADHAND-SCA", "[CONFIRMED] Vulnerable PyPI Dependency pyyaml@5.3.1 (CVE-2020-14343)", "SCA", "Critical", 9.8, "", "CWE-1395", "A06:2021", str(lk_f), "pkg:pypi/pyyaml@5.3.1 | CVE-2020-14343", "Old PyYAML", "Upgrade", confidence="Confirmed-PoC (QoD: 95%)")
             f_map = {x["cwe"]: int(x["id"]) for x in db.get_project_bundle(pid)["findings"] if x["cwe"] in ("CWE-89", "CWE-79", "CWE-1395")}
 
             assert cli_orchestrator.reverify_single_finding(db, f_map["CWE-89"])["triage_status"] == "Verified"
@@ -3603,7 +3603,7 @@ def test_op200_studio_reverify_fix_and_side_by_side_role_diff():
             assert build_sarif_report(bnd_final)["runs"][0]["results"] == []
             comp_f = build_compliance_matrix(bnd_final)
             assert comp_f["posture_score"] == 100 and comp_f["remediated_findings_count"] == 5, comp_f
-            rc_cli = spectre_cli.main(["--db", str(db_path), "--reports-dir", str(tp), "--export-project", str(pid), "--fail-on", "medium"])
+            rc_cli = deadhand_cli.main(["--db", str(db_path), "--reports-dir", str(tp), "--export-project", str(pid), "--fail-on", "medium"])
             assert rc_cli == 0, rc_cli
     finally:
         httpd.shutdown()
@@ -3677,7 +3677,7 @@ def test_op200_1_adversarial_audit_wave1_remediations() -> None:
     assert origin_and_spa._extract_pdf_info_field(ok_pdf, "Author") == "\u0410\u043b\u0438\u0448\u0435\u0440 \u041d\u0430\u0432\u043e\u0438\u0439"
 
     # 4) Go Turkish \u0130 tRPC URL non-panic + fetchGo Host header + OutOfScope CandidateIP + IPv6 brackets
-    fav_payload = b"\x00\x00\x01\x00" + (b"SPECTRE_FAVICON_ORIGIN_64B_TEST!" * 2)
+    fav_payload = b"\x00\x00\x01\x00" + (b"DEADHAND_FAVICON_ORIGIN_64B_TST!" * 2)
     proxy_seen: list[tuple[str, str]] = []
 
     class _Wave1Handler(http.server.BaseHTTPRequestHandler):
@@ -3690,7 +3690,7 @@ def test_op200_1_adversarial_audit_wave1_remediations() -> None:
 
         def do_GET(self):
             dec_p = urllib.parse.unquote(self.path)
-            if "spectreDiagNonExistent99182" in dec_p:
+            if "deadhandDiagNonExistent99182" in dec_p:
                 b = b'{"error":{"message":"NOT_FOUND"}}'
                 self.send_response(404)
                 self.send_header("Content-Type", "application/json")
@@ -3771,8 +3771,8 @@ def test_op200_1_adversarial_audit_wave1_remediations() -> None:
     ag_px = ReconSuperAgent(db_px)
     ag_px.session.proxies = {"http": "http://127.0.0.1:1", "https": "http://127.0.0.1:1"}
     px_logs: list[str] = []
-    cli_orchestrator.run_deep_subdomain_tools(ag_px, pid_px, "corp.local", ScopeGuard("corp.local", ""), {"spectre_dns_resolver"}, px_logs.append)
-    cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(ag_px, pid_px, "corp.local", "corp.local", {"spectre_cloud_storage", "spectre_contact_osint"}, px_logs.append)
+    cli_orchestrator.run_deep_subdomain_tools(ag_px, pid_px, "corp.local", ScopeGuard("corp.local", ""), {"deadhand_dns_resolver"}, px_logs.append)
+    cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(ag_px, pid_px, "corp.local", "corp.local", {"deadhand_cloud_storage", "deadhand_contact_osint"}, px_logs.append)
     assert sum("PROXY-FAIL-CLOSED" in m for m in px_logs) == 2, px_logs
 
 
@@ -3908,7 +3908,7 @@ def test_op201_port_agnostic_service_tls_demux_and_web_promotion() -> None:
             def log_message(self, *_a):
                 pass
             def do_GET(self):
-                body = b"<html><head><title>SPECTRE Enterprise Admin Console</title></head><body><h1>Cluster Admin</h1><a href='/api/v1/nodes'>nodes</a></body></html>"
+                body = b"<html><head><title>DEADHAND Enterprise Admin Console</title></head><body><h1>Cluster Admin</h1><a href='/api/v1/nodes'>nodes</a></body></html>"
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Server", "EnterpriseAdmin/4.2")
@@ -3952,7 +3952,7 @@ def test_op201_port_agnostic_service_tls_demux_and_web_promotion() -> None:
             db.upsert_domain(pid_s3, "127.0.0.1", ip="127.0.0.1", source="primary_target")
             db.upsert_port(pid_s3, "127.0.0.1", p_https_admin, "tcp", ip="127.0.0.1", service="ssl/custom-web", source="cpp_epoll_v10")
             ag_s3 = ReconSuperAgent(db)
-            ag_s3.run_full_recon(pid_s3, ["spectre_http_prober"], lambda _m: None, recon_mode="web_js")
+            ag_s3.run_full_recon(pid_s3, ["deadhand_http_prober"], lambda _m: None, recon_mode="web_js")
             s3_svcs = {str(hs.get("url") or ""): str(hs.get("title") or "") for hs in db.get_project_bundle(pid_s3)["http_services"]}
             assert f"https://127.0.0.1:{p_https_admin}" in s3_svcs and "Enterprise Admin Console" in s3_svcs[f"https://127.0.0.1:{p_https_admin}"], s3_svcs
         finally:
@@ -4272,7 +4272,7 @@ def test_op203_six_signal_cpe_consolidator_and_314k_intel_btree() -> None:
     js_adv = match_dependencies_advisories(js_libs, allow_online_osv=False)
     assert any(h["pkg"] == "axios" and "CVE-2023-45857" in h["cves"] for h in js_adv), js_adv
 
-    # 5. Signal 6: Direct 314k intel/spectre_intel.db B-Tree query + Distro Backport QoD: 60%
+    # 5. Signal 6: Direct 314k intel/deadhand_intel.db B-Tree query + Distro Backport QoD: 60%
     gf_db = query_offline_cpe_advisories("grafana", "grafana", "10.2.0")
     assert any("CVE-2024-9264" in h["cve"] and h["qod"] == 88 for h in gf_db), gf_db
     assert query_offline_cpe_advisories("grafana", "grafana", "99.0.0") == []
@@ -4375,7 +4375,7 @@ def test_op204_binary_jar_distroless_rpm_artifact_sca_and_monorepo_sast() -> Non
     assert gs_obj.get("all_passed") is True and int(gs_obj.get("checks_passed", 0)) >= 19, gs_obj
     assert "PASS:" in str((gs_obj.get("details") or {}).get("artifact_buildinfo_sca_cataloger", "")), gs_obj
 
-    # a) Go debug/buildinfo stdlib extraction directly on spectre-intel-indexer ELF binary
+    # a) Go debug/buildinfo stdlib extraction directly on deadhand-intel-indexer ELF binary
     rep_gobin = fast_go_catalog_artifacts_sca([str(gobin)])
     assert int(rep_gobin.get("abi") or 0) == 1000, rep_gobin
     assert any(
@@ -4501,7 +4501,7 @@ def test_op204_binary_jar_distroless_rpm_artifact_sca_and_monorepo_sast() -> Non
             assert cnt_dist >= 2, cnt_dist
             f_dist = db_lsc.get_project_bundle(pid_dist)["findings"]
             assert any("CVE-2023-5678" in f["title"] and "openssl" in f["evidence"] for f in f_dist), f_dist
-            assert any(f["agent"] == "SPECTRE-SCA" and "CVE-2024-34069" in f["evidence"] for f in f_dist), f_dist
+            assert any(f["agent"] == "DEADHAND-SCA" and "CVE-2024-34069" in f["evidence"] for f in f_dist), f_dist
 
             pid_rhel = db_lsc.create_project("OP204_RHEL", "127.0.0.1", "127.0.0.1")
             cnt_rhel = run_local_or_rootfs_lsc_audit(db_lsc, pid_rhel, str(rhel_root), "rhel9-c1")
@@ -4768,7 +4768,7 @@ def test_op205a_wave2a_native_kernel_hardening_regression() -> None:
 
             def do_GET(self):
                 seen_hosts.append(self.headers.get("Host", ""))
-                if self.path.startswith("/.spectre-baseline-") or self.path == "/soft200":
+                if self.path.startswith("/.deadhand-baseline-") or self.path == "/soft200":
                     rid = "9f81c201" if "a91f" in self.path else ("deadbeef" if "b73c" in self.path else "33aabb11")
                     body = f"Not Found ReqID: {rid}".encode("utf-8")
                     self.send_response(200)
@@ -5120,27 +5120,27 @@ def test_op205b_wave2b_reverify_ci_cookbook_and_dag_regression() -> None:
             pid_r = db_rv.create_project("W2B_RV", "127.0.0.1", "127.0.0.1", source_code_path=str(xf_dir))
             u_b = f"http://127.0.0.1:{p_http}"
             db_rv.upsert_finding(
-                pid_r, "SPECTRE-Schema", "[CONFIRMED] Cross-Role BOLA on DELETE /api/v1/users/9", "BOLA", "High", 8.6,
+                pid_r, "DEADHAND-Schema", "[CONFIRMED] Cross-Role BOLA on DELETE /api/v1/users/9", "BOLA", "High", 8.6,
                 "", "CWE-639", "A01", f"{u_b}/api/v1/users/9", "DELETE /api/v1/users/9 returned 200", "rc", "rem",
             )
             db_rv.upsert_finding(
-                pid_r, "SPECTRE-Socket-NVT", "[CONFIRMED] SNMP v2c Public Community Enabled (127.0.0.1:161/udp)",
+                pid_r, "DEADHAND-Socket-NVT", "[CONFIRMED] SNMP v2c Public Community Enabled (127.0.0.1:161/udp)",
                 "Protocol Exposure", "High", 7.5, "", "CWE-306", "A05", "127.0.0.1:161/udp", "SNMP sysDescr", "rc", "rem",
             )
             db_rv.upsert_finding(
-                pid_r, "SPECTRE-Socket-NVT", "[CONFIRMED] Ubuntu 22.04 OpenSSH Signal Handler Race Advisory (localhost) [CVE-2024-6387]",
+                pid_r, "DEADHAND-Socket-NVT", "[CONFIRMED] Ubuntu 22.04 OpenSSH Signal Handler Race Advisory (localhost) [CVE-2024-6387]",
                 "Authenticated Package Audit (LSC)", "High", 8.1, "", "CWE-362", "A06", "ssh://localhost:22", "Distro LSC revision check", "rc", "rem",
             )
             db_rv.upsert_finding(
-                pid_r, "SPECTRE-SCA", "Vulnerable Dependencies in Artifact svc.jar (1 package)", "Software Composition Analysis (SCA)",
+                pid_r, "DEADHAND-SCA", "Vulnerable Dependencies in Artifact svc.jar (1 package)", "Software Composition Analysis (SCA)",
                 "Critical", 10.0, "", "CWE-1395", "A06", str(jar_p), "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1 (CVE-2021-44228)", "rc", "rem",
             )
             db_rv.upsert_finding(
-                pid_r, "SPECTRE-SAST", "[CONFIRMED] Cross-File Interprocedural SQL Injection (db_repo.py)", "SAST", "Critical", 9.8,
+                pid_r, "DEADHAND-SAST", "[CONFIRMED] Cross-File Interprocedural SQL Injection (db_repo.py)", "SAST", "Critical", 9.8,
                 "", "CWE-89", "A03", f"{sink_py.resolve()}:2", "Call Chain (2-hop): routes/ctrl.py:4 -> services/svc.py:3 -> repos/db_repo.py:2", "rc", "rem",
             )
             db_rv.upsert_finding(
-                pid_r, "SPECTRE-Web", f"[CONFIRMED] Unpatched Grafana Telemetry Build Verified via Stateful Health SemVer Probe (CVE-2024-9264) (127.0.0.1:{p_http})",
+                pid_r, "DEADHAND-Web", f"[CONFIRMED] Unpatched Grafana Telemetry Build Verified via Stateful Health SemVer Probe (CVE-2024-9264) (127.0.0.1:{p_http})",
                 "Observability & SIEM Exposure", "High", 8.8, "", "CWE-1104", "A05", f"{u_b}/api/health",
                 f"NVT YAML-NVT-013 | app_version=10.2.0 | Verified: {u_b}/api/health", "Kalibratsiyalangan deklarativ NVT (YAML-NVT-013)", "rem",
             )
@@ -5281,7 +5281,7 @@ def test_wave3_zero_defect_sqlite_btree_js_regex_socket_reverify_and_repeater() 
             try:
                 if tid % 2 == 0:
                     db_m6.upsert_finding(
-                        pid_m6, "SPECTRE-Web", f"[CONFIRMED] Header Issue #{tid}-{step % 6}",
+                        pid_m6, "DEADHAND-Web", f"[CONFIRMED] Header Issue #{tid}-{step % 6}",
                         "HTTP Posture", "Medium", 5.3, "", "CWE-693", "A05",
                         f"http://127.0.0.1:8080/p/{tid}/{step % 6}", "ev", "rc", "rem",
                     )
@@ -5424,7 +5424,7 @@ def test_wave3_zero_defect_sqlite_btree_js_regex_socket_reverify_and_repeater() 
         pid_dk = db_dk.create_project("Wave3Sock", "127.0.0.1", "127.0.0.1")
         dk_asset = f"http://127.0.0.1:{p_dk}/version"
         db_dk.upsert_finding(
-            pid_dk, "SPECTRE-Socket-NVT",
+            pid_dk, "DEADHAND-Socket-NVT",
             f"[CONFIRMED] Unauthenticated Docker Daemon API Exposure (127.0.0.1:{p_dk})",
             "Container / Infrastructure Exposure", "Critical", 9.8, "", "CWE-306", "A05:2021",
             dk_asset, "HTTP 200 /version", "Docker Engine open", "Enable mTLS",
@@ -5628,28 +5628,28 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
         db_z.upsert_http_service(pid_z, base_u, 200, title="WP Portal", server="nginx", tech_stack=["WordPress 6.5", "PHP"])
         db_z.upsert_endpoint(pid_z, f"{base_u}/api/v1/orders", "GET", params=[], category="api_endpoint")
 
-        # 2a. external_easm: ONLY native spectre_route_cataloger + GET spectre_param_miner run; config_verifier does NOT duplicate-storm, 0 external subprocesses!
+        # 2a. external_easm: ONLY native deadhand_route_cataloger + GET deadhand_param_miner run; config_verifier does NOT duplicate-storm, 0 external subprocesses!
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_z, pid_z, base_u, "127.0.0.1", "127.0.0.1", True, sg_z,
-            {"spectre_route_cataloger", "spectre_config_artifact_verifier", "spectre_param_miner"}, [], lambda _m: None,
+            {"deadhand_route_cataloger", "deadhand_config_artifact_verifier", "deadhand_param_miner"}, [], lambda _m: None,
             phase="fuzz_only", representative_urls={base_u}, prof_spec=get_scan_profile("external_easm"),
         )
         assert inv_pf.read_text(encoding="utf-8") == "", inv_pf.read_text(encoding="utf-8")
         easm_logs = db_z.get_project_bundle(pid_z)["task_logs"]
         easm_tools = {t["tool"] for t in easm_logs}
-        assert easm_tools == {"spectre_route_cataloger", "spectre_param_miner"}, easm_logs
-        ff_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "spectre_route_cataloger"][-1]
-        arj_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "spectre_param_miner"][-1]
+        assert easm_tools == {"deadhand_route_cataloger", "deadhand_param_miner"}, easm_logs
+        ff_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "deadhand_route_cataloger"][-1]
+        arj_cmd_easm = [t["command"] for t in easm_logs if t["tool"] == "deadhand_param_miner"][-1]
         assert "native:go_route_cataloger" in ff_cmd_easm and ".php" in ff_cmd_easm, ff_cmd_easm
         assert "GET:" in arj_cmd_easm and "JSON:" not in arj_cmd_easm, arj_cmd_easm
 
         max_easm_id = max((int(t["id"]) for t in easm_logs), default=0)
 
-        # 2b. enterprise_deep: native spectre_http2_bfs depth=3, spectre_route_cataloger recurse=true, spectre_config_artifact_verifier compact <=60-word micro-list, spectre_param_miner GET+JSON!
+        # 2b. enterprise_deep: native deadhand_http2_bfs depth=3, deadhand_route_cataloger recurse=true, deadhand_config_artifact_verifier compact <=60-word micro-list, deadhand_param_miner GET+JSON!
         ed_prof = get_scan_profile("enterprise_deep")
         cli_orchestrator.run_deep_web_and_fuzz_tools(
             ra_z, pid_z, base_u, "127.0.0.1", "127.0.0.1", True, sg_z,
-            {"spectre_http2_bfs", "spectre_route_cataloger", "spectre_config_artifact_verifier", "spectre_param_miner"}, [], lambda _m: None,
+            {"deadhand_http2_bfs", "deadhand_route_cataloger", "deadhand_config_artifact_verifier", "deadhand_param_miner"}, [], lambda _m: None,
             phase="all", representative_urls={base_u}, prof_spec=ed_prof,
         )
         assert inv_pf.read_text(encoding="utf-8") == "", inv_pf.read_text(encoding="utf-8")
@@ -5658,10 +5658,10 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
             key=lambda r: int(r["id"]),
         )
         ed_by_tool = {t["tool"]: t["command"] for t in ed_logs}
-        assert "spectre_http2_bfs" in ed_by_tool and "depth=3" in ed_by_tool["spectre_http2_bfs"], ed_by_tool
-        assert "spectre_route_cataloger" in ed_by_tool and "recurse=true" in ed_by_tool["spectre_route_cataloger"], ed_by_tool
-        assert "spectre_config_artifact_verifier" in ed_by_tool and int(ed_by_tool["spectre_config_artifact_verifier"].split("wl=")[1].split()[0]) <= 60, ed_by_tool
-        assert "spectre_param_miner" in ed_by_tool and f"JSON:{base_u}/api/v1/orders" in ed_by_tool["spectre_param_miner"], ed_by_tool
+        assert "deadhand_http2_bfs" in ed_by_tool and "depth=3" in ed_by_tool["deadhand_http2_bfs"], ed_by_tool
+        assert "deadhand_route_cataloger" in ed_by_tool and "recurse=true" in ed_by_tool["deadhand_route_cataloger"], ed_by_tool
+        assert "deadhand_config_artifact_verifier" in ed_by_tool and int(ed_by_tool["deadhand_config_artifact_verifier"].split("wl=")[1].split()[0]) <= 60, ed_by_tool
+        assert "deadhand_param_miner" in ed_by_tool and f"JSON:{base_u}/api/v1/orders" in ed_by_tool["deadhand_param_miner"], ed_by_tool
         ep_params = {
             e["url"]: json.loads(e.get("params_json") or "[]")
             for e in db_z.get_project_bundle(pid_z)["endpoints"]
@@ -5678,9 +5678,9 @@ def test_op206_tiered_fuzzers_deep_profile_flags_and_smart_nuclei_priority() -> 
         va_z._profile_id = "enterprise_deep"
         va_z._profile_max_nvt = 4
         va_z._profile_nvt_timeout = 15.0
-        va_z._run_cli_vuln_scanners(pid_n, db_z.get_project_bundle(pid_n), lambda _m: None, enable_cli=True, active_tool_ids=["spectre_nvt_cluster"])
+        va_z._run_cli_vuln_scanners(pid_n, db_z.get_project_bundle(pid_n), lambda _m: None, enable_cli=True, active_tool_ids=["deadhand_nvt_cluster"])
         assert inv_pf.read_text(encoding="utf-8") == "", inv_pf.read_text(encoding="utf-8")
-        nuc_logs = [t for t in db_z.get_project_bundle(pid_n)["task_logs"] if t["tool"] == "spectre_nvt_cluster"]
+        nuc_logs = [t for t in db_z.get_project_bundle(pid_n)["task_logs"] if t["tool"] == "deadhand_nvt_cluster"]
         assert nuc_logs, db_z.get_project_bundle(pid_n)["task_logs"]
         nuc_cmd_log = nuc_logs[-1]["command"]
         assert "https://admin.corp.local:8443" in nuc_cmd_log and "http://metrics.corp.local:8086" in nuc_cmd_log, nuc_cmd_log
@@ -5735,7 +5735,7 @@ def test_op207_fd_pool_web_suite_dast_exposures_dedup_and_launcher() -> None:
         finally:
             db_f.close()
 
-    # 2. SPA MIME-URL filter + mask_hosts precision + launch_apex.sh --doctor forwarding + XDG registry sync
+    # 2. SPA MIME-URL filter + mask_hosts precision + launch_studio.sh --doctor forwarding + XDG registry sync
     db_m = DatabaseManager(":memory:")
     pid_m = db_m.create_project("OP207_Mem", "http://127.0.0.1:3000", "127.0.0.1")
     ra_m = ReconSuperAgent(db_m)
@@ -5754,14 +5754,14 @@ def test_op207_fd_pool_web_suite_dast_exposures_dedup_and_launcher() -> None:
     mh_out = mask_hosts("Query http.favicon.hash=-12345 on secretbrand.uz and secretbrand-app.secretbrand.uz")
     assert "http.favicon.hash" in mh_out and "secretbrand" not in mh_out, mh_out
 
-    doc_proc = subprocess.run(["/bin/bash", str(ROOT / "launch_apex.sh"), "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    doc_proc = subprocess.run(["/bin/bash", str(ROOT / "launch_studio.sh"), "--help"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
     assert doc_proc.returncode == 0 and "--doctor" in (doc_proc.stdout or ""), doc_proc.stdout
 
     # 3. Canonical SEM_PROMETHEUS_METRICS 3-into-1 dedup + Bug Chain label precision
     db_m.upsert_http_service(pid_m, "http://127.0.0.1:3000", 200, title="Juice Shop", server="express")
-    db_m.upsert_finding(pid_m, "SPECTRE-Web", "[CONFIRMED] Prometheus Node / App Metrics Exposed", "Observability Exposure", "Medium", 5.3, "", "CWE-200", "A05", "http://127.0.0.1:3000/metrics", "YAML-NVT-004", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)")
-    db_m.upsert_finding(pid_m, "SPECTRE-Web (Infra-Auditor)", "[CONFIRMED] Exposed Prometheus /metrics Telemetry", "Infrastructure Exposure", "Medium", 5.3, "", "CWE-200", "A05", "http://127.0.0.1:3000/metrics", "process_cpu_seconds_total", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)")
-    db_m.upsert_finding(pid_m, "SPECTRE-Web", "Nuclei: Prometheus Metrics - Detect", "Template Audit", "Medium", 5.3, "", "CWE-200", "A05", "http://127.0.0.1:3000/metrics", "nuclei", "rc", "rem", confidence="Header-Config (QoD: 85%)")
+    db_m.upsert_finding(pid_m, "DEADHAND-Web", "[CONFIRMED] Prometheus Node / App Metrics Exposed", "Observability Exposure", "Medium", 5.3, "", "CWE-200", "A05", "http://127.0.0.1:3000/metrics", "YAML-NVT-004", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)")
+    db_m.upsert_finding(pid_m, "DEADHAND-Web (Infra-Auditor)", "[CONFIRMED] Exposed Prometheus /metrics Telemetry", "Infrastructure Exposure", "Medium", 5.3, "", "CWE-200", "A05", "http://127.0.0.1:3000/metrics", "process_cpu_seconds_total", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)")
+    db_m.upsert_finding(pid_m, "DEADHAND-Web", "Nuclei: Prometheus Metrics - Detect", "Template Audit", "Medium", 5.3, "", "CWE-200", "A05", "http://127.0.0.1:3000/metrics", "nuclei", "rc", "rem", confidence="Header-Config (QoD: 85%)")
     prom_finds = [f for f in db_m.get_project_bundle(pid_m)["findings"] if "/metrics" in f["asset"]]
     assert len(prom_finds) == 1 and prom_finds[0]["rule_id"] == "SEM_PROMETHEUS_METRICS", prom_finds
     TriageAndChainSuperAgent(db_m).run_triage_and_chaining(pid_m, lambda _m: None)
@@ -5875,10 +5875,10 @@ def test_op207_fd_pool_web_suite_dast_exposures_dedup_and_launcher() -> None:
         import time as _t207
         from agents import cli_orchestrator as _co207
         assert _co207._classify_web_posture_checks(
-            "CWE-548", "[confirmed] open directory listing enabled (/ftp)", "directory listing exposure", "SPECTRE-Web", f"{u207}/ftp"
+            "CWE-548", "[confirmed] open directory listing enabled (/ftp)", "directory listing exposure", "DEADHAND-Web", f"{u207}/ftp"
         ) == ["discovered_exposures"]
         assert _co207._classify_web_posture_checks(
-            "CWE-530", "[confirmed] binary-verified exposed keepass database (a.kdbx)", "exposed credential vault", "SPECTRE-Web", f"{u207}/a.kdbx"
+            "CWE-530", "[confirmed] binary-verified exposed keepass database (a.kdbx)", "exposed credential vault", "DEADHAND-Web", f"{u207}/a.kdbx"
         ) == ["discovered_exposures"]
         t_ws0 = _t207.monotonic()
         rep_ws = fast_go_run_web_posture_batch({
@@ -6035,11 +6035,11 @@ def test_op208_pipeline_catchup_soft200_sw_cors_and_chains() -> None:
 
         # 4. Catch-Up JS AST (via PTR VHost IP) + Post-Fuzz Delta Exposure + status_code persistence
         js_vh_u = f"http://{vh_host}:{pt208}/_next/static/chunks/pages/billing.js"
-        ra208._record_discovered_url(pid208, js_vh_u, f"http://{vh_host}:{pt208}", sg208, "spectre_http2_bfs")
-        ra208._record_discovered_url(pid208, f"{u_local}/metrics", u_local, sg208, "spectre_route_200", status_code=200)
+        ra208._record_discovered_url(pid208, js_vh_u, f"http://{vh_host}:{pt208}", sg208, "deadhand_http2_bfs")
+        ra208._record_discovered_url(pid208, f"{u_local}/metrics", u_local, sg208, "deadhand_route_200", status_code=200)
         ep_by_u = {e["url"]: e for e in db208.get_project_bundle(pid208)["endpoints"]}
         assert int(ep_by_u[f"{u_local}/metrics"]["status_code"]) == 200
-        ra208._run_post_discovery_catchup(pid208, vh_host, sg208, {"spectre_js_ast_intel"}, lambda _m: None)
+        ra208._run_post_discovery_catchup(pid208, vh_host, sg208, {"deadhand_js_ast_intel"}, lambda _m: None)
         b_after = db208.get_project_bundle(pid208)
         js_urls_done = {j["js_url"] for j in b_after["js_assets"]}
         assert js_vh_u in js_urls_done, js_urls_done
@@ -6066,12 +6066,12 @@ def test_op208_pipeline_catchup_soft200_sw_cors_and_chains() -> None:
         db208.upsert_endpoint(pid_c, "https://api.corp.local/api/v1/profile", "GET", params=["id"], category="api_endpoint")
         for u_c in ("https://gw.corp.local", "http://gw.corp.local", "https://api.corp.local"):
             db208.upsert_finding(
-                pid_c, "SPECTRE-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({u_c})",
+                pid_c, "DEADHAND-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({u_c})",
                 "CORS Origin Reflection", "Critical", 8.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N",
                 "CWE-942", "A05:2021", u_c, "Reflected ACAO with ACAC: true", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)",
             )
         db208.upsert_finding(
-            pid_c, "SPECTRE-Socket-NVT", "[CONFIRMED] Exposed NFSv4 ONC-RPC File Service (api.corp.local:2049)",
+            pid_c, "DEADHAND-Socket-NVT", "[CONFIRMED] Exposed NFSv4 ONC-RPC File Service (api.corp.local:2049)",
             "Network File Share Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
             "CWE-284", "A05:2021", "api.corp.local:2049", "ONC-RPC NFSv4", "rc", "rem", confidence="Confirmed-PoC (QoD: 95%)",
         )
@@ -6114,7 +6114,7 @@ def test_v12_persistent_uds_daemon_congestion_and_wave_checkpoint() -> None:
     # 1. Live Abstract UDS Daemon Ping & In-Process Multiplexing (same PID across parallel batch RPCs)
     p1 = fast_go_daemon_ping()
     assert int(p1.get("abi") or 0) == 1000 and p1.get("ipc") == "AF_UNIX_SO_PEERCRED", p1
-    assert int(p1.get("uid") or -1) == os.getuid() and str(p1.get("socket_addr") or "").startswith("@spectre_engine_"), p1
+    assert int(p1.get("uid") or -1) == os.getuid() and str(p1.get("socket_addr") or "").startswith("@deadhand_engine_"), p1
     daemon_pid = int(p1.get("pid") or 0)
     assert daemon_pid > 0
 
@@ -6203,7 +6203,7 @@ def test_v12_persistent_uds_daemon_congestion_and_wave_checkpoint() -> None:
     assert leaked_acc == 0 and not lk_res, (leaked_acc, lk_res)
 
     # 5. Atomic project checkpoint merge & PhaseOrchestrator wave resume
-    with tempfile.TemporaryDirectory(prefix="spectre_t47_ckpt_") as td47:
+    with tempfile.TemporaryDirectory(prefix="deadhand_t47_ckpt_") as td47:
         db47 = DatabaseManager(Path(td47) / "t47.db")
         try:
             pid47 = db47.create_project("V12_Ckpt", "api.corp.local", "corp.local\n*.corp.local")
@@ -6341,17 +6341,17 @@ def test_v12_sovereign_zero_wrapper_native_registry_and_zero_external_subproc() 
             )
             assert dom_hits >= 3 and f"{base48}/assets/app.js" in js_list48 and f"{base48}/assets/lazy-admin.js" in js_list48, (dom_hits, js_list48)
 
-            cli_out = ra48._run_cli(f"native:spectre_cpe_fingerprinter {base48}", lambda _m: None, timeout=10, project_id=pid48)
+            cli_out = ra48._run_cli(f"native:deadhand_cpe_fingerprinter {base48}", lambda _m: None, timeout=10, project_id=pid48)
             assert '"status_code": 200' in cli_out, cli_out
 
             cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(
-                ra48, pid48, "127.0.0.1", "127.0.0.1", {"spectre_secret_vault"}, lambda _m: None
+                ra48, pid48, "127.0.0.1", "127.0.0.1", {"deadhand_secret_vault"}, lambda _m: None
             )
             va48 = VulnAssessmentSuperAgent(db48)
             va48.http_engine.scope = ScopeGuard("127.0.0.1", "")
             va48._run_cli_vuln_scanners(
                 pid48, db48.get_project_bundle(pid48), lambda _m: None,
-                enable_cli=True, active_tool_ids=["spectre_nvt_cluster", "spectre_reflection_ast"],
+                enable_cli=True, active_tool_ids=["deadhand_nvt_cluster", "deadhand_reflection_ast"],
             )
 
             b48 = db48.get_project_bundle(pid48)
@@ -6360,7 +6360,7 @@ def test_v12_sovereign_zero_wrapper_native_registry_and_zero_external_subproc() 
             sec_finds = [f for f in b48["findings"] if f["cwe"] == "CWE-798"]
             assert len(sec_finds) == 1 and "github_token" in sec_finds[0]["title"] and synth_ghp not in sec_finds[0]["evidence"], sec_finds
             logged_tools = {t["tool"] for t in b48["task_logs"]}
-            assert {"spectre_dom_route_lexer", "spectre_cpe_fingerprinter", "spectre_secret_vault", "spectre_nvt_cluster"}.issubset(logged_tools), logged_tools
+            assert {"deadhand_dom_route_lexer", "deadhand_cpe_fingerprinter", "deadhand_secret_vault", "deadhand_nvt_cluster"}.issubset(logged_tools), logged_tools
 
             forbidden_bins = {
                 "nmap", "naabu", "mapcidr", "subfinder", "amass", "dnsx", "dig", "whois",
@@ -6370,7 +6370,7 @@ def test_v12_sovereign_zero_wrapper_native_registry_and_zero_external_subproc() 
             }
             for cmd_seq in spawned_cmds:
                 exe_bn = Path(cmd_seq[0]).name.lower() if cmd_seq else ""
-                assert exe_bn not in forbidden_bins and "spectre-intel-indexer" in exe_bn, cmd_seq
+                assert exe_bn not in forbidden_bins and "deadhand-intel-indexer" in exe_bn, cmd_seq
     finally:
         subprocess.Popen = orig_popen  # type: ignore[assignment]
         subprocess.run = orig_run  # type: ignore[assignment]
@@ -6485,7 +6485,7 @@ def test_v12_enterprise_80_sockets_tls_chain_k8s_live_and_ssh_kex() -> None:
     coap_res = fast_go_probe_udp_sockets("127.0.0.1", "iot.corp.local", [(5683, u_pt)], timeout_ms=1200) or []
     assert len(coap_res) == 1 and coap_res[0]["has_finding"] and coap_res[0]["cwe"] == "CWE-306" and "/sensors/temp" in coap_res[0]["evidence"], coap_res
 
-    # 3) Pure-Go TLS 1.0-1.3 Auditor + Live K8s API Verifier via SpectreNativeDaemonClient + Zero Python socket.create_connection
+    # 3) Pure-Go TLS 1.0-1.3 Auditor + Live K8s API Verifier via DeadHandNativeDaemonClient + Zero Python socket.create_connection
     with tempfile.TemporaryDirectory() as td49:
         tp49 = Path(td49)
         key49 = rsa.generate_private_key(public_exponent=65537, key_size=1024)
@@ -6624,7 +6624,7 @@ def test_v12_notus_multidistro_lsc_600_cpe_500_favicon_and_signed_feeds() -> Non
     assert detect_distro_family('ID=debian\nVERSION_CODENAME=buster\n') == "debian:10"
     assert detect_distro_family('ID=almalinux\nVERSION_ID="10.0"\n') == "rhel:10"
 
-    # 2. Rust Batch LSC Evaluator FFI (`spectre_rust_match_distro_lsc_batch_json`)
+    # 2. Rust Batch LSC Evaluator FFI (`deadhand_rust_match_distro_lsc_batch_json`)
     rs_batch = fast_rust_match_distro_lsc_batch({
         "packages": [
             {"pkg": "libexpat1", "installed": "2.6.2-r0", "candidates": [{"cve": "CVE-2024-45492", "min_ver": "*", "fixed_ver": "2.6.3-r0", "cvss": 9.8, "cwe": "CWE-190"}]},
@@ -6875,7 +6875,7 @@ def test_v12_500_authentic_nvts_30_yaml_zero_circular_kev_and_120_rust_secrets()
         ra51 = ReconSuperAgent(db51, str(ROOT / "config" / "tools_registry.yaml"))
         pid51 = db51.create_project("V12_Sec", "https://corp.local", "corp.local", source_code_path=str(repo51))
         cli_orchestrator.run_deep_cloud_osint_and_vuln_tools(
-            ra51, pid51, "corp.local", "corp.local", {"spectre_secret_vault"}, lambda _m: None
+            ra51, pid51, "corp.local", "corp.local", {"deadhand_secret_vault"}, lambda _m: None
         )
         f51 = [f for f in db51.get_project_bundle(pid51)["findings"] if f["cwe"] == "CWE-798"]
         assert len(f51) >= 10 and all(gh_tok not in f["evidence"] and "Pr0d_K9mP2vQ8xR4nL7" not in f["evidence"] for f in f51), f51
@@ -6929,7 +6929,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         pid_xf = db52.create_project("V12_XF", "https://orders.corp.local", "orders.corp.local", source_code_path=str(xf_repo))
         VulnAssessmentSuperAgent(db52).run_assessment(pid_xf, lambda _m: None, enable_cli=False, active_dast=False, socket_audit=False)
         db52.upsert_finding(
-            pid_xf, "SPECTRE-Web", "[CONFIRMED] Unencrypted HTTP Redirect Posture", "Transport Posture",
+            pid_xf, "DEADHAND-Web", "[CONFIRMED] Unencrypted HTTP Redirect Posture", "Transport Posture",
             "Medium", 5.3, "", "CWE-319", "A02:2021", "http://orders.corp.local:8080/login",
             "Redirect chain: http://orders.corp.local:8080/login -> https://orders.corp.local:8443/login",
             "Cleartext HTTP endpoint redirects credentials", "Enforce HSTS preload", confidence="Confirmed-PoC (QoD: 95%)",
@@ -6976,9 +6976,9 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
             an_u = v_item["analysis"]
             assert an_u["state"] == "not_affected" and an_u["justification"] == "code_not_reachable" and len(an_u["detail"]) > 15, v_item
 
-        # 2. Sovereign CLI --doctor under env={"PATH": ""} & Clean /opt/spectre .deb Packaging Contract
+        # 2. Sovereign CLI --doctor under env={"PATH": ""} & Clean /opt/deadhand .deb Packaging Contract
         doc_cp = subprocess.run(
-            [sys.executable, str(ROOT / "spectre_cli.py"), "--doctor", "--db", str(p52 / "doctor52.db")],
+            [sys.executable, str(ROOT / "deadhand_cli.py"), "--doctor", "--db", str(p52 / "doctor52.db")],
             env={"PATH": ""},
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -6987,7 +6987,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         )
         assert doc_cp.returncode == 0, f"rc={doc_cp.returncode} out={doc_cp.stdout} err={doc_cp.stderr}"
         for req_tok in (
-            "SPECTRE_DOCTOR_OK", "RustFFI=", "IPC=UDS_DAEMON_ACTIVE",
+            "DEADHAND_DOCTOR_OK", "RustFFI=", "IPC=UDS_DAEMON_ACTIVE",
             "SO_PEERCRED=OK", "CircularStubs=0", "BuiltinCaps=49/49", "ExternalDeps=0",
         ):
             assert req_tok in doc_cp.stdout, doc_cp.stdout
@@ -6995,7 +6995,7 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         assert m_gw and int(m_gw.group(1)) == int(m_gw.group(2)) and int(m_gw.group(1)) >= 25, doc_cp.stdout
 
         deb_sh = (ROOT / "build_deb.sh").read_text(encoding="utf-8")
-        assert "Version: 0.1.0" in deb_sh and "/opt/spectre" in deb_sh and "/opt/apex-asm-studio" in deb_sh
+        assert "Version: 0.1.0" in deb_sh and "/opt/deadhand" in deb_sh and "/opt/deadhand-studio" in deb_sh
         assert "nmap" not in deb_sh and "Recommends: ca-certificates, openssh-client" in deb_sh
 
         # 3. Composite Sovereign Precision (0.00% FP) & Recall (100%) Benchmark Matrix (10 TP vs 10 TN)
@@ -7382,7 +7382,7 @@ def test_v12_1_multilang_cross_file_sast_and_graphql_alias_posture() -> None:
     assert st29.get("all_passed") is True and int(st29.get("checks_passed") or 0) >= 29, st29
 
 
-def test_v13_zero_requests_final_boundary_and_spectre_http_session() -> None:
+def test_v13_zero_requests_final_boundary_and_deadhand_http_session() -> None:
     import ast
     import http.server
     import threading
@@ -7390,9 +7390,9 @@ def test_v13_zero_requests_final_boundary_and_spectre_http_session() -> None:
     from core.database import DatabaseManager
     from core.http_engine import (
         RateLimitedHttpEngine,
-        SpectreHttpResponse,
-        SpectreHttpSession,
-        SpectreInvalidURL,
+        DeadHandHttpResponse,
+        DeadHandHttpSession,
+        DeadHandInvalidURL,
     )
     from core.native_bridge import is_native_eligible_engine, is_native_eligible_session
     from core.scope_guard import ScopeGuard
@@ -7400,7 +7400,7 @@ def test_v13_zero_requests_final_boundary_and_spectre_http_session() -> None:
     runtime_py = (
         list((ROOT / "core").rglob("*.py"))
         + list((ROOT / "agents").rglob("*.py"))
-        + [ROOT / "apex_gtk_app.py", ROOT / "spectre_cli.py"]
+        + [ROOT / "deadhand_gtk_app.py", ROOT / "deadhand_cli.py"]
     )
     for pf in runtime_py:
         if "__pycache__" in pf.parts or not pf.is_file():
@@ -7413,10 +7413,10 @@ def test_v13_zero_requests_final_boundary_and_spectre_http_session() -> None:
                 mod = node.module or ""
                 assert mod != "requests" and not mod.startswith("requests."), pf
 
-    sess = SpectreHttpSession()
+    sess = DeadHandHttpSession()
     assert is_native_eligible_session(sess) is True
     eng = RateLimitedHttpEngine(scope=ScopeGuard("127.0.0.1\n*.corp.local", ""))
-    assert type(eng.session) is SpectreHttpSession and is_native_eligible_engine(eng) is True
+    assert type(eng.session) is DeadHandHttpSession and is_native_eligible_engine(eng) is True
 
     seen_auth: list[str] = []
 
@@ -7452,7 +7452,7 @@ def test_v13_zero_requests_final_boundary_and_spectre_http_session() -> None:
         register_virtual_host_ip("a.corp.local", "127.0.0.1")
         register_virtual_host_ip("b.corp.local", "127.0.0.1")
         with sess.get(f"http://127.0.0.1:{port}/multi-cookie", stream=True, timeout=3.0) as r_mc:
-            assert isinstance(r_mc, SpectreHttpResponse) and r_mc.status_code == 200
+            assert isinstance(r_mc, DeadHandHttpResponse) and r_mc.status_code == 200
             assert r_mc.headers.get("cOnTeNt-TyPe") == "application/json"
             assert len(r_mc.raw.headers.getlist("Set-Cookie")) == 2
             assert r_mc.cookies.get("sid") == "alpha1" and sess.cookies.get("csrftoken") == "beta2"
@@ -7468,16 +7468,16 @@ def test_v13_zero_requests_final_boundary_and_spectre_http_session() -> None:
         blocked = False
         try:
             eng.request("GET", f"http://out.example.org:{port}/")
-        except SpectreInvalidURL:
+        except DeadHandInvalidURL:
             blocked = True
         assert blocked is True
 
-        sess.get = lambda u, **kw: SpectreHttpResponse()  # type: ignore[assignment]
+        sess.get = lambda u, **kw: DeadHandHttpResponse()  # type: ignore[assignment]
         assert is_native_eligible_session(sess) is False
 
         db_r = DatabaseManager(":memory:")
         ra_z = ReconSuperAgent(db_r)
-        assert type(ra_z.session) is SpectreHttpSession and is_native_eligible_session(ra_z.session) is True
+        assert type(ra_z.session) is DeadHandHttpSession and is_native_eligible_session(ra_z.session) is True
     finally:
         clear_virtual_host_ip_map()
         srv.shutdown()
@@ -7611,7 +7611,7 @@ def test_v13_field_sensitive_async_and_orm_4hop_sast_graph() -> None:
     from core.native_bridge import fast_rust_analyze_cross_file_sast, get_rust_lib
 
     rlib = get_rust_lib()
-    assert rlib is not None and int(rlib.spectre_rust_kernel_selftest()) >= 12
+    assert rlib is not None and int(rlib.deadhand_rust_kernel_selftest()) >= 12
 
     # 1) 4-hop (5 files) + async/await + object-field destructuring + GORM/Knex/SQLAlchemy raw ORM sinks
     tp_hits = fast_rust_analyze_cross_file_sast([
@@ -7740,9 +7740,9 @@ def test_v13_differential_git_ref_and_reverse_import_ci_mode() -> None:
         fast_go_selftest_sockets,
         fast_rust_expand_changed_dependents,
     )
-    from spectre_cli import build_parser
+    from deadhand_cli import build_parser
 
-    repo_dir = Path(tempfile.mkdtemp(prefix="spectre_v13_diff_ci_"))
+    repo_dir = Path(tempfile.mkdtemp(prefix="deadhand_v13_diff_ci_"))
     git_dir = repo_dir / ".git"
     (git_dir / "refs" / "heads").mkdir(parents=True, exist_ok=True)
     for sub_d in ("routes", "services", "repos", "controllers"):
@@ -7862,11 +7862,11 @@ def test_v13_rfc6265_cookie_isolation_oci_realm_guard_and_git_worktree_containme
     import socketserver
     import tempfile
     import threading
-    from core.http_engine import SpectreCookieJar
+    from core.http_engine import DeadHandCookieJar
     from core.native_bridge import fast_go_diff_git_workspace, fast_go_inspect_oci_registry
 
-    # 1) RFC 6265 SpectreCookieJar HostOnly, Domain, PSL supercookie, Secure & Max-Age=0 isolation
-    jar = SpectreCookieJar()
+    # 1) RFC 6265 DeadHandCookieJar HostOnly, Domain, PSL supercookie, Secure & Max-Age=0 isolation
+    jar = DeadHandCookieJar()
     jar.ingest_set_cookie("host_sid=sec_host_only; Secure; HttpOnly", origin_url="https://auth.corp.example.com/v1/login")
     jar.ingest_set_cookie("shared_sso=corp_wide; Domain=.corp.example.com; Secure; Path=/", origin_url="https://auth.corp.example.com/v1/login")
     jar.ingest_set_cookie("psl_super=blocked; Domain=.co.uk; Path=/", origin_url="https://app.co.uk/login")
@@ -7920,10 +7920,10 @@ def test_v13_rfc6265_cookie_isolation_oci_realm_guard_and_git_worktree_containme
         srv.server_close()
 
     # 3) Linked git worktree (`commondir`) + `.git/HEAD` symbolic-ref traversal block
-    base_repo = Path(tempfile.mkdtemp(prefix="spectre_v13_wt_guard_"))
+    base_repo = Path(tempfile.mkdtemp(prefix="deadhand_v13_wt_guard_"))
     g_dir = base_repo / ".git"
     wt_meta = g_dir / "worktrees" / "feat_a"
-    wt_work = Path(tempfile.mkdtemp(prefix="spectre_v13_wt_work_"))
+    wt_work = Path(tempfile.mkdtemp(prefix="deadhand_v13_wt_work_"))
     (g_dir / "refs" / "heads").mkdir(parents=True, exist_ok=True)
     wt_meta.mkdir(parents=True, exist_ok=True)
     (wt_work / "pkg").mkdir(parents=True, exist_ok=True)
@@ -7994,7 +7994,7 @@ def test_v13_oci_deep_multi_ecosystem_jar_elf_rpm_and_gemspec_in_memory() -> Non
         "cfg.json": b'{"config":{"User":"1001:1001","Env":["MODE=prod"]}}',
         "layer1.tar": layer_tar,
     })
-    tar_pf = Path(tempfile.mkdtemp(prefix="spectre_v13_oci_poly_")) / "polyglot.tar"
+    tar_pf = Path(tempfile.mkdtemp(prefix="deadhand_v13_oci_poly_")) / "polyglot.tar"
     tar_pf.write_bytes(oci_tar)
 
     rep = fast_go_inspect_oci_archive(str(tar_pf))
@@ -8070,7 +8070,7 @@ def test_v13_sarif_partial_fingerprints_oci_uri_and_gtk_studio_parity() -> None:
         "findings": [
             {
                 "id": 1,
-                "agent": "SPECTRE-LSC",
+                "agent": "DEADHAND-LSC",
                 "title": "[CONFIRMED] Container Image Configured to Run as Root (UID 0)",
                 "category": "Container Security",
                 "severity": "Medium",
@@ -8087,7 +8087,7 @@ def test_v13_sarif_partial_fingerprints_oci_uri_and_gtk_studio_parity() -> None:
             },
             {
                 "id": 2,
-                "agent": "SPECTRE-SAST",
+                "agent": "DEADHAND-SAST",
                 "title": "SQL Injection via Tainted Variable",
                 "category": "SAST",
                 "severity": "Critical",
@@ -8131,7 +8131,7 @@ def test_v13_sarif_partial_fingerprints_oci_uri_and_gtk_studio_parity() -> None:
     )
     assert ScopeGuard.classify_studio_target_and_lsc("auditor@10.10.10.25", "") == ("10.10.10.25", "auditor@10.10.10.25")
 
-    ast.parse((ROOT / "apex_gtk_app.py").read_text(encoding="utf-8"))
+    ast.parse((ROOT / "deadhand_gtk_app.py").read_text(encoding="utf-8"))
     studio_html = (ROOT / "ui" / "studio_app.html").read_text(encoding="utf-8")
     for dom_id in ("np-git-ref", "cfg-git-ref", "cfg-lsc-target"):
         assert f'id="{dom_id}"' in studio_html, dom_id
@@ -8143,7 +8143,7 @@ def test_v13_1_live_telemetry_precision_and_zero_split_brain_dns_html() -> None:
     import threading
     from agents import cli_orchestrator, surface_prober, vuln_agent
     from core.database import DatabaseManager
-    from core.http_engine import SpectreHttpSession
+    from core.http_engine import DeadHandHttpSession
     from core.native_bridge import (
         fast_go_catalog_web_routes,
         fast_go_probe_http_batch,
@@ -8175,20 +8175,20 @@ def test_v13_1_live_telemetry_precision_and_zero_split_brain_dns_html() -> None:
         db = DatabaseManager(str(Path(td) / "telemetry_v13_1.db"))
         pid_a = db.create_project("Cwe298OrderA", "example.org", "example.org")
         db.upsert_finding(
-            pid_a, "SPECTRE-Protocol", "[CONFIRMED] Expired X.509 TLS Certificate (sub.example.org)",
+            pid_a, "DEADHAND-Protocol", "[CONFIRMED] Expired X.509 TLS Certificate (sub.example.org)",
             "Cryptographic / Certificate Misconfiguration", "Medium", 5.3, "", "CWE-298", "",
             "https://sub.example.org:1500", "Certificate notAfter: 2025-05-04T00:00:00Z (expired 220 days ago)",
             "Expired leaf certificate.", "Renew certificate via ACME.", "Confirmed-PoC (QoD: 95%)",
         )
         assert len(db.get_project_bundle(pid_a)["findings"]) == 1
         db.upsert_finding(
-            pid_a, "SPECTRE-TLS-Audit", "Expired SSL/TLS Certificate (2 HTTPS Hosts)",
+            pid_a, "DEADHAND-TLS-Audit", "Expired SSL/TLS Certificate (2 HTTPS Hosts)",
             "Cryptographic Failure (TLS)", "Medium", 5.3, "", "CWE-298", "",
             "https://api.example.org:1500", "api.example.org:1500: Expired | sub.example.org:1500: Expired",
             "Expired SSL/TLS certificate.", "Renew certificate via ACME.", "Confirmed-PoC (QoD: 98%)",
         )
         db.upsert_finding(
-            pid_a, "SPECTRE-Protocol", "[CONFIRMED] Expired X.509 TLS Certificate (api.example.org)",
+            pid_a, "DEADHAND-Protocol", "[CONFIRMED] Expired X.509 TLS Certificate (api.example.org)",
             "Cryptographic / Certificate Misconfiguration", "Medium", 5.3, "", "CWE-298", "",
             "https://api.example.org:1500", "Certificate notAfter: 2025-05-04T00:00:00Z (expired 220 days ago)",
             "Expired leaf certificate.", "Renew certificate via ACME.", "Confirmed-PoC (QoD: 95%)",
@@ -8267,7 +8267,7 @@ def test_v13_1_live_telemetry_precision_and_zero_split_brain_dns_html() -> None:
 
             class _DummyAgent:
                 def __init__(self) -> None:
-                    self.session = SpectreHttpSession()
+                    self.session = DeadHandHttpSession()
                     self._soft200_meta: dict = {}
 
             ag_d = _DummyAgent()
@@ -8325,7 +8325,7 @@ def test_v13_1_live_telemetry_precision_and_zero_split_brain_dns_html() -> None:
         '<link rel="shortcut icon" href="/static/brand.png">'
         '<script src="https://cdn.third.example/a.js" integrity="sha384-abc123"></script>'
         '<script src="https://cdn.third.example/b.js"></script>'
-        '</head><body><a href="https://github.com/spectre-org/core">Repo</a></body></html>'
+        '</head><body><a href="https://github.com/deadhand-org/core">Repo</a></body></html>'
     )
     assert surf_sri["title"] == "Portal"
     sc_map = {s["src"]: s.get("integrity", "") for s in surf_sri["scripts"]}
@@ -8716,11 +8716,11 @@ def test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration() -
     tools = reg.get("tools") or []
     ids = [str(t.get("id") or "") for t in tools]
     assert len(ids) == 49 and len(set(ids)) == 49, ids
-    assert all(i.startswith("spectre_") for i in ids), ids
+    assert all(i.startswith("deadhand_") for i in ids), ids
     baseline_ids = {str(t["id"]) for t in tools if bool(t.get("baseline"))}
     assert baseline_ids == {
-        "spectre_osint_mesh", "spectre_dns_resolver", "spectre_tls_asn_intel", "spectre_http_prober",
-        "spectre_archive_cdx", "spectre_openapi_schema", "spectre_js_ast_intel",
+        "deadhand_osint_mesh", "deadhand_dns_resolver", "deadhand_tls_asn_intel", "deadhand_http_prober",
+        "deadhand_archive_cdx", "deadhand_openapi_schema", "deadhand_js_ast_intel",
     }, baseline_ids
 
     db = DatabaseManager(":memory:")
@@ -8744,14 +8744,14 @@ def test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration() -
         ("nuclei", "builtin:nuclei_nvt_batch -tags exposure | targets=https://portal.corp.example"),
         ("dalfox", "builtin:dalfox_native --only-discovery (3 urls)"),
     ):
-        ag_nm = "SPECTRE-SAST" if legacy_t in ("trufflehog", "gitleaks") else ("SPECTRE-Web" if legacy_t in ("nuclei", "dalfox") else "SPECTRE-Recon")
+        ag_nm = "DEADHAND-SAST" if legacy_t in ("trufflehog", "gitleaks") else ("DEADHAND-Web" if legacy_t in ("nuclei", "dalfox") else "DEADHAND-Recon")
         db.log_task(pid, ag_nm, legacy_t, "COMPLETED", legacy_cmd, "legacy row")
     db.upsert_endpoint(pid, "https://portal.corp.example/api/v1/health", "GET", status_code=200, source="ffuf_ac_200")
     db.upsert_endpoint(pid, "https://portal.corp.example/app/routes", "GET", status_code=200, source="katana_deep")
     db.upsert_endpoint(pid, "https://portal.corp.example/api/v1/search", "GET", params=["filter"], status_code=200, source="arjun_param_miner")
-    db.upsert_endpoint(pid, "https://portal.corp.example/api/v1/export", "GET", params=["format"], status_code=200, source="spectre_param_param_miner")
+    db.upsert_endpoint(pid, "https://portal.corp.example/api/v1/export", "GET", params=["format"], status_code=200, source="deadhand_param_param_miner")
     db.upsert_finding(
-        pid, "SPECTRE-SAST", "[CONFIRMED] TruffleHog Verified Secret: github_token",
+        pid, "DEADHAND-SAST", "[CONFIRMED] TruffleHog Verified Secret: github_token",
         "Cryptographic / Secret Exposure", "Critical", 9.1,
         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-798",
         "A07:2021 - Identification and Authentication Failures",
@@ -8765,16 +8765,16 @@ def test_v14_1_sovereign_debranding_zero_cosplay_logs_and_retriage_migration() -
     bnd = db.get_project_bundle(pid)
     log_tools = [t["tool"] for t in bnd["task_logs"]]
     assert sorted(log_tools) == [
-        "spectre_cpe_fingerprinter", "spectre_http2_bfs",
-        "spectre_nvt_cluster", "spectre_reflection_ast", "spectre_secret_vault",
+        "deadhand_cpe_fingerprinter", "deadhand_http2_bfs",
+        "deadhand_nvt_cluster", "deadhand_reflection_ast", "deadhand_secret_vault",
     ], bnd["task_logs"]
     assert all(str(t["command"]).startswith("native:") for t in bnd["task_logs"]), bnd["task_logs"]
-    assert all(p["source"] == "spectre_socket" for p in bnd["ports"]), bnd["ports"]
+    assert all(p["source"] == "deadhand_socket" for p in bnd["ports"]), bnd["ports"]
     ep_sources = {e["url"]: e["source"] for e in bnd["endpoints"]}
-    assert ep_sources["https://portal.corp.example/api/v1/health"] == "spectre_route_200", ep_sources
-    assert ep_sources["https://portal.corp.example/app/routes"] == "spectre_http2_bfs", ep_sources
-    assert ep_sources["https://portal.corp.example/api/v1/search"] == "spectre_param_miner", ep_sources
-    assert ep_sources["https://portal.corp.example/api/v1/export"] == "spectre_param_miner", ep_sources
+    assert ep_sources["https://portal.corp.example/api/v1/health"] == "deadhand_route_200", ep_sources
+    assert ep_sources["https://portal.corp.example/app/routes"] == "deadhand_http2_bfs", ep_sources
+    assert ep_sources["https://portal.corp.example/api/v1/search"] == "deadhand_param_miner", ep_sources
+    assert ep_sources["https://portal.corp.example/api/v1/export"] == "deadhand_param_miner", ep_sources
     sec_titles = [f["title"] for f in bnd["findings"] if f["cwe"] == "CWE-798"]
     assert sec_titles == ["[CONFIRMED] Verified Credential Exposure: github_token"], bnd["findings"]
 
@@ -9033,9 +9033,9 @@ def test_v17_fleet_agent_mtls13_ed25519_zstd_delta_and_zero_touch_reeval() -> No
     assert st42.get("all_passed") is True and int(st42.get("checks_passed") or 0) >= 42, st42
     lnx_ag = get_fleet_agent_bin()
     assert lnx_ag is not None and lnx_ag.is_file() and lnx_ag.read_bytes()[:4] == b"\x7fELF"
-    win_ag = ROOT / "core" / "native" / "spectre-agent-windows-amd64.exe"
+    win_ag = ROOT / "core" / "native" / "deadhand-agent-windows-amd64.exe"
     assert win_ag.is_file() and win_ag.read_bytes()[:2] == b"MZ"
-    assert (ROOT / "config" / "spectre-agent-daemonset.yaml").is_file()
+    assert (ROOT / "config" / "deadhand-agent-daemonset.yaml").is_file()
 
     with tempfile.TemporaryDirectory() as td70:
         tp70 = Path(td70)
@@ -9108,7 +9108,7 @@ def test_v18_web_rbac_oidc_audit_chain_sla_mttr_and_siem_webhooks() -> None:
     assert str(det71.get("web_rbac_4role_csrf_and_oidc_pkce_s256") or "").startswith("PASS:")
     assert str(det71.get("tamper_evident_hmac_audit_chain_and_signed_siem_webhook") or "").startswith("PASS:")
 
-    with tempfile.TemporaryDirectory(prefix="spectre_t71_") as td71:
+    with tempfile.TemporaryDirectory(prefix="deadhand_t71_") as td71:
         db_pf71 = Path(td71) / "cp71.db"
         db71 = DatabaseManager.from_dsn(f"sqlite:///{db_pf71}")
         try:
@@ -9124,7 +9124,7 @@ def test_v18_web_rbac_oidc_audit_chain_sla_mttr_and_siem_webhooks() -> None:
 
             fid71 = db71.upsert_finding(
                 pid71,
-                "SPECTRE-Web",
+                "DEADHAND-Web",
                 "[CONFIRMED] Unauthenticated Admin GraphQL Mutation",
                 "Broken Access Control",
                 "High",
@@ -9160,7 +9160,7 @@ def test_v18_web_rbac_oidc_audit_chain_sla_mttr_and_siem_webhooks() -> None:
         finally:
             db71.close()
 
-        cli_pf = Path(__file__).resolve().parent.parent / "spectre_cli.py"
+        cli_pf = Path(__file__).resolve().parent.parent / "deadhand_cli.py"
         cp_ci = subprocess.run(
             [sys.executable, str(cli_pf), "--export-project", str(pid71), "--db", str(db_pf71), "--reports-dir", td71, "--fail-on", "high"],
             stdin=subprocess.DEVNULL,
@@ -9203,7 +9203,7 @@ def test_v19_enterprise_credentialed_sshv2_spnego_smb2_snmpv3_and_vault() -> Non
     db72 = DatabaseManager(":memory:")
     try:
         pid72 = db72.create_project("Test72_CredStack", "127.0.0.1", "127.0.0.1")
-        mk = "Spectre#VaultTest72MasterKey!"
+        mk = "DeadHand#VaultTest72MasterKey!"
         assert db72.store_vault_credential(
             "v-ssh-01",
             "ssh",
@@ -9288,7 +9288,7 @@ def test_v20_oasis_csaf_2_0_msrc_psirt_stream_and_populated_btrees() -> None:
         {"host": "fg.corp", "vendor_hint": "fortios", "version_banner": "FortiGate v7.2.10", "extra_advisories": psirt_fg}
     )
     assert len(n_patched.get("psirt_findings") or []) == 0, n_patched
-    with tempfile.TemporaryDirectory(prefix="spectre_t73_") as td73:
+    with tempfile.TemporaryDirectory(prefix="deadhand_t73_") as td73:
         bad_sig = sync_csaf_feeds_via_go(
             [{"url": "http://169.254.169.254/latest/meta-data/"}],
             db_path=Path(td73) / "csaf73.db",
@@ -9435,7 +9435,7 @@ def test_v24_enterprise_9lang_i18n_parity_rtl_and_surfaces() -> None:
     tr_map24 = cat24.get("translations") or {}
     assert SUPPORTED_LANGUAGE_CODES == ("en", "ru", "fr", "de", "pt", "ar", "zh", "ko", "uz")
     assert tuple(tr_map24.keys()) == SUPPORTED_LANGUAGE_CODES and len(tr_map24["en"]) >= 220
-    with tempfile.TemporaryDirectory(prefix="spectre_t77_") as td77:
+    with tempfile.TemporaryDirectory(prefix="deadhand_t77_") as td77:
         db77 = DatabaseManager(str(Path(td77) / "i18n.db"))
         try:
             pid77 = db77.create_project("Test77_I18N", "app.corp.local", "app.corp.local")
@@ -9452,10 +9452,10 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
     import json
     import subprocess
     import time
-    import spectre_cli
-    from agents.recon_agent import ReconSuperAgent, SpectreReconEngine
-    from agents.triage_chain_agent import SpectreTriageEngine, TriageAndChainSuperAgent
-    from agents.vuln_agent import SpectreVulnAuditor, VulnAssessmentSuperAgent
+    import deadhand_cli
+    from agents.recon_agent import ReconSuperAgent, DeadHandReconEngine
+    from agents.triage_chain_agent import DeadHandTriageEngine, TriageAndChainSuperAgent
+    from agents.vuln_agent import DeadHandVulnAuditor, VulnAssessmentSuperAgent
     from core.database import DatabaseManager
     from core.i18n_catalog import localize_finding_category, localize_severity, tr
     from core.native_bridge import (
@@ -9466,28 +9466,28 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
     )
 
     # 1) Canonical Engine Classes & Backwards-Compatible Aliases
-    assert SpectreReconEngine is ReconSuperAgent
-    assert SpectreVulnAuditor is VulnAssessmentSuperAgent
-    assert SpectreTriageEngine is TriageAndChainSuperAgent
+    assert DeadHandReconEngine is ReconSuperAgent
+    assert DeadHandVulnAuditor is VulnAssessmentSuperAgent
+    assert DeadHandTriageEngine is TriageAndChainSuperAgent
 
     # 2) Fail-Closed PostgreSQL DSN Guard + Control-Plane State Export/Sync
     blocked_pg = False
     try:
-        DatabaseManager.from_dsn("postgresql://secops:secret@127.0.0.1:5432/spectre")
+        DatabaseManager.from_dsn("postgresql://secops:secret@127.0.0.1:5432/deadhand")
     except RuntimeError as exc:
         blocked_pg = "refusing silent in-memory fallback" in str(exc)
     assert blocked_pg, "Expected PostgreSQL DSN to fail closed instead of silent :memory: data loss"
-    eph_db = DatabaseManager.from_dsn("postgresql://secops:secret@127.0.0.1:5432/spectre", allow_ephemeral_fallback=True)
+    eph_db = DatabaseManager.from_dsn("postgresql://secops:secret@127.0.0.1:5432/deadhand", allow_ephemeral_fallback=True)
     eph_db.close()
 
-    with tempfile.TemporaryDirectory(prefix="spectre_t78_") as td78:
+    with tempfile.TemporaryDirectory(prefix="deadhand_t78_") as td78:
         td_p = Path(td78)
         db78 = DatabaseManager(str(td_p / "state78.db"))
         try:
             pid78 = db78.create_project("Test78_CP", "app.corp.local", "app.corp.local")
             db78.create_rbac_principal("auditor1", "ComplianceAuditor", password="StrongAuditor#2026!")
             db78.upsert_finding(
-                pid78, "SPECTRE-SAST", "Parameterized Query Missing", "SAST", "High", 8.4,
+                pid78, "DEADHAND-SAST", "Parameterized Query Missing", "SAST", "High", 8.4,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-89", "A03:2021",
                 "src/orders.py:18", "SQL sink line 18", "String formatting in SQL", "Use bound parameters",
             )
@@ -9503,11 +9503,11 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
 
             # 3) Deep 9-Language Report Localization + Risk-Accepted SLA/MTTR Round-Trip
             fid78_2 = db78.upsert_finding(
-                pid78, "SPECTRE-SAST", "Cross-File Query Sink", "SAST", "Critical", 9.8,
+                pid78, "DEADHAND-SAST", "Cross-File Query Sink", "SAST", "Critical", 9.8,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "CWE-89", "A03:2021",
                 "src/repo.py:44", "SQL query interpolation", "Tainted parameter", "Use prepared statements",
             )
-            rep_uz = SpectreTriageEngine(db78, reports_dir=td_p, lang="uz").generate_reports(pid78, lang="uz")
+            rep_uz = DeadHandTriageEngine(db78, reports_dir=td_p, lang="uz").generate_reports(pid78, lang="uz")
             md_uz = Path(rep_uz["markdown_path"]).read_text(encoding="utf-8")
             html_uz = Path(rep_uz["html_path"]).read_text(encoding="utf-8")
             assert tr("rep_root_cause", "uz") in md_uz and localize_finding_category("SAST", "uz") in md_uz
@@ -9529,7 +9529,7 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
             db78.close()
 
         # 4) CLI Flags, Live --serve-https SIGTERM + Crash-Recovery, State Allowlist & Persistent -serve-fleet-ingest
-        p_args = spectre_cli.build_parser().parse_args([
+        p_args = deadhand_cli.build_parser().parse_args([
             "--cis-level", "1",
             "--enroll-agent", "sensor-node-01",
             "--enroll-dir", str(td_p / "pki"),
@@ -9537,7 +9537,7 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
             "--bootstrap-user", "secadmin:StrongPass#2026!:Admin",
         ])
         assert p_args.cis_level == 1 and p_args.enroll_agent == "sensor-node-01"
-        enr_out = spectre_cli._enroll_mtls_fleet_agent("sensor-node-01", str(td_p / "pki"))
+        enr_out = deadhand_cli._enroll_mtls_fleet_agent("sensor-node-01", str(td_p / "pki"))
         assert enr_out["ok"] is True and len(enr_out["server_spki_sha256"]) == 64
         assert Path(enr_out["agent_cert"]).is_file() and Path(enr_out["ca_cert"]).is_file()
 
@@ -9561,7 +9561,7 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
         )
         cp_proc = subprocess.Popen(
             [
-                sys.executable, str(ROOT / "spectre_cli.py"),
+                sys.executable, str(ROOT / "deadhand_cli.py"),
                 "--db", str(td_p / "state78.db"),
                 "--serve-https", "127.0.0.1:0",
                 "--bootstrap-user", "secadmin:StrongPass#2026!:Admin",
@@ -9587,12 +9587,12 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
             with _ureq.urlopen(login_req, context=tls_ctx, timeout=4.0) as lresp:
                 ck_hdr = lresp.headers.get("Set-Cookie") or ""
                 csrf_tok = json.loads(lresp.read().decode("utf-8"))["csrf_token"]
-            sid_m = re.search(r"spectre_cp_sid=([^;\s]+)", ck_hdr)
+            sid_m = re.search(r"deadhand_cp_sid=([^;\s]+)", ck_hdr)
             assert sid_m and csrf_tok
             auth_hdrs = {
                 "Content-Type": "application/json",
-                "Cookie": f"spectre_cp_sid={sid_m.group(1)}",
-                "X-Spectre-Csrf": csrf_tok,
+                "Cookie": f"deadhand_cp_sid={sid_m.group(1)}",
+                "X-DeadHand-Csrf": csrf_tok,
             }
             bad_code = 0
             try:
@@ -9652,7 +9652,7 @@ def test_v24_deep_audit_failclosed_rbac_csp_multiline_sast_and_kev_cpe() -> None
         )
         cp_proc2 = subprocess.Popen(
             [
-                sys.executable, str(ROOT / "spectre_cli.py"),
+                sys.executable, str(ROOT / "deadhand_cli.py"),
                 "--db", str(td_p / "state78.db"),
                 "--serve-https", "127.0.0.1:0",
                 "--control-plane", str(cp_cfg_pf),
@@ -9855,10 +9855,10 @@ def test_v24_1_native_kernels_float_utf8_snmpv3_and_psl_regression() -> None:
     rlib = get_rust_lib()
     assert rlib is not None
     # 1) Rust float NaN/Inf sanitization across Bradley-Terry & canonical ingest
-    bt_nan = float(rlib.spectre_rust_threat_bt_score(float("nan"), 1, float("inf"), 99, 1))
+    bt_nan = float(rlib.deadhand_rust_threat_bt_score(float("nan"), 1, float("inf"), 99, 1))
     assert math.isfinite(bt_nan) and 0.0 <= bt_nan <= 100.0
     canon_utf8 = fast_rust_canonicalize_finding(
-        "SPECTRE-Web",
+        "DEADHAND-Web",
         "Posture Check " + ("\u0423\u0437\u0431" * 120),
         "Security Misconfiguration",
         "High",
@@ -9884,11 +9884,11 @@ def test_v24_1_native_kernels_float_utf8_snmpv3_and_psl_regression() -> None:
 
 def test_v24_1_python_scope_rbac_ast_cef_and_checkpoint_regression() -> None:
     from agents import protocol_and_client, schema_and_iam
-    from agents.triage_chain_agent import SpectreTriageEngine
-    from agents.vuln_agent import SpectreVulnAuditor
+    from agents.triage_chain_agent import DeadHandTriageEngine
+    from agents.vuln_agent import DeadHandVulnAuditor
     from core import compliance_exporter, credentialed_auditor, sast_ast_engine, sca_engine
     from core.database import DatabaseManager
-    from core.http_engine import SpectreHttpSession, is_unsafe_redirect_target
+    from core.http_engine import DeadHandHttpSession, is_unsafe_redirect_target
     from core.scope_guard import ScopeGuard
 
     # 1) ScopeGuard ipv4_mapped IPv6, CDN exact domain match, path OOS & non-canonical IPv4 SSRF block
@@ -9913,15 +9913,15 @@ def test_v24_1_python_scope_rbac_ast_cef_and_checkpoint_regression() -> None:
         "def f(cursor, *, tid: str):\n    n = int(tid)\n    cursor.execute(f'SELECT 1 FROM t WHERE id={n}')\n"
     )
     assert len(hits) == 0
-    sess = SpectreHttpSession()
+    sess = DeadHandHttpSession()
     sess._web_posture_cache = {(pid, "https://corp.example.test"): {"_failed": True, "checks_completed": []}}
     assert protocol_and_client._get_go_web_suite_cache(sess, pid, "https://corp.example.test") is None
     assert schema_and_iam._get_go_web_suite_cache(sess, pid, "https://corp.example.test") is None
-    assert SpectreVulnAuditor._parse_auth_header("Bearer tok123") == {"Authorization": "Bearer tok123"}
-    assert SpectreTriageEngine._extract_asset_host("[2001:db8::9]:8443", {"2001:db8::9"}, {}) == "2001:db8::9"
+    assert DeadHandVulnAuditor._parse_auth_header("Bearer tok123") == {"Authorization": "Bearer tok123"}
+    assert DeadHandTriageEngine._extract_asset_host("[2001:db8::9]:8443", {"2001:db8::9"}, {}) == "2001:db8::9"
 
     db.upsert_finding(
-        pid, "SPECTRE-Web", '[CONFIRMED] Header Check [Prod] | k=1', "Misconfig", "High", 7.5,
+        pid, "DEADHAND-Web", '[CONFIRMED] Header Check [Prod] | k=1', "Misconfig", "High", 7.5,
         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-200", "A05:2021",
         "https://corp.example.test/api?a=1&b=2", "Verified", "RC", "Rem",
     )
@@ -9967,11 +9967,11 @@ def test_round1_cpp17_imds_boreas_barrier_nvt_and_ctypes_clamp() -> None:
     assert fast_udp_service_probe("169.254.169.254", [53], timeout_ms=60) == {}
 
     # 2) C++ NVT embedded-NUL parity, NULL rc=-1, and Favicon small-buffer rc=-2 auto-scaling
-    assert int(clib.spectre_cpp_lookup_nvt_json(b"NVT-INFRA-001", 13, None, 0)) == -1
+    assert int(clib.deadhand_cpp_lookup_nvt_json(b"NVT-INFRA-001", 13, None, 0)) == -1
     nbuf = ctypes.create_string_buffer(512)
-    assert int(clib.spectre_cpp_lookup_nvt_json(b"NVT-KEV-CVE-2024-50302\x00x", 24, nbuf, 512)) == 0
+    assert int(clib.deadhand_cpp_lookup_nvt_json(b"NVT-KEV-CVE-2024-50302\x00x", 24, nbuf, 512)) == 0
     tiny5 = ctypes.create_string_buffer(5)
-    assert int(clib.spectre_cpp_lookup_favicon_mmh3(81586312, tiny5, 5)) == -2
+    assert int(clib.deadhand_cpp_lookup_favicon_mmh3(81586312, tiny5, 5)) == -2
     assert fast_cpp_lookup_favicon_mmh3(81586312) == "Jenkins"
     assert fast_cpp_lookup_favicon_mmh3((1 << 32) + 81586312) == ""
 
@@ -10083,7 +10083,7 @@ def test_round3_rust_chains_lsc_cpe_dag_cmdb_and_cis() -> None:
         "endpoints": [{"url": "https://app.corp.test/api/v1/profile", "method": "GET", "category": "api_endpoint"}],
         "findings": [
             {
-                "id": 1, "agent": "SPECTRE-Web",
+                "id": 1, "agent": "DEADHAND-Web",
                 "title": "Cisco IOS XE Web UI Privilege Escalation Advisory [CVE-2023-20198]",
                 "category": "Vulnerable & Outdated Components", "severity": "Critical", "cvss_score": 10.0,
                 "cwe": "CWE-284", "asset": "app.corp.test:443", "evidence": "[Passive Shodan Cache]",
@@ -10091,7 +10091,7 @@ def test_round3_rust_chains_lsc_cpe_dag_cmdb_and_cis() -> None:
                 "triage_status": "Open", "qod_score": 60,
             },
             {
-                "id": 2, "agent": "SPECTRE-JS",
+                "id": 2, "agent": "DEADHAND-JS",
                 "title": "DOM XSS Sink in bola-widget.js",
                 "category": "Cross-Site Scripting (DOM Review)", "severity": "Medium", "cvss_score": 5.4,
                 "cwe": "CWE-79", "asset": "https://app.corp.test/assets/bola-widget.js", "evidence": "innerHTML",
@@ -10107,7 +10107,7 @@ def test_round3_rust_chains_lsc_cpe_dag_cmdb_and_cis() -> None:
         "domains": [{"domain": "app.corp.test", "ip": "198.51.100.10", "cdn_waf": ""}],
         "endpoints": [{"url": "https://app.corp.test/api/v1/orders/101", "method": "GET", "category": "api_endpoint"}],
         "findings": [{
-            "id": 3, "agent": "SPECTRE-AuthZ",
+            "id": 3, "agent": "DEADHAND-AuthZ",
             "title": "[CONFIRMED] HORIZONTAL_BOLA on GET /api/v1/orders/101",
             "category": "BOLA", "severity": "High", "cvss_score": 8.2,
             "cwe": "CWE-639", "asset": "https://app.corp.test/api/v1/orders/101", "evidence": "Role-B accessed Role-A",
@@ -10121,7 +10121,7 @@ def test_round3_rust_chains_lsc_cpe_dag_cmdb_and_cis() -> None:
     assert fast_rust_is_exempt_cookie("_abck") is True
     assert fast_rust_is_exempt_cookie("__Host-xsrf") is True
     c_low = fast_rust_canonicalize_finding(
-        "SPECTRE-Recon", "Minor Header Hint", "Surface", "Low", 3.1, "CWE-200",
+        "DEADHAND-Recon", "Minor Header Hint", "Surface", "Low", 3.1, "CWE-200",
         "https://app.corp.test", "Header: X-Custom", "RC", "Low",
     )
     assert isinstance(c_low, dict) and int(c_low.get("qod_score") or 0) == 60, c_low
@@ -10234,9 +10234,9 @@ def test_round4_go_daemon_proxy_ssrf_dns_and_crawler() -> None:
     gobin = get_go_indexer_bin()
     assert gobin is not None
     env_empty = dict(os.environ)
-    env_empty.pop("SPECTRE_EMPTY_TEST_TOK", None)
+    env_empty.pop("DEADHAND_EMPTY_TEST_TOK", None)
     p = subprocess.run(
-        [str(gobin), "-engine-daemon", f"@spectre_empty_tok_{os.getpid()}", "-daemon-token-env", "SPECTRE_EMPTY_TEST_TOK"],
+        [str(gobin), "-engine-daemon", f"@deadhand_empty_tok_{os.getpid()}", "-daemon-token-env", "DEADHAND_EMPTY_TEST_TOK"],
         env=env_empty,
         capture_output=True,
         text=True,
@@ -10493,7 +10493,7 @@ def test_round7_go_rbac_oidc_fleet_zone_mcp_and_agent() -> None:
     import time
     import urllib.error as _uerr
     import urllib.request as _ureq
-    import spectre_cli
+    import deadhand_cli
     from core.database import hash_pbkdf2_password
     from core.native_bridge import get_fleet_agent_bin, get_go_indexer_bin
 
@@ -10501,7 +10501,7 @@ def test_round7_go_rbac_oidc_fleet_zone_mcp_and_agent() -> None:
     agbin = get_fleet_agent_bin()
     assert gobin is not None and agbin is not None
 
-    with tempfile.TemporaryDirectory(prefix="spectre_r7_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_r7_") as td:
         td_p = Path(td)
         # 1) Agent root-prefix symlink escape & sensitive-basename confinement
         rootfs = td_p / "rootfs"
@@ -10533,8 +10533,8 @@ def test_round7_go_rbac_oidc_fleet_zone_mcp_and_agent() -> None:
         feed_f = feed_dir / "pack.json"
         feed_f.write_text('{"ok":true}', encoding="utf-8")
         mcp_in = "\n".join([
-            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"spectre_verify_feed_manifest","arguments":{"path":"pack.json"}}}',
-            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"spectre_verify_feed_manifest","arguments":{"path":"../outside_secret.txt"}}}',
+            '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"deadhand_verify_feed_manifest","arguments":{"path":"pack.json"}}}',
+            '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"deadhand_verify_feed_manifest","arguments":{"path":"../outside_secret.txt"}}}',
             '{"jsonrpc":"2.0","id":3,"method":"ping","pad":"' + ("A" * 1060000) + '"}',
             '{"jsonrpc":"2.0","id":4,"method":"ping"}',
         ]) + "\n"
@@ -10553,14 +10553,14 @@ def test_round7_go_rbac_oidc_fleet_zone_mcp_and_agent() -> None:
         (feed_dir / "pack.json.sha256").write_text(hashlib.sha256(b'{"ok":true}').hexdigest() + "  pack.json\n", encoding="utf-8")
         mcp_ok = subprocess.run(
             [str(gobin), "-mcp-server", "-intel-tsv", str(feed_f)],
-            input='{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"spectre_verify_feed_manifest","arguments":{"path":"pack.json"}}}\n',
+            input='{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"deadhand_verify_feed_manifest","arguments":{"path":"pack.json"}}}\n',
             capture_output=True, text=True, timeout=8.0,
         )
         r5_obj = json.loads(json.loads(mcp_ok.stdout.strip())["result"]["content"][0]["text"])
         assert r5_obj.get("verified") is True, r5_obj
 
         # 3) Control Plane RBAC: uppercase DELETE_PROJECT blocked for SecOps, Executive evidence redaction, logout & 405
-        pki = spectre_cli._enroll_mtls_fleet_agent("r7-agent", str(td_p / "pki"))
+        pki = deadhand_cli._enroll_mtls_fleet_agent("r7-agent", str(td_p / "pki"))
         cp_state = td_p / "cp_state.json"
         cp_state.write_text(json.dumps({
             "projects": [{"id": 1, "name": "R7Proj", "primary_target": "https://app.corp.local"}],
@@ -10598,9 +10598,9 @@ def test_round7_go_rbac_oidc_fleet_zone_mcp_and_agent() -> None:
                 if raw_b is not None:
                     hdrs["Content-Type"] = "application/json"
                 if sid:
-                    hdrs["Cookie"] = f"spectre_cp_sid={sid}"
+                    hdrs["Cookie"] = f"deadhand_cp_sid={sid}"
                 if csrf:
-                    hdrs["X-Spectre-Csrf"] = csrf
+                    hdrs["X-DeadHand-Csrf"] = csrf
                 rq = _ureq.Request(f"https://{cp_addr}{path}", data=raw_b, headers=hdrs, method=method)
                 try:
                     with _ureq.urlopen(rq, context=ctx, timeout=4.0) as rs:
@@ -10613,14 +10613,14 @@ def test_round7_go_rbac_oidc_fleet_zone_mcp_and_agent() -> None:
             assert sc_m == 405, sc_m
             sc_l1, d_l1, ck1 = _cp_req("POST", "/api/v1/auth/login", {"username": "sec1", "password": "SecOps#Pass2026"})
             assert sc_l1 == 200
-            sec_sid = ck1.split("spectre_cp_sid=", 1)[1].split(";", 1)[0]
+            sec_sid = ck1.split("deadhand_cp_sid=", 1)[1].split(";", 1)[0]
             sec_csrf = d_l1["csrf_token"]
             sc_del, _, _ = _cp_req("POST", "/api/v1/studio/ipc", {"action": "DELETE_PROJECT", "project_id": 1}, sec_sid, sec_csrf)
             assert sc_del == 403, sc_del
 
             sc_l2, d_l2, ck2 = _cp_req("POST", "/api/v1/auth/login", {"username": "exec1", "password": "ExecRo#Pass2026"})
             assert sc_l2 == 200
-            ex_sid = ck2.split("spectre_cp_sid=", 1)[1].split(";", 1)[0]
+            ex_sid = ck2.split("deadhand_cp_sid=", 1)[1].split(";", 1)[0]
             ex_csrf = d_l2["csrf_token"]
             sc_sel, d_sel, _ = _cp_req("POST", "/api/v1/studio/ipc", {"action": "select_project", "project_id": 1}, ex_sid, ex_csrf)
             assert sc_sel == 200 and d_sel["findings"][0]["evidence"] == "[REDACTED_EXECUTIVE_READONLY]", d_sel
@@ -10648,7 +10648,7 @@ def test_round8_go_git_bomb_zstd_stream_oci_csaf_and_vault() -> None:
         fast_go_seal_credential_vault,
     )
 
-    with tempfile.TemporaryDirectory(prefix="spectre_r8_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_r8_") as td:
         td_p = Path(td)
         # 1) Git Merkle-DAG bomb (16^6 = 16.7M virtual nodes in 7 objects) defeated in <1.0s
         repo = td_p / "bomb_repo"
@@ -10749,7 +10749,7 @@ def test_round8_go_git_bomb_zstd_stream_oci_csaf_and_vault() -> None:
 def test_round9_python_scope_daemon_cookie_rfc6265bis_and_db_wal() -> None:
     import ipaddress
     from core.database import DatabaseManager
-    from core.http_engine import RateLimitedHttpEngine, SpectreCookieJar, _canonical_http_origin
+    from core.http_engine import RateLimitedHttpEngine, DeadHandCookieJar, _canonical_http_origin
     from core.native_bridge import fast_go_daemon_ping, get_go_daemon_client
     from core.plugin_runner import PhaseOrchestrator, ScanContextKB, ScanPhase
     from core.scope_guard import ScopeGuard
@@ -10767,7 +10767,7 @@ def test_round9_python_scope_daemon_cookie_rfc6265bis_and_db_wal() -> None:
     assert sg.is_in_scope("https://example.com/api/v1/profile")[0] is True
     assert sg.is_out_of_scope("64:ff9b::7f00:1", proxy_active=True)[0] is True
 
-    # 2) SpectreNativeDaemonClient atomic snapshot + ping + canonical HTTP origin & RFC 6265bis cookies
+    # 2) DeadHandNativeDaemonClient atomic snapshot + ping + canonical HTTP origin & RFC 6265bis cookies
     ping = fast_go_daemon_ping()
     assert int(ping.get("abi") or 0) >= 1000, ping
     ok_snap, snap_addr, snap_tok = get_go_daemon_client()._ensure_started_snapshot()
@@ -10777,7 +10777,7 @@ def test_round9_python_scope_daemon_cookie_rfc6265bis_and_db_wal() -> None:
     assert _canonical_http_origin("http://App.Example.com:80/v1") == ("app.example.com", "http://app.example.com")
     assert RateLimitedHttpEngine._parse_keys("https://app.example.com:443/a") == ("app.example.com", "https://app.example.com")
 
-    jar = SpectreCookieJar()
+    jar = DeadHandCookieJar()
     assert jar.ingest_set_cookie("__Host-sid=bad1; Path=/", origin_url="https://app.example.com/") is None
     assert jar.ingest_set_cookie("__Host-sid=bad2; Secure; Domain=example.com; Path=/", origin_url="https://app.example.com/") is None
     assert jar.ingest_set_cookie("__Host-sid=bad3; Secure; Path=/v1", origin_url="https://app.example.com/v1") is None
@@ -10789,7 +10789,7 @@ def test_round9_python_scope_daemon_cookie_rfc6265bis_and_db_wal() -> None:
     assert jar.ingest_set_cookie("bad_ctl=val\x00x; Secure; Path=/", origin_url="https://app.example.com/") is None
 
     # 3) DatabaseManager WAL snapshot, NAT64 domain poison guard, strict Risk-Accepted ts, audit chain sync & wave topology check
-    with tempfile.TemporaryDirectory(prefix="spectre_r9_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_r9_") as td:
         db = DatabaseManager(Path(td) / "r9.db")
         try:
             pid = db.create_project("R9", "example.com", "example.com", "/logout")
@@ -10803,7 +10803,7 @@ def test_round9_python_scope_daemon_cookie_rfc6265bis_and_db_wal() -> None:
             assert "https://example.com/v1/items" in ep_urls and len(ep_urls) == 1, ep_urls
 
             fid = db.upsert_finding(
-                pid, "SPECTRE-Web", "[CONFIRMED] Test SQLi Finding", "Injection", "High",
+                pid, "DEADHAND-Web", "[CONFIRMED] Test SQLi Finding", "Injection", "High",
                 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-89", "A03:2021",
                 "https://example.com/v1/items", "HTTP/1.1 200 OK | baseline_diff=920",
                 "Parameterized query missing", "Use prepared statements",
@@ -10905,7 +10905,7 @@ def test_round10_cookbook_cis_ed25519_feed_yaml_budget_and_cred_scope() -> None:
     })
     assert len(ev_cef) == 1 and "2026-01-01T00:00:00Z" in ev_cef[0]["rfc5424_syslog"], ev_cef
 
-    with tempfile.TemporaryDirectory(prefix="spectre_r10_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_r10_") as td:
         td_p = Path(td)
         unsigned_pack = td_p / "unsigned_cis.json"
         unsigned_pack.write_text(json.dumps({"schema": "v1", "controls": [{"id": "C1"}]}), encoding="utf-8")
@@ -10984,9 +10984,9 @@ http:
 def test_round11_recon_proxy_scope_vhost_cache_and_secrets() -> None:
     import types
     from agents import cli_orchestrator, origin_and_spa, recon_stage36_native, surface_prober
-    from agents.recon_agent import SpectreReconEngine
+    from agents.recon_agent import DeadHandReconEngine
     from core.database import DatabaseManager
-    from core.http_engine import SpectreInvalidURL
+    from core.http_engine import DeadHandInvalidURL
     from core.scope_guard import ScopeGuard
 
     # 1) Fail-closed proxy extraction
@@ -11018,15 +11018,15 @@ def test_round11_recon_proxy_scope_vhost_cache_and_secrets() -> None:
     # 3) Hop-0 embedded IPv4 guard, shared _web_posture_cache_lock & protocol-relative //evil.com rejection
     db_r11 = DatabaseManager(":memory:")
     pid_r11 = db_r11.create_project("R11_Proj", "app.corp.local", "app.corp.local")
-    eng_r11 = SpectreReconEngine(db_r11)
+    eng_r11 = DeadHandReconEngine(db_r11)
     assert getattr(eng_r11.session, "_web_posture_cache_lock", None) is eng_r11._cache_lock
     for blocked_u in ("http://[::ffff:127.0.0.1]/", "http://[64:ff9b::a9fe:a9fe]/latest/meta-data/"):
         blocked = False
         try:
             eng_r11.session.get(blocked_u, timeout=1.0)
-        except SpectreInvalidURL:
+        except DeadHandInvalidURL:
             blocked = True
-        assert blocked, f"Expected SpectreInvalidURL for {blocked_u}"
+        assert blocked, f"Expected DeadHandInvalidURL for {blocked_u}"
 
     js_sample = 'const a = "//evil.external.org/api/v1/steal"; const b = "/api/v1/orders"; fetch(b);'
     recon_stage36_native.analyze_js_bundle_with_rust(
@@ -11073,19 +11073,19 @@ def test_round12_vuln_tech_stack_reverify_confinement_and_report_csp() -> None:
     import tempfile
     from pathlib import Path
     from agents import cli_orchestrator
-    from agents.triage_chain_agent import SpectreTriageEngine
-    from agents.vuln_agent import SpectreVulnAuditor
+    from agents.triage_chain_agent import DeadHandTriageEngine
+    from agents.vuln_agent import DeadHandVulnAuditor
     from core.database import DatabaseManager
 
     # 1) JSON '[]' tech_stack parsing, dotfile path preservation & session auth scrubbing
-    assert SpectreVulnAuditor._parse_tech_stack_items("[]") == []
-    assert SpectreVulnAuditor._parse_tech_stack_items('["nginx", "FastAPI"]') == ["nginx", "FastAPI"]
+    assert DeadHandVulnAuditor._parse_tech_stack_items("[]") == []
+    assert DeadHandVulnAuditor._parse_tech_stack_items('["nginx", "FastAPI"]') == ["nginx", "FastAPI"]
     s_empty_ts = {"url": "https://a.corp.local", "priority_score": 50, "tech_stack": "[]", "status_code": 200}
     s_real_ts = {"url": "https://a.corp.local", "priority_score": 50, "tech_stack": '["FastAPI"]', "status_code": 200}
-    assert SpectreVulnAuditor._rank_nvt_service(s_real_ts, "", {})[0] < SpectreVulnAuditor._rank_nvt_service(s_empty_ts, "", {})[0]
-    assert SpectreVulnAuditor._clean_rel_repo_path("./.github/workflows/ci.yml") == ".github/workflows/ci.yml"
-    assert SpectreVulnAuditor._clean_rel_repo_path("./.env") == ".env"
-    assert SpectreVulnAuditor._clean_rel_repo_path("./.cursor/mcp.json") == ".cursor/mcp.json"
+    assert DeadHandVulnAuditor._rank_nvt_service(s_real_ts, "", {})[0] < DeadHandVulnAuditor._rank_nvt_service(s_empty_ts, "", {})[0]
+    assert DeadHandVulnAuditor._clean_rel_repo_path("./.github/workflows/ci.yml") == ".github/workflows/ci.yml"
+    assert DeadHandVulnAuditor._clean_rel_repo_path("./.env") == ".env"
+    assert DeadHandVulnAuditor._clean_rel_repo_path("./.cursor/mcp.json") == ".cursor/mcp.json"
 
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
@@ -11101,7 +11101,7 @@ def test_round12_vuln_tech_stack_reverify_confinement_and_report_csp() -> None:
         mcp_f.write_text('{"mcpServers":{"demo":{"command":"npx","args":["-y","unpinned-mcp-pkg","--host","0.0.0.0"]}}}', encoding="utf-8")
 
         db_r12 = DatabaseManager(":memory:")
-        aud_r12 = SpectreVulnAuditor(db_r12)
+        aud_r12 = DeadHandVulnAuditor(db_r12)
         aud_r12.session.headers["X-Auth-Token"] = "stale-secret"
         aud_r12.configure_context(primary_auth="", secondary_auth="", proxy_url="")
         assert "X-Auth-Token" not in aud_r12.session.headers
@@ -11110,19 +11110,19 @@ def test_round12_vuln_tech_stack_reverify_confinement_and_report_csp() -> None:
         proj_row = db_r12.get_project(pid_r12)
         # Confinement blocks /etc/passwd and symlink escape
         ok_etc, _, msg_etc = cli_orchestrator._reverify_local_file_finding(
-            {"project_id": pid_r12, "agent": "SPECTRE-SAST", "cwe": "CWE-78", "asset": "/etc/passwd:1", "triage_status": "Verified"},
+            {"project_id": pid_r12, "agent": "DEADHAND-SAST", "cwe": "CWE-78", "asset": "/etc/passwd:1", "triage_status": "Verified"},
             proj_row,
         )
         assert not ok_etc and "outside project roots" in msg_etc, (ok_etc, msg_etc)
         ok_sym, _, _ = cli_orchestrator._reverify_local_file_finding(
-            {"project_id": pid_r12, "agent": "SPECTRE-SAST", "cwe": "CWE-78", "asset": f"{sym_f}:2", "triage_status": "Verified"},
+            {"project_id": pid_r12, "agent": "DEADHAND-SAST", "cwe": "CWE-78", "asset": f"{sym_f}:2", "triage_status": "Verified"},
             proj_row,
         )
         assert not ok_sym
 
-        # Valid SPECTRE-AI-Security local re-verification lifecycle
+        # Valid DEADHAND-AI-Security local re-verification lifecycle
         fid_mcp = db_r12.upsert_finding(
-            pid_r12, "SPECTRE-AI-Security", "Unpinned or Publicly Bound MCP Server Config (demo)",
+            pid_r12, "DEADHAND-AI-Security", "Unpinned or Publicly Bound MCP Server Config (demo)",
             "AI Supply-Chain / MCP Misconfiguration", "High", 7.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
             "CWE-829", "LLM03:2025", str(mcp_f), "mcpServers.demo: npx -y unpinned-mcp-pkg", "rc", "rem",
         )
@@ -11134,7 +11134,7 @@ def test_round12_vuln_tech_stack_reverify_confinement_and_report_csp() -> None:
 
         # Report Studio CSP & malformed chain nodes resilience
         db_r12.upsert_finding(
-            pid_r12, "SPECTRE-Web", "High Issue", "Security Misconfiguration", "High", 7.5,
+            pid_r12, "DEADHAND-Web", "High Issue", "Security Misconfiguration", "High", 7.5,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-200", "A05:2021", "https://app.corp.local", "ev", "rc", "rem",
         )
         with db_r12._lock, db_r12._get_conn() as conn:
@@ -11143,7 +11143,7 @@ def test_round12_vuln_tech_stack_reverify_confinement_and_report_csp() -> None:
                 (pid_r12, "Corrupt Chain", "High", 8.1, "{corrupt_json", "scen", "imp", "rem"),
             )
         rep_dir = td_p / "reports"
-        tr_eng = SpectreTriageEngine(db_r12, reports_dir=rep_dir)
+        tr_eng = DeadHandTriageEngine(db_r12, reports_dir=rep_dir)
         rep_out = tr_eng.generate_reports(pid_r12, lang="uz")
         html_txt = Path(rep_out["html_path"]).read_text(encoding="utf-8")
         assert 'http-equiv="Content-Security-Policy"' in html_txt and "default-src 'none'" in html_txt
@@ -11158,27 +11158,27 @@ def test_round13_gtk_policy_studio_csp_rtl_and_cli_failclosed() -> None:
     import json
     import stat
     import urllib.parse
-    import spectre_cli
+    import deadhand_cli
 
     root_dir = Path(__file__).resolve().parent.parent
-    gtk_src = (root_dir / "apex_gtk_app.py").read_text(encoding="utf-8")
+    gtk_src = (root_dir / "deadhand_gtk_app.py").read_text(encoding="utf-8")
     gtk_tree = ast.parse(gtk_src)
     assert "atexit.register(self.stop_live_proxy)" in gtk_src
     assert "decide-policy" in gtk_src and "allow-file-access-from-file-urls" in gtk_src
     assert "_get_owned_finding" in gtk_src
 
-    # Execute pure ApexNativeWindow static validation helpers from AST without requiring X11/Wayland
+    # Execute pure DeadHandNativeWindow static validation helpers from AST without requiring X11/Wayland
     import copy
 
     helper_ns: dict[str, object] = {"urllib": urllib}
     for node in gtk_tree.body:
-        if isinstance(node, ast.ClassDef) and node.name == "ApexNativeWindow":
+        if isinstance(node, ast.ClassDef) and node.name == "DeadHandNativeWindow":
             for item in node.body:
                 if isinstance(item, ast.FunctionDef) and item.name in ("_safe_int", "_is_valid_proxy_url", "_redact_proxy_for_log"):
                     fn_node = copy.copy(item)
                     fn_node.decorator_list = []
                     mod_node = ast.Module(body=[fn_node], type_ignores=[])
-                    exec(compile(mod_node, "apex_gtk_app.py", "exec"), helper_ns)
+                    exec(compile(mod_node, "deadhand_gtk_app.py", "exec"), helper_ns)
     safe_int_fn = helper_ns["_safe_int"]
     valid_px_fn = helper_ns["_is_valid_proxy_url"]
     redact_px_fn = helper_ns["_redact_proxy_for_log"]
@@ -11198,31 +11198,31 @@ def test_round13_gtk_policy_studio_csp_rtl_and_cli_failclosed() -> None:
     assert 'html[dir="rtl"] .select' in st_txt and 'html[dir="rtl"] .prog-fill' in st_txt
     assert "S.logLines = [];" in st_txt
 
-    # Verify spectre_cli._write_secure_file permissions & symlink rejection + fail-closed CLI exit codes
-    with tempfile.TemporaryDirectory(prefix="spectre_r13_") as td13:
+    # Verify deadhand_cli._write_secure_file permissions & symlink rejection + fail-closed CLI exit codes
+    with tempfile.TemporaryDirectory(prefix="deadhand_r13_") as td13:
         td_p = Path(td13)
         sec_pf = td_p / "secret_key.pem"
-        spectre_cli._write_secure_file(sec_pf, b"KEYDATA", mode=0o600)
+        deadhand_cli._write_secure_file(sec_pf, b"KEYDATA", mode=0o600)
         assert stat.S_IMODE(sec_pf.stat().st_mode) == 0o600 and sec_pf.read_bytes() == b"KEYDATA"
 
         sym_pf = td_p / "sym_key.pem"
         sym_pf.symlink_to(sec_pf)
         rejected_sym = False
         try:
-            spectre_cli._write_secure_file(sym_pf, b"OVERWRITE", mode=0o600)
+            deadhand_cli._write_secure_file(sym_pf, b"OVERWRITE", mode=0o600)
         except Exception:
             rejected_sym = True
         assert rejected_sym and sec_pf.read_bytes() == b"KEYDATA"
 
         db_pf = td_p / "cli_r13.db"
-        assert spectre_cli.main(["--db", str(db_pf), "--proxy", "ftp://127.0.0.1:21", "-t", "example.com"]) == 1
-        assert spectre_cli.main(["--db", str(db_pf), "--audit-benchmark", str(td_p / "missing_bench.conf")]) == 1
-        assert spectre_cli.main(["--db", str(db_pf), "--audit-benchmark", f"linux_os:{td_p / 'missing_bench.conf'}"]) == 1
-        assert spectre_cli.main(["--db", str(db_pf), "--audit-benchmark", "unknown_plat_xyz"]) == 1
-        assert spectre_cli.main(["--db", str(db_pf), "--retriage", "not_an_id"]) == 1
-        assert spectre_cli.main(["--db", str(db_pf), "--asset-cmdb", "not_an_id"]) == 1
-        assert spectre_cli.main(["--db", str(db_pf), "--source-path", str(td_p / "missing_repo")]) == 1
-        assert spectre_cli.main(["--db", str(db_pf), "--import-sarif", str(td_p / "missing.sarif")]) == 1
+        assert deadhand_cli.main(["--db", str(db_pf), "--proxy", "ftp://127.0.0.1:21", "-t", "example.com"]) == 1
+        assert deadhand_cli.main(["--db", str(db_pf), "--audit-benchmark", str(td_p / "missing_bench.conf")]) == 1
+        assert deadhand_cli.main(["--db", str(db_pf), "--audit-benchmark", f"linux_os:{td_p / 'missing_bench.conf'}"]) == 1
+        assert deadhand_cli.main(["--db", str(db_pf), "--audit-benchmark", "unknown_plat_xyz"]) == 1
+        assert deadhand_cli.main(["--db", str(db_pf), "--retriage", "not_an_id"]) == 1
+        assert deadhand_cli.main(["--db", str(db_pf), "--asset-cmdb", "not_an_id"]) == 1
+        assert deadhand_cli.main(["--db", str(db_pf), "--source-path", str(td_p / "missing_repo")]) == 1
+        assert deadhand_cli.main(["--db", str(db_pf), "--import-sarif", str(td_p / "missing.sarif")]) == 1
 
         # Verify --import-sarif honors --db-url and enforces --fail-on threshold
         sarif_pf = td_p / "ext.sarif"
@@ -11252,7 +11252,7 @@ def test_round13_gtk_policy_studio_csp_rtl_and_cli_failclosed() -> None:
         }
         sarif_pf.write_text(json.dumps(sarif_doc), encoding="utf-8")
         dsn_db_pf = td_p / "dsn_r13.db"
-        rc_sarif = spectre_cli.main(
+        rc_sarif = deadhand_cli.main(
             ["--db-url", f"sqlite:///{dsn_db_pf}", "--import-sarif", str(sarif_pf), "--fail-on", "high"]
         )
         assert rc_sarif == 2, rc_sarif
@@ -11278,7 +11278,7 @@ def test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup() -> None:
     stage_pf = root_dir / "workspaces" / "skills" / "stage_deb_clean.py"
     pub_pf = root_dir / "workspaces" / "skills" / "publish_apt_repo.py"
     readme_txt = (root_dir / "README.md").read_text(encoding="utf-8")
-    ds_txt = (root_dir / "config" / "spectre-agent-daemonset.yaml").read_text(encoding="utf-8")
+    ds_txt = (root_dir / "config" / "deadhand-agent-daemonset.yaml").read_text(encoding="utf-8")
 
     assert "-Werror" in deb_sh and "PRAGMA journal_mode=DELETE;" in deb_sh and "_no_symlink_ignore" in deb_sh
     if stage_pf.is_file():
@@ -11288,11 +11288,11 @@ def test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup() -> None:
         pub_py = pub_pf.read_text(encoding="utf-8")
         assert "tempfile.mkdtemp" in pub_py
     assert "857C548B09816E8F5805738FEB5AECA2606308DF" in readme_txt and "install -m 0644" in readme_txt
-    assert "-agent-id=$(NODE_NAME)" in ds_txt and "-pin-spki-sha256=$(SPECTRE_SERVER_SPKI_SHA256)" in ds_txt
+    assert "-agent-id=$(NODE_NAME)" in ds_txt and "-pin-spki-sha256=$(DEADHAND_SERVER_SPKI_SHA256)" in ds_txt
     assert "FileOrCreate" not in ds_txt and "DirectoryOrCreate" not in ds_txt
     assert audit_k8s_yaml(ds_txt) == []
 
-    deb_pf = root_dir / "dist" / "spectre_0.1.0_amd64.deb"
+    deb_pf = root_dir / "dist" / "deadhand_0.1.0_amd64.deb"
     if deb_pf.is_file():
         ls_deb = subprocess.run(
             ["dpkg-deb", "-c", str(deb_pf)],
@@ -11308,7 +11308,7 @@ def test_round14_deb_sqlite_journal_yaml_nvts_and_catalog_dedup() -> None:
         sums_pf = root_dir / "dist" / "SHA256SUMS.txt"
         if sums_pf.is_file():
             sums_txt = sums_pf.read_text(encoding="utf-8")
-            assert "spectre_0.1.0_amd64.deb" in sums_txt and "spectre-recon_0.1.0_amd64.deb" in sums_txt
+            assert "deadhand_0.1.0_amd64.deb" in sums_txt and "deadhand-recon_0.1.0_amd64.deb" in sums_txt
 
     # 2. All 30 YAML plugins have single-line title & remediation (no Go lexical line-wrap truncation)
     for yf in sorted((root_dir / "plugins").glob("*.yaml")):
@@ -11473,7 +11473,7 @@ def test_round15_cross_layer_4lang_invariants_and_zero_regression() -> None:
         ("build_deb.sh", "Version: 0.1.0"),
         ("workspaces/skills/stage_deb_clean.py", "0.1.0"),
         ("workspaces/skills/publish_apt_repo.py", "v0.1.0"),
-        ("spectre_cli.py", "v0.1.0"),
+        ("deadhand_cli.py", "v0.1.0"),
         ("core/compliance_exporter.py", '"version": "0.1.0"'),
         ("core/native/go_mcp_server.go", '"0.1.0"'),
         ("README.md", "v0.1.0"),
@@ -11481,7 +11481,7 @@ def test_round15_cross_layer_4lang_invariants_and_zero_regression() -> None:
         cand_pf = root_dir / rel_pf
         if not rel_pf.startswith("workspaces/") or cand_pf.is_file():
             assert needle in cand_pf.read_text(encoding="utf-8"), rel_pf
-    assert (root_dir / "apex_gtk_app.py").read_text(encoding="utf-8").count("v0.1.0") >= 3
+    assert (root_dir / "deadhand_gtk_app.py").read_text(encoding="utf-8").count("v0.1.0") >= 3
     assert (root_dir / "ui" / "studio_app.html").read_text(encoding="utf-8").count("v0.1.0") >= 3
     assert len((root_dir / "core" / "protocol_verifiers.py").read_text(encoding="utf-8").splitlines()) <= 260
     for sub_d in ("core", "agents", "ui"):
@@ -11490,7 +11490,7 @@ def test_round15_cross_layer_4lang_invariants_and_zero_regression() -> None:
                 assert pf.stat().st_size < 900_000, f"Law 22 file size cap exceeded: {pf} ({pf.stat().st_size})"
 
     # 5. Packaged .deb SQLite header verification (rollback journal_mode=DELETE -> bytes 18..20 == [1, 1])
-    deb_pf = root_dir / "dist" / "spectre_0.1.0_amd64.deb"
+    deb_pf = root_dir / "dist" / "deadhand_0.1.0_amd64.deb"
     if deb_pf.is_file():
         tar_bytes = subprocess.check_output(
             ["dpkg-deb", "--fsys-tarfile", str(deb_pf)],
@@ -11498,7 +11498,7 @@ def test_round15_cross_layer_4lang_invariants_and_zero_regression() -> None:
             timeout=30,
         )
         with tarfile.open(fileobj=io.BytesIO(tar_bytes)) as tf:
-            db_mem = tf.extractfile("./opt/spectre/intel/spectre_intel.db")
+            db_mem = tf.extractfile("./opt/deadhand/intel/deadhand_intel.db")
             assert db_mem is not None
             hdr24 = db_mem.read(24)
             assert hdr24[:16] == b"SQLite format 3\x00" and hdr24[18:20] == b"\x01\x01", list(hdr24[:24])
@@ -11522,8 +11522,8 @@ def test_wave2_native_cpp17_favicon_boreas_imds_and_rust_ffi_lsc() -> None:
 
     # 1. C++17 Favicon MMH3 FFI NULL -> -1 and tiny capacity (< 2) -> -2
     tiny1 = ctypes.create_string_buffer(1)
-    assert int(clib.spectre_cpp_lookup_favicon_mmh3(81586312, None, 64)) == -1
-    assert int(clib.spectre_cpp_lookup_favicon_mmh3(81586312, tiny1, 1)) == -2
+    assert int(clib.deadhand_cpp_lookup_favicon_mmh3(81586312, None, 64)) == -1
+    assert int(clib.deadhand_cpp_lookup_favicon_mmh3(81586312, tiny1, 1)) == -2
 
     # 2. C++17 Boreas IMDS/NAT64 filtering (Alibaba 100.100.100.200, Azure 168.63.129.16, AWS IPv6 fd00:ec2::254, NAT64 64:ff9b::a9fe:a9fe)
     blk_res = fast_cpp_boreas_alive_probe(
@@ -11534,10 +11534,10 @@ def test_wave2_native_cpp17_favicon_boreas_imds_and_rust_ffi_lsc() -> None:
     assert blk_res == [], blk_res
 
     # 3. Rust FFI NULL out_ptr -> -1 & oversized length guard -> -1 / 0
-    assert int(rlib.spectre_rust_parse_lockfiles_json(b"{}", 2, None, 64)) == -1
+    assert int(rlib.deadhand_rust_parse_lockfiles_json(b"{}", 2, None, 64)) == -1
     buf64 = ctypes.create_string_buffer(64)
-    assert int(rlib.spectre_rust_parse_lockfiles_json(b"{}", 512 * 1024 * 1024, buf64, 64)) == -1
-    assert int(rlib.spectre_rust_is_authentic_secret(b"x", 512 * 1024 * 1024)) == 0
+    assert int(rlib.deadhand_rust_parse_lockfiles_json(b"{}", 512 * 1024 * 1024, buf64, 64)) == -1
+    assert int(rlib.deadhand_rust_is_authentic_secret(b"x", 512 * 1024 * 1024)) == 0
 
     # 4. Rust Distro LSC modular @stream normalization + epochless min_ver vs epoch-prefixed installed package
     assert fast_compare_distro_versions("8.0.36-1.module_el8+100@mysql:8.0", "8.0.36-1.module_el8+100.x86_64@mysql:8.0") == 0
@@ -11560,7 +11560,7 @@ def test_wave2_native_cpp17_favicon_boreas_imds_and_rust_ffi_lsc() -> None:
         + b'"}]}'
     )
     out_surr = ctypes.create_string_buffer(4096)
-    rc_surr = int(rlib.spectre_rust_evaluate_declarative_benchmarks_json(raw_surr, len(raw_surr), out_surr, 4096))
+    rc_surr = int(rlib.deadhand_rust_evaluate_declarative_benchmarks_json(raw_surr, len(raw_surr), out_surr, 4096))
     assert rc_surr == 1 and json.loads(out_surr.value.decode("utf-8")).get("passed_controls") == 1, out_surr.value
 
 
@@ -11692,7 +11692,7 @@ def test_wave2_go_ber_daemon_zone_oci_boreas_and_rbac_sla() -> None:
     import tarfile as _tarfile
     import tempfile
 
-    with tempfile.TemporaryDirectory(prefix="spectre_w2_oci_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_w2_oci_") as td:
         ar_pf = Path(td) / "truncated_layer.tar"
         layer_good = io.BytesIO()
         with _tarfile.open(fileobj=layer_good, mode="w") as ltf:
@@ -11735,9 +11735,9 @@ def test_wave2_python_fifo_db_dsn_http_scope_cookie_and_vhost() -> None:
     from core.database import DatabaseManager
     from core.feed_updater import verify_feed_manifest_sha256
     from core.http_engine import (
-        SpectreCookieJar,
-        SpectreHttpSession,
-        SpectreInvalidURL,
+        DeadHandCookieJar,
+        DeadHandHttpSession,
+        DeadHandInvalidURL,
         is_unsafe_redirect_target,
         serialize_cookie_jar_for_urls,
     )
@@ -11746,7 +11746,7 @@ def test_wave2_python_fifo_db_dsn_http_scope_cookie_and_vhost() -> None:
     from core.scope_guard import ScopeGuard
 
     # 1. walk_safe_repo_files skips non-regular FIFO pipes (preventing indefinite open/read hang) and verify_feed_manifest_sha256 fails closed on symlinked .sha256
-    with tempfile.TemporaryDirectory(prefix="spectre_w2_py_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_w2_py_") as td:
         td_p = Path(td)
         reg_f = td_p / "regular.py"
         reg_f.write_text("x = 1\n", encoding="utf-8")
@@ -11782,11 +11782,11 @@ def test_wave2_python_fifo_db_dsn_http_scope_cookie_and_vhost() -> None:
         assert (db_file.stat().st_mode & 0o777) == 0o600
         pid_m = db_m.create_project("W2_DB", "example.org", "example.org")
         fid_1 = db_m.upsert_finding(
-            pid_m, "SPECTRE-Socket-NVT", "Expired SSL/TLS Certificate (example.org:443)",
+            pid_m, "DEADHAND-Socket-NVT", "Expired SSL/TLS Certificate (example.org:443)",
             "TLS Posture", "Medium", 5.3, "", "CWE-298", "A02", "https://example.org", "expired", "rc", "rem",
         )
         fid_2 = db_m.upsert_finding(
-            pid_m, "SPECTRE-Web", "Expired X.509 TLS Certificate (example.org)",
+            pid_m, "DEADHAND-Web", "Expired X.509 TLS Certificate (example.org)",
             "TLS Posture", "Medium", 5.3, "", "CWE-298", "A02", "https://example.org", "expired", "rc", "rem",
         )
         assert isinstance(fid_1, int) and fid_1 > 0 and fid_2 == fid_1, (fid_1, fid_2)
@@ -11797,18 +11797,18 @@ def test_wave2_python_fifo_db_dsn_http_scope_cookie_and_vhost() -> None:
         except sqlite3.ProgrammingError:
             pass
 
-    # 3. SpectreHttpSession scope enforcement, non-HTTP redirect block, SpectreCookieJar host/Secure isolation & Bearer uid:tok header parsing
+    # 3. DeadHandHttpSession scope enforcement, non-HTTP redirect block, DeadHandCookieJar host/Secure isolation & Bearer uid:tok header parsing
     sg_s = ScopeGuard("allowed.example.org", "blocked.example.org")
-    sess_s = SpectreHttpSession(scope=sg_s)
+    sess_s = DeadHandHttpSession(scope=sg_s)
     try:
         sess_s.get("https://outside.example.net/")
-        raise AssertionError("Expected ScopeGuard block on SpectreHttpSession")
-    except SpectreInvalidURL:
+        raise AssertionError("Expected ScopeGuard block on DeadHandHttpSession")
+    except DeadHandInvalidURL:
         pass
     assert is_unsafe_redirect_target("mailto:admin@example.org", sg_s) is True
     assert is_unsafe_redirect_target("data:text/plain,diag", sg_s) is True
 
-    jar = SpectreCookieJar()
+    jar = DeadHandCookieJar()
     jar.ingest_set_cookie("sid_a=alpha1; Secure; Path=/", origin_url="https://a.example.org/app")
     jar.ingest_set_cookie("sid_b=beta2; Secure; Path=/", origin_url="https://b.example.org/app")
     assert serialize_cookie_jar_for_urls(jar, ["https://a.example.org/api"]) == "sid_a=alpha1"
@@ -11842,7 +11842,7 @@ def test_wave2_ui_cli_ci_packaging_and_multibranch_catalog_parity() -> None:
     from core.advisory_kb import match_version_advisories, parse_semver
     from core.sca_engine import match_dependencies_advisories
     from core.scope_guard import ScopeGuard
-    import spectre_cli
+    import deadhand_cli
 
     root_dir = Path(__file__).resolve().parent.parent
 
@@ -11864,28 +11864,28 @@ def test_wave2_ui_cli_ci_packaging_and_multibranch_catalog_parity() -> None:
 
     # 3. Packaging, launcher, CI, and .gitignore invariants
     gi_txt = (root_dir / ".gitignore").read_text(encoding="utf-8")
-    assert "core/native/.spectre_native_build_*.lock" in gi_txt
+    assert "core/native/.deadhand_native_build_*.lock" in gi_txt
     ci_txt = (root_dir / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "python3-requests" not in ci_txt and "python3-urllib3" in ci_txt
-    assert 'env PATH="" /usr/bin/python3 spectre_cli.py --doctor' in ci_txt
+    assert 'env PATH="" /usr/bin/python3 deadhand_cli.py --doctor' in ci_txt
     deb_sh = (root_dir / "build_deb.sh").read_text(encoding="utf-8")
     assert "python3-urllib3" in deb_sh
     stage_pf = root_dir / "workspaces" / "skills" / "stage_deb_clean.py"
     if stage_pf.is_file():
         assert "python3-urllib3" in stage_pf.read_text(encoding="utf-8")
-    launch_sh = (root_dir / "launch_apex.sh").read_text(encoding="utf-8")
+    launch_sh = (root_dir / "launch_studio.sh").read_text(encoding="utf-8")
     assert "GSETTINGS_SCHEMA_DIR" in launch_sh.splitlines()[6]
-    assert launch_sh.index("spectre_cli.py") < launch_sh.index('cd "${SCRIPT_DIR}"')
+    assert launch_sh.index("deadhand_cli.py") < launch_sh.index('cd "${SCRIPT_DIR}"')
 
     # 4. CLI fail-closed on non-sqlite --db DSN and missing .json signed feed bundle (zero overwrite)
     rc_pg = subprocess.run(
-        ["python3", str(root_dir / "spectre_cli.py"), "--db", "postgresql://u:sec@127.0.0.1:5432/x", "--asset-cmdb"],
+        ["python3", str(root_dir / "deadhand_cli.py"), "--db", "postgresql://u:sec@127.0.0.1:5432/x", "--asset-cmdb"],
         capture_output=True, text=True, timeout=15,
     )
     assert rc_pg.returncode == 1 and "DB-FAIL-CLOSED" in rc_pg.stderr, (rc_pg.returncode, rc_pg.stderr)
-    assert "secretPw" not in spectre_cli._redact_cli_proxy("http://admin:secretPw@127.0.0.1:8080")
-    missing_bundle = Path("/tmp/spectre_nonexistent_signed_bundle_w2.json")
-    rc_sf = spectre_cli.main(["--sync-feeds", str(missing_bundle)])
+    assert "secretPw" not in deadhand_cli._redact_cli_proxy("http://admin:secretPw@127.0.0.1:8080")
+    missing_bundle = Path("/tmp/deadhand_nonexistent_signed_bundle_w2.json")
+    rc_sf = deadhand_cli.main(["--sync-feeds", str(missing_bundle)])
     assert rc_sf == 1 and not missing_bundle.exists()
 
     # 5. Multi-branch 4-segment SemVer precision (0% FP on patched LTS releases, 100% TP on vulnerable trains)
@@ -11937,10 +11937,10 @@ def test_cycle1_cpp17_ipv6_tunnels_eintr_html_comment_and_finite_zscore():
 
     # 2. JWT wordlist verifier zeroes caller output buffer on mismatch / invalid alg
     stale_buf = ctypes.create_string_buffer(b"STALE_SECRET_BYTES", 32)
-    rc_nl = int(clib.spectre_jwt_verify_wordlist(b"hdr.pay", 7, b"sig", 3, 999, b"cand\n", stale_buf, 32))
+    rc_nl = int(clib.deadhand_jwt_verify_wordlist(b"hdr.pay", 7, b"sig", 3, 999, b"cand\n", stale_buf, 32))
     assert rc_nl == 0 and stale_buf.value == b""
     stale_bin = ctypes.create_string_buffer(b"STALE_BIN_BYTES", 32)
-    rc_bin = int(clib.spectre_jwt_verify_wordlist_bin(b"hdr.pay", 7, b"sig", 3, 256, b"cand\x00", 5, stale_bin, 32))
+    rc_bin = int(clib.deadhand_jwt_verify_wordlist_bin(b"hdr.pay", 7, b"sig", 3, 256, b"cand\x00", 5, stale_bin, 32))
     assert rc_bin == 0 and stale_bin.value == b""
 
     # 3. HTML structural hash ignores dynamic HTML comments containing angle-bracket tokens
@@ -11951,8 +11951,8 @@ def test_cycle1_cpp17_ipv6_tunnels_eintr_html_comment_and_finite_zscore():
 
     # 4. Statistical MAD and Chronos z-score never return NaN/Inf on extreme int64 inputs
     ext_arr = (ctypes.c_int64 * 4)(0, (1 << 62), (1 << 62) + 100, (1 << 63) - 1)
-    z_val = float(clib.spectre_cpp_chronos_jitter_zscore(ext_arr, 4, (1 << 63) - 1))
-    mad_val = float(clib.spectre_cpp_mad_latency_us(ext_arr, 4))
+    z_val = float(clib.deadhand_cpp_chronos_jitter_zscore(ext_arr, 4, (1 << 63) - 1))
+    mad_val = float(clib.deadhand_cpp_mad_latency_us(ext_arr, 4))
     assert math.isfinite(z_val) and z_val >= 0.0
     assert math.isfinite(mad_val) and mad_val >= 0.0
 
@@ -11975,14 +11975,14 @@ def test_cycle2_rust_ffi_cvss_dup_surrogate_sourcemap_oidc_and_escaped_kv():
     # 2. SourceMap & JS UTF-16 surrogate pair decoding + raw-byte dangerouslySetInnerHTML detection
     out_buf = ctypes.create_string_buffer(32768)
     smap_raw = br'{"version":3,"sources":["src/ui_\uD83D\uDD12.tsx"],"sourcesContent":["const p = \"/api/v1/orders\"; el.dangerouslySetInnerHTML = { __html: dynHtml };"]}'
-    rc_sm = int(rlib.spectre_rust_parse_sourcemap_json(smap_raw, len(smap_raw), out_buf, len(out_buf)))
+    rc_sm = int(rlib.deadhand_rust_parse_sourcemap_json(smap_raw, len(smap_raw), out_buf, len(out_buf)))
     assert rc_sm == 1
     sm_obj = json.loads(out_buf.value.decode("utf-8"))
     assert sm_obj["valid"] is True and "/api/v1/orders" in sm_obj["routes"]
     assert "dangerouslySetInnerHTML" in sm_obj["sinks"]
 
     js_bad_utf8 = b"const x = 1; /* \xff\xfe */ el.dangerouslySetInnerHTML = { /* \xff */ __html: userContent };"
-    rc_js = int(rlib.spectre_rust_extract_js_surface_json(js_bad_utf8, len(js_bad_utf8), b"app.js", 6, out_buf, len(out_buf)))
+    rc_js = int(rlib.deadhand_rust_extract_js_surface_json(js_bad_utf8, len(js_bad_utf8), b"app.js", 6, out_buf, len(out_buf)))
     assert rc_js == 1 and "dangerouslySetInnerHTML" in json.loads(out_buf.value.decode("utf-8"))["sinks"]
 
     # 3. OIDC string comment mentioning password grant does NOT trigger false positive; real password grant triggers TP
@@ -11991,19 +11991,19 @@ def test_cycle2_rust_ffi_cvss_dup_surrogate_sourcemap_oidc_and_escaped_kv():
         '{"note":"deprecated \\"grant_types_supported\\":[\\"password\\"]","issuer":"https://sso.corp.uz",'
         '"grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"]}\n'
     ).encode("utf-8")
-    rc_ofp = int(rlib.spectre_rust_audit_jwt_and_oidc_json(oidc_fp, len(oidc_fp), out_buf, len(out_buf)))
+    rc_ofp = int(rlib.deadhand_rust_audit_jwt_and_oidc_json(oidc_fp, len(oidc_fp), out_buf, len(out_buf)))
     assert rc_ofp == 1 and json.loads(out_buf.value.decode("utf-8")) == []
 
     # 4. JWT header with {"alg":"RS256","jwk":null,"kid":"kty-1"} does NOT trigger JWT_EMBEDDED_JWK_HEADER FP
     hdr_null_jwk = base64.urlsafe_b64encode(b'{"alg":"RS256","jwk":null,"kid":"kty-key-01"}').decode().rstrip("=")
     pay_ok = base64.urlsafe_b64encode(b'{"sub":"42","exp":1999999999}').decode().rstrip("=")
     jwt_null_tsv = f"JWT\thttps://api.corp.uz\t{hdr_null_jwk}.{pay_ok}.sigPart123\n".encode("utf-8")
-    rc_jfp = int(rlib.spectre_rust_audit_jwt_and_oidc_json(jwt_null_tsv, len(jwt_null_tsv), out_buf, len(out_buf)))
+    rc_jfp = int(rlib.deadhand_rust_audit_jwt_and_oidc_json(jwt_null_tsv, len(jwt_null_tsv), out_buf, len(out_buf)))
     assert rc_jfp == 1 and "JWT_EMBEDDED_JWK_HEADER" not in out_buf.value.decode("utf-8")
 
     # 5. Contextual secret scanner detects escaped JSON key-value credentials (\"okta_api_token\": \"...\")
     esc_sec = br'const boot = "{\"okta_api_token\":\"00k9LmN2pQrS7tUvW4xYz8BcDeFgHiJkL1mN2pQrS7\"}";'
-    rc_sec = int(rlib.spectre_rust_scan_secrets_verified_json(esc_sec, len(esc_sec), b"boot.js", 7, out_buf, len(out_buf)))
+    rc_sec = int(rlib.deadhand_rust_scan_secrets_verified_json(esc_sec, len(esc_sec), b"boot.js", 7, out_buf, len(out_buf)))
     assert rc_sec == 1
     sec_hits = json.loads(out_buf.value.decode("utf-8"))["findings"]
     assert any(h["rule_id"] == "okta_api_token" for h in sec_hits), sec_hits
@@ -12031,7 +12031,7 @@ def test_cycle3_rust_sast_csharp_verbatim_mts_interproc_and_param_sql_v2():
         "}\n"
     )
     cs_pay = f"TAINT\tOrderRepo.cs\n{cs_src}".encode("utf-8")
-    rc_cs = int(rlib.spectre_rust_analyze_sast_polyglot_json(cs_pay, len(cs_pay), out_buf, len(out_buf)))
+    rc_cs = int(rlib.deadhand_rust_analyze_sast_polyglot_json(cs_pay, len(cs_pay), out_buf, len(out_buf)))
     assert rc_cs == 1
     cs_res = json.loads(out_buf.value.decode("utf-8"))
     assert any(f.get("cwe") == "CWE-89" for f in cs_res.get("findings", [])), cs_res
@@ -12061,14 +12061,14 @@ def test_cycle3_rust_sast_csharp_verbatim_mts_interproc_and_param_sql_v2():
             ),
         },
     ]).encode("utf-8")
-    rc_mts = int(rlib.spectre_rust_analyze_cross_file_sast_json(mts_files, len(mts_files), out_buf, len(out_buf)))
+    rc_mts = int(rlib.deadhand_rust_analyze_cross_file_sast_json(mts_files, len(mts_files), out_buf, len(out_buf)))
     assert rc_mts == 1
     mts_hits = json.loads(out_buf.value.decode("utf-8"))
     assert any(h.get("cwe") == "CWE-89" and h.get("sink_file") == "src/repo/db.mts" for h in mts_hits), mts_hits
     assert not any("db.d.mts" in h.get("sink_file", "") for h in mts_hits)
 
     dmts_taint = b"TAINT\tsrc/types/db.d.mts\nconst q = req.query.id; db.query(`SELECT * FROM t WHERE id = ${q}`);\n"
-    rc_dmts = int(rlib.spectre_rust_analyze_sast_polyglot_json(dmts_taint, len(dmts_taint), out_buf, len(out_buf)))
+    rc_dmts = int(rlib.deadhand_rust_analyze_sast_polyglot_json(dmts_taint, len(dmts_taint), out_buf, len(out_buf)))
     assert rc_dmts == 1 and json.loads(out_buf.value.decode("utf-8")).get("findings") == []
 
     # 3. Taint v2 single-placeholder '?' parameterized SQL produces 0 FP; string concatenation produces CWE-89 TP
@@ -12077,7 +12077,7 @@ def test_cycle3_rust_sast_csharp_verbatim_mts_interproc_and_param_sql_v2():
         b"    acct_id = request.args.get('id')\n"
         b"    cursor.execute(\"SELECT * FROM accounts WHERE id = ?\", (acct_id,))\n"
     )
-    rc_safe = int(rlib.spectre_rust_taint_flow_v2(safe_single_ph, len(safe_single_ph), b"py", 2, out_buf, len(out_buf)))
+    rc_safe = int(rlib.deadhand_rust_taint_flow_v2(safe_single_ph, len(safe_single_ph), b"py", 2, out_buf, len(out_buf)))
     assert rc_safe == 1 and json.loads(out_buf.value.decode("utf-8")) == []
 
     unsafe_concat = (
@@ -12085,7 +12085,7 @@ def test_cycle3_rust_sast_csharp_verbatim_mts_interproc_and_param_sql_v2():
         b"    acct_id = request.args.get('id')\n"
         b"    cursor.execute(\"SELECT * FROM accounts WHERE id = \" + acct_id)\n"
     )
-    rc_uns = int(rlib.spectre_rust_taint_flow_v2(unsafe_concat, len(unsafe_concat), b"py", 2, out_buf, len(out_buf)))
+    rc_uns = int(rlib.deadhand_rust_taint_flow_v2(unsafe_concat, len(unsafe_concat), b"py", 2, out_buf, len(out_buf)))
     assert rc_uns == 1 and any(x["cwe"] == "CWE-89" for x in json.loads(out_buf.value.decode("utf-8")))
 
 
@@ -12105,7 +12105,7 @@ def test_cycle4_rust_sca_alias_cis_hex_octal_fortios_nested_cmdb_dot_and_k8s_loc
         {"filename": "yarn.lock", "content": '"str-w@npm:string-width@^4.2.0":\n  version: 4.2.3\n'},
         {"filename": "requirements.txt", "content": "git+http://git.corp.internal/pkg.git#egg=corp_pkg\nrequests==2.31.0 # inline note\n"},
     ]).encode("utf-8")
-    rc_sca = int(rlib.spectre_rust_parse_lockfiles_json(sca_bundle, len(sca_bundle), out_buf, len(out_buf)))
+    rc_sca = int(rlib.deadhand_rust_parse_lockfiles_json(sca_bundle, len(sca_bundle), out_buf, len(out_buf)))
     assert rc_sca == 1
     sca_obj = json.loads(out_buf.value.decode("utf-8"))
     dep_names = {(d["name"], d["version"]) for d in sca_obj["dependencies"]}
@@ -12129,7 +12129,7 @@ def test_cycle4_rust_sca_alias_cis_hex_octal_fortios_nested_cmdb_dot_and_k8s_loc
             {"id": "C4", "platform": "all", "framework": "CIS", "level": "1", "operator": "octal_perm_max", "key": "world_shadow", "expected": "0600"},
         ],
     }).encode("utf-8")
-    rc_cis = int(rlib.spectre_rust_evaluate_declarative_benchmarks_json(cis_pay, len(cis_pay), out_buf, len(out_buf)))
+    rc_cis = int(rlib.deadhand_rust_evaluate_declarative_benchmarks_json(cis_pay, len(cis_pay), out_buf, len(out_buf)))
     assert rc_cis == 1
     cis_res = json.loads(out_buf.value.decode("utf-8"))
     assert cis_res["passed_ids"] == ["C1", "C3"], cis_res
@@ -12152,7 +12152,7 @@ def test_cycle4_rust_sca_alias_cis_hex_octal_fortios_nested_cmdb_dot_and_k8s_loc
             "end\n"
         ),
     }).encode("utf-8")
-    rc_fg = int(rlib.spectre_rust_audit_netos_config_json(forti_pay, len(forti_pay), out_buf, len(out_buf)))
+    rc_fg = int(rlib.deadhand_rust_audit_netos_config_json(forti_pay, len(forti_pay), out_buf, len(out_buf)))
     assert rc_fg == 1
     fg_cis = json.loads(out_buf.value.decode("utf-8"))["cis_findings"]
     assert any("Exposed on WAN Interface" in f["title"] for f in fg_cis) and any("Cleartext Administrative" in f["title"] for f in fg_cis), fg_cis
@@ -12163,7 +12163,7 @@ def test_cycle4_rust_sca_alias_cis_hex_octal_fortios_nested_cmdb_dot_and_k8s_loc
         "version_banner": "Cisco IOS XE Software, Version 17.9.5a",
         "config_text": "ip http server\nno ip http server\nservice password-encryption\n",
     }).encode("utf-8")
-    rc_ci = int(rlib.spectre_rust_audit_netos_config_json(cisco_pay, len(cisco_pay), out_buf, len(out_buf)))
+    rc_ci = int(rlib.deadhand_rust_audit_netos_config_json(cisco_pay, len(cisco_pay), out_buf, len(out_buf)))
     assert rc_ci == 1 and json.loads(out_buf.value.decode("utf-8"))["cis_findings"] == []
 
     # 4. CMDB trailing-dot FQDN PTR record correlates to existing canonical FQDN without duplication
@@ -12171,7 +12171,7 @@ def test_cycle4_rust_sca_alias_cis_hex_octal_fortios_nested_cmdb_dot_and_k8s_loc
         "existing_assets": [{"asset_uid": "ast_dc01_fixed", "fqdn": "dc01.corp.internal", "primary_ip": "10.20.1.10"}],
         "observations": [{"fqdn": "DC01.CORP.INTERNAL.", "ip": "10.20.1.11", "open_ports": ["389", "636"]}],
     }).encode("utf-8")
-    rc_cm = int(rlib.spectre_rust_resolve_asset_identity_json(cmdb_pay, len(cmdb_pay), out_buf, len(out_buf)))
+    rc_cm = int(rlib.deadhand_rust_resolve_asset_identity_json(cmdb_pay, len(cmdb_pay), out_buf, len(out_buf)))
     assert rc_cm == 1
     cm_obj = json.loads(out_buf.value.decode("utf-8"))
     assert cm_obj["resolved_count"] == 1 and cm_obj["resolved_assets"][0]["asset_uid"] == "ast_dc01_fixed"
@@ -12179,11 +12179,11 @@ def test_cycle4_rust_sca_alias_cis_hex_octal_fortios_nested_cmdb_dot_and_k8s_loc
 
     # 5. K8s raw YAML posture: /etc/localtime hostPath is exempted (0 FP), /etc/shadow hostPath triggers CWE-250
     k8s_safe = b"apiVersion: v1\nkind: Pod\nmetadata:\n  name: tz-pod\nspec:\n  volumes:\n    - name: tz\n      hostPath:\n        path: /etc/localtime\n"
-    rc_ks = int(rlib.spectre_rust_audit_k8s_posture(k8s_safe, len(k8s_safe), out_buf, len(out_buf)))
+    rc_ks = int(rlib.deadhand_rust_audit_k8s_posture(k8s_safe, len(k8s_safe), out_buf, len(out_buf)))
     assert rc_ks == 1 and json.loads(out_buf.value.decode("utf-8")) == []
 
     k8s_bad = b"apiVersion: v1\nkind: Pod\nmetadata:\n  name: shadow-pod\nspec:\n  volumes:\n    - name: sh\n      hostPath:\n        path: /etc/shadow\n"
-    rc_kb = int(rlib.spectre_rust_audit_k8s_posture(k8s_bad, len(k8s_bad), out_buf, len(out_buf)))
+    rc_kb = int(rlib.deadhand_rust_audit_k8s_posture(k8s_bad, len(k8s_bad), out_buf, len(out_buf)))
     assert rc_kb == 1 and any(x["rule"] == "K8S_SENSITIVE_HOSTPATH" for x in json.loads(out_buf.value.decode("utf-8")))
 
 
@@ -12199,7 +12199,7 @@ def test_cycle5_go_isatap_imds_dns_exists_daemon_dot_and_html_comment_nvt() -> N
         fast_go_daemon_kb_upsert,
     )
 
-    go_bin = Path(__file__).resolve().parent.parent / "core" / "native" / "spectre-intel-indexer"
+    go_bin = Path(__file__).resolve().parent.parent / "core" / "native" / "deadhand-intel-indexer"
     assert go_bin.is_file()
 
     # 1. Boreas / Go IP filter blocks ISATAP-embedded AWS IMDS, EKS Pod Identity fd00:ec2::23, and RFC 6666 Discard 100::1
@@ -12309,7 +12309,7 @@ def test_cycle6_go_snmp_ipv6_imds_ldap_ber_rc256_smb_path_and_k8s_live_hostpath(
     import subprocess
     import threading
 
-    go_bin = Path(__file__).resolve().parent.parent / "core" / "native" / "spectre-intel-indexer"
+    go_bin = Path(__file__).resolve().parent.parent / "core" / "native" / "deadhand-intel-indexer"
     assert go_bin.is_file()
 
     # 1. -collect-snmp-posture blocks pure-IPv6 IMDSv2 [fd00:ec2::254], link-local [fe80::1], Discard [100::1], and out-of-scope [::1]
@@ -12431,7 +12431,7 @@ def test_cycle7_go_http_matrix_decoy_iam_wildcard_git_redact_and_zero_nonroutabl
     import threading
     import time
 
-    go_bin = Path(__file__).resolve().parent.parent / "core" / "native" / "spectre-intel-indexer"
+    go_bin = Path(__file__).resolve().parent.parent / "core" / "native" / "deadhand-intel-indexer"
     assert go_bin.is_file()
 
     # 1. -verify-access-matrix checks actual per-role decoy body + strips HTML comments in structuralHashWebBfsGo
@@ -12651,7 +12651,7 @@ def test_cycle8_go_oci_git_rbac_zone_and_agent_hardening() -> None:
     import tarfile
     import time
     import urllib.request as _ureq
-    import spectre_cli
+    import deadhand_cli
     from core.database import hash_pbkdf2_password
     from core.native_bridge import (
         fast_go_inspect_oci_archive,
@@ -12667,9 +12667,9 @@ def test_cycle8_go_oci_git_rbac_zone_and_agent_hardening() -> None:
     st = fast_go_selftest_sockets()
     assert st.get("all_passed") is True and int(st.get("checks_passed") or 0) >= 56, st
 
-    with tempfile.TemporaryDirectory(prefix="spectre_c8_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_c8_") as td:
         td_p = Path(td)
-        # 1) spectre-agent: opasswd/.p12 confinement + Fedora/RHEL /var/lib/rpm -> /usr/lib/sysimage/rpm dedup
+        # 1) deadhand-agent: opasswd/.p12 confinement + Fedora/RHEL /var/lib/rpm -> /usr/lib/sysimage/rpm dedup
         rootfs = td_p / "rootfs"
         (rootfs / "etc" / "security").mkdir(parents=True)
         (rootfs / "usr" / "lib" / "sysimage" / "rpm").mkdir(parents=True)
@@ -12730,7 +12730,7 @@ def test_cycle8_go_oci_git_rbac_zone_and_agent_hardening() -> None:
         assert len(envs) == 1 and len(envs[0].encode("utf-8")) <= 512 and "\ufffd" not in envs[0], envs
 
         # 3) Control Plane: symlink config rejected + multi-byte UTF-8 audit chain integrity
-        pki = spectre_cli._enroll_mtls_fleet_agent("c8-agent", str(td_p / "pki"))
+        pki = deadhand_cli._enroll_mtls_fleet_agent("c8-agent", str(td_p / "pki"))
         cp_state = td_p / "cp_state.json"
         cp_ready = td_p / "cp_ready.json"
         cp_cfg = td_p / "cp_cfg.json"
@@ -12775,10 +12775,10 @@ def test_cycle8_go_oci_git_rbac_zone_and_agent_hardening() -> None:
                 headers={"Content-Type": "application/json"}, method="POST",
             )
             with _ureq.urlopen(rq_ok, context=ctx, timeout=4.0) as rs:
-                sid = (rs.headers.get("Set-Cookie") or "").split("spectre_cp_sid=", 1)[1].split(";", 1)[0]
+                sid = (rs.headers.get("Set-Cookie") or "").split("deadhand_cp_sid=", 1)[1].split(";", 1)[0]
             rq_aud = _ureq.Request(
                 f"https://{cp_addr}/api/v1/audit/verify",
-                headers={"Cookie": f"spectre_cp_sid={sid}"}, method="GET",
+                headers={"Cookie": f"deadhand_cp_sid={sid}"}, method="GET",
             )
             with _ureq.urlopen(rq_aud, context=ctx, timeout=4.0) as rs_a:
                 aud_rep = json.loads(rs_a.read().decode("utf-8"))
@@ -12802,7 +12802,7 @@ def test_cycle9_python_db_wal_sidecar_fifo_rbac_hmac_and_cron_bounds() -> None:
     )
     from core.models import walk_safe_repo_files
 
-    with tempfile.TemporaryDirectory(prefix="spectre_c9_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_c9_") as td:
         td_p = Path(td)
         (td_p / "sample.py").write_text("x = 1\n", encoding="utf-8")
         assert walk_safe_repo_files(td_p, max_files=0) == []
@@ -12950,23 +12950,23 @@ def test_cycle10_python_core_isatap_imds_redirect_kexinit_and_ro_intel() -> None
 
 
 def test_cycle11_agents_ro_registry_cache_isolation_ipv6_imds_and_git_redact() -> None:
-    """Test 111 (Cycle 11): Read-only /opt/spectre registry overlay, cache context isolation, Hop-0 IMDS, IPv6 AAAA & Git URL redaction."""
+    """Test 111 (Cycle 11): Read-only /opt/deadhand registry overlay, cache context isolation, Hop-0 IMDS, IPv6 AAAA & Git URL redaction."""
     import os
     import tempfile
     import types
     from pathlib import Path
     from agents import cli_orchestrator, protocol_and_client, runtime_and_network
-    from agents.recon_agent import SpectreReconEngine, set_virtual_host_scope, _ACTIVE_VHOST_SCOPE
-    from agents.triage_chain_agent import SpectreTriageEngine
-    from agents.vuln_agent import SpectreVulnAuditor
+    from agents.recon_agent import DeadHandReconEngine, set_virtual_host_scope, _ACTIVE_VHOST_SCOPE
+    from agents.triage_chain_agent import DeadHandTriageEngine
+    from agents.vuln_agent import DeadHandVulnAuditor
     from core.database import DatabaseManager
-    from core.http_engine import SpectreInvalidURL
+    from core.http_engine import DeadHandInvalidURL
     from core.scope_guard import ScopeGuard
     import core.models as cm
 
     db = DatabaseManager(":memory:")
     pid = db.create_project("C11_Proj", "portal.example.com", "portal.example.com\n100.64.0.0/10\nfd00::/8")
-    eng = SpectreReconEngine(db)
+    eng = DeadHandReconEngine(db)
     eng._active_scope = ScopeGuard("portal.example.com\n100.64.0.0/10\nfd00::/8", "")
 
     # 1) Hop-0 cloud metadata & non-routable IP blocks hold even under broad CGNAT/ULA scopes
@@ -12980,7 +12980,7 @@ def test_cycle11_agents_ro_registry_cache_isolation_ipv6_imds_and_git_redact() -
         threw = False
         try:
             eng.session.get(bad_u, timeout=1.0)
-        except SpectreInvalidURL:
+        except DeadHandInvalidURL:
             threw = True
         assert threw, bad_u
 
@@ -12995,14 +12995,14 @@ def test_cycle11_agents_ro_registry_cache_isolation_ipv6_imds_and_git_redact() -
         _ACTIVE_VHOST_SCOPE.reset(tok_sc)
     assert len({sig_anon, sig_auth, sig_p99}) == 3
 
-    # 3) Read-only /opt/spectre tools_registry.yaml transparently overlays to writable runtime dir
+    # 3) Read-only /opt/deadhand tools_registry.yaml transparently overlays to writable runtime dir
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
         ro_root = td_p / "ro_opt"
         ro_cfg = ro_root / "config"
         ro_cfg.mkdir(parents=True)
         ro_reg = ro_cfg / "tools_registry.yaml"
-        ro_reg.write_text("version: '2.0'\ntools:\n  - id: spectre_http_prober\n    binary: spectre_http_prober\n    enabled: true\n", encoding="utf-8")
+        ro_reg.write_text("version: '2.0'\ntools:\n  - id: deadhand_http_prober\n    binary: deadhand_http_prober\n    enabled: true\n", encoding="utf-8")
         os.chmod(ro_reg, 0o444)
         os.chmod(ro_cfg, 0o555)
         os.chmod(ro_root, 0o555)
@@ -13011,13 +13011,13 @@ def test_cycle11_agents_ro_registry_cache_isolation_ipv6_imds_and_git_redact() -
         orig_xdg = os.environ.get("XDG_DATA_HOME")
         os.environ["XDG_DATA_HOME"] = str(rt_dir)
         try:
-            eng_ro = SpectreReconEngine(db)
+            eng_ro = DeadHandReconEngine(db)
             eng_ro.registry_path = ro_reg
             eng_ro._explicit_registry = False
-            eng_ro.toggle_tool("spectre_http_prober", False)
+            eng_ro.toggle_tool("deadhand_http_prober", False)
             st_tools = eng_ro.get_tools_status()
             assert st_tools and st_tools[0]["enabled"] is False, st_tools
-            assert (rt_dir / "spectre-recon" / "config" / "tools_registry.yaml").is_file()
+            assert (rt_dir / "deadhand" / "config" / "tools_registry.yaml").is_file()
         finally:
             if orig_xdg is None:
                 os.environ.pop("XDG_DATA_HOME", None)
@@ -13034,12 +13034,12 @@ def test_cycle11_agents_ro_registry_cache_isolation_ipv6_imds_and_git_redact() -
         sym_rep.symlink_to(real_rep)
         sym_blocked = False
         try:
-            SpectreTriageEngine(db, reports_dir=sym_rep)
+            DeadHandTriageEngine(db, reports_dir=sym_rep)
         except RuntimeError:
             sym_blocked = True
         assert sym_blocked
         assert cli_orchestrator._parse_role_auth_header("Bearer tok1\r\nX-Extra: bad") == {"Authorization": "Bearer tok1X-Extra: bad"}
-        assert SpectreVulnAuditor._parse_auth_header("X-Api-Key\r\n: val\x001") == {"X-Api-Key": "val1"}
+        assert DeadHandVulnAuditor._parse_auth_header("X-Api-Key\r\n: val\x001") == {"X-Api-Key": "val1"}
 
     git_sess = types.SimpleNamespace(
         proxies={},
@@ -13073,9 +13073,9 @@ def test_cycle12_gtk_studio_csp_dom_xss_i18n_rtl_and_thread_safety():
     import hashlib
     import json
     import tempfile
-    from agents.recon_agent import SpectreReconEngine
+    from agents.recon_agent import DeadHandReconEngine
     from core.database import DatabaseManager
-    import apex_gtk_app
+    import deadhand_gtk_app
 
     root_dir = Path(__file__).resolve().parent.parent
     st_bytes = (root_dir / "ui" / "studio_app.html").read_bytes()
@@ -13099,8 +13099,8 @@ def test_cycle12_gtk_studio_csp_dom_xss_i18n_rtl_and_thread_safety():
     for lg_code, lg_map in i18n_obj.items():
         assert set(lg_map.keys()) == en_keys, lg_code
 
-    # ApexNativeWindow auth header sanitizer: CRLF/NUL stripped, hop-by-hop headers rejected
-    win_cls = apex_gtk_app.ApexNativeWindow
+    # DeadHandNativeWindow auth header sanitizer: CRLF/NUL stripped, hop-by-hop headers rejected
+    win_cls = deadhand_gtk_app.DeadHandNativeWindow
     assert win_cls._sanitize_auth_header("Bearer tok_abc\r\nX-Extra: 1") == ("Authorization", "Bearer tok_abcX-Extra: 1")
     assert win_cls._sanitize_auth_header("X-Tenant-Id: org_42\x00") == ("X-Tenant-Id", "org_42")
     assert win_cls._sanitize_auth_header("sid=xyz123") == ("Cookie", "sid=xyz123")
@@ -13108,16 +13108,16 @@ def test_cycle12_gtk_studio_csp_dom_xss_i18n_rtl_and_thread_safety():
     assert win_cls._sanitize_auth_header("Transfer-Encoding: chunked") is None
     assert win_cls._sanitize_auth_header("Bad Header: val") is None
 
-    # Explicit read-only /opt/spectre registry passed by ApexNativeWindow overlays cleanly to XDG_DATA_HOME
+    # Explicit read-only /opt/deadhand registry passed by DeadHandNativeWindow overlays cleanly to XDG_DATA_HOME
     db = DatabaseManager(":memory:")
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
-        ro_root = td_p / "opt_spectre"
+        ro_root = td_p / "opt_deadhand"
         ro_cfg = ro_root / "config"
         ro_cfg.mkdir(parents=True)
         ro_reg = ro_cfg / "tools_registry.yaml"
         ro_reg.write_text(
-            "tools:\n  - id: spectre_http_prober\n    name: Native HTTP Prober\n    stage: recon\n    binary: spectre-intel-indexer\n    enabled: true\n",
+            "tools:\n  - id: deadhand_http_prober\n    name: Native HTTP Prober\n    stage: recon\n    binary: deadhand-intel-indexer\n    enabled: true\n",
             encoding="utf-8",
         )
         os.chmod(ro_reg, 0o444)
@@ -13128,11 +13128,11 @@ def test_cycle12_gtk_studio_csp_dom_xss_i18n_rtl_and_thread_safety():
         orig_xdg = os.environ.get("XDG_DATA_HOME")
         os.environ["XDG_DATA_HOME"] = str(xdg_dir)
         try:
-            eng = SpectreReconEngine(db, str(ro_reg))
-            eng.toggle_tool("spectre_http_prober", False)
+            eng = DeadHandReconEngine(db, str(ro_reg))
+            eng.toggle_tool("deadhand_http_prober", False)
             st_list = eng.get_tools_status()
             assert st_list and st_list[0]["enabled"] is False, st_list
-            assert (xdg_dir / "spectre-recon" / "config" / "tools_registry.yaml").is_file()
+            assert (xdg_dir / "deadhand" / "config" / "tools_registry.yaml").is_file()
         finally:
             if orig_xdg is None:
                 os.environ.pop("XDG_DATA_HOME", None)
@@ -13148,7 +13148,7 @@ def test_cycle13_cli_exporters_credential_redaction_cookbook_and_i18n():
     import json
     import tempfile
     from agents import cli_orchestrator
-    from agents.triage_chain_agent import SpectreTriageEngine
+    from agents.triage_chain_agent import DeadHandTriageEngine
     from core.compliance_exporter import (
         build_cef_syslog_events,
         build_jira_v3_tickets,
@@ -13159,7 +13159,7 @@ def test_cycle13_cli_exporters_credential_redaction_cookbook_and_i18n():
     from core.database import DatabaseManager
     from core.i18n_catalog import tr
     from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
-    import spectre_cli
+    import deadhand_cli
 
     # 1) Universal credential masking across SARIF, JUnit, CEF, Syslog, Jira, HTML, MD, CSV, JSON & Reproducer
     raw_secret_url = "https://ci_user:PrivTok_987654321@portal.example.com/api/v1/profile"
@@ -13195,7 +13195,7 @@ def test_cycle13_cli_exporters_credential_redaction_cookbook_and_i18n():
     pid = db.create_project("ExpProj", "portal.example.com", "portal.example.com", "", "")
     db.upsert_http_service(pid, raw_secret_url, status_code=200, title="Portal")
     db.upsert_finding(
-        pid, "SPECTRE-Schema", "Verified BOLA Check", "Broken Object Level Authorization",
+        pid, "DEADHAND-Schema", "Verified BOLA Check", "Broken Object Level Authorization",
         "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N", "CWE-639",
         "A01:2021 - Broken Access Control", raw_secret_url, raw_ev, "Missing owner filter", "Filter by owner_id",
         confidence="QoD: 95%",
@@ -13203,7 +13203,7 @@ def test_cycle13_cli_exporters_credential_redaction_cookbook_and_i18n():
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
         rep_dir = td_p / "reports"
-        triage = SpectreTriageEngine(db, rep_dir, lang="uz")
+        triage = DeadHandTriageEngine(db, rep_dir, lang="uz")
         reps = triage.generate_reports(pid, lang="uz")
         arts = cli_orchestrator.export_project_artifacts(db, pid, reports_dir=rep_dir)
         for out_f in [reps["markdown_path"], reps["html_path"], *arts.values()]:
@@ -13226,12 +13226,12 @@ def test_cycle13_cli_exporters_credential_redaction_cookbook_and_i18n():
 
     # 4) i18n single-pass placeholder safety & CLI fail-closed guards
     assert tr("msg_sending_req", "en", m="{url}", url="https://portal.example.com") == "Sending request: {url} https://portal.example.com ..."
-    assert spectre_cli.main(["--min-qod", "105", "--list-languages"]) == 0
-    assert spectre_cli.main(["--min-qod", "105", "-t", "example.com"]) == 1
-    assert spectre_cli.main(["--min-qod", "-5", "-t", "example.com"]) == 1
-    assert spectre_cli.main(["--sync-csaf", "https://169.254.169.254/latest/csaf.json"]) == 1
-    assert spectre_cli._sanitize_cli_auth_header("Host: internal.local") is None
-    assert spectre_cli._sanitize_cli_auth_header("Bearer tok1\r\nX-Extra: 1") == ("Authorization", "Bearer tok1X-Extra: 1")
+    assert deadhand_cli.main(["--min-qod", "105", "--list-languages"]) == 0
+    assert deadhand_cli.main(["--min-qod", "105", "-t", "example.com"]) == 1
+    assert deadhand_cli.main(["--min-qod", "-5", "-t", "example.com"]) == 1
+    assert deadhand_cli.main(["--sync-csaf", "https://169.254.169.254/latest/csaf.json"]) == 1
+    assert deadhand_cli._sanitize_cli_auth_header("Host: internal.local") is None
+    assert deadhand_cli._sanitize_cli_auth_header("Bearer tok1\r\nX-Extra: 1") == ("Authorization", "Bearer tok1X-Extra: 1")
 
 
 def test_cycle14_multibranch_lts_semver_nvtv3_plugins_and_packaging_ci():
@@ -13412,14 +13412,14 @@ def test_cycle15_four_language_cross_layer_variant_parity_and_deb_certification(
         assert _write_nofollow_0600_text(sym_f, "blocked") is False
         assert real_f.read_text(encoding="utf-8") == "keep"
 
-    # 5) All 5 compiled native artifacts & clean dist/spectre_0.1.0_amd64.deb hygiene
+    # 5) All 5 compiled native artifacts & clean dist/deadhand_0.1.0_amd64.deb hygiene
     gobin = get_go_indexer_bin()
     lnx_ag = get_fleet_agent_bin()
-    win_ag = root_dir / "core" / "native" / "spectre-agent-windows-amd64.exe"
+    win_ag = root_dir / "core" / "native" / "deadhand-agent-windows-amd64.exe"
     assert gobin is not None and gobin.is_file()
     assert lnx_ag is not None and lnx_ag.is_file() and lnx_ag.read_bytes()[:4] == b"\x7fELF"
     assert win_ag.is_file() and win_ag.read_bytes()[:2] == b"MZ"
-    deb_pf = root_dir / "dist" / "spectre_0.1.0_amd64.deb"
+    deb_pf = root_dir / "dist" / "deadhand_0.1.0_amd64.deb"
     if deb_pf.is_file():
         dpkg_c = subprocess.run(["dpkg-deb", "-c", str(deb_pf)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
         assert dpkg_c.returncode == 0
@@ -13440,7 +13440,7 @@ def test_pass1_zero_trust_full_repo_remediations() -> None:
         get_native_lib,
     )
     from core.threat_intel_pack import query_offline_cpe_advisories
-    import spectre_cli
+    import deadhand_cli
 
     # 1. RFC 6052 (/64, /56, /48, /40, /32) & RFC 8215 NAT64 + Malformed 64:ff9b::/32 Fail-Closed
     blocked_nat64 = (
@@ -13463,8 +13463,8 @@ def test_pass1_zero_trust_full_repo_remediations() -> None:
     clib = get_native_lib()
     assert clib is not None
     out_b = ctypes.create_string_buffer(8)
-    assert int(clib.spectre_cpp_lookup_nvt_json(b"", 0, out_b, 0)) == 0
-    assert int(clib.spectre_cpp_lookup_nvt_json(b"x" * 200, 200, out_b, 2)) == 0
+    assert int(clib.deadhand_cpp_lookup_nvt_json(b"", 0, out_b, 0)) == 0
+    assert int(clib.deadhand_cpp_lookup_nvt_json(b"x" * 200, 200, out_b, 2)) == 0
 
     # 2. Rust Jenkins CVE-2024-23897 Multi-Branch LTS Split & DAST/AuthZ/TOML/K8s Parsers
     jk_cve = fast_rust_lookup_cve("CVE-2024-23897")
@@ -13527,8 +13527,8 @@ def test_pass1_zero_trust_full_repo_remediations() -> None:
         )
         assert ingest_external_sarif_report(weird_sarif, tdb, pid)["ingested"] >= 0
 
-    assert spectre_cli._sanitize_cli_auth_header("Proxy-Authorization: Basic dGVzdA==") is None
-    assert spectre_cli._sanitize_cli_auth_header("X-Api-Token: abc123") == ("X-Api-Token", "abc123")
+    assert deadhand_cli._sanitize_cli_auth_header("Proxy-Authorization: Basic dGVzdA==") is None
+    assert deadhand_cli._sanitize_cli_auth_header("X-Api-Token: abc123") == ("X-Api-Token", "abc123")
 
     import yaml
     root_d = Path(__file__).resolve().parent.parent
@@ -13546,7 +13546,7 @@ def test_pass2_zero_trust_4lang_boundary_and_catalog_remediations() -> None:
     from pathlib import Path
     from agents.protocol_and_client import audit_oauth_oidc_parameters
     from agents.schema_and_iam import audit_openapi_spectral_rules
-    from agents.triage_chain_agent import SpectreTriageEngine
+    from agents.triage_chain_agent import DeadHandTriageEngine
     from core.cms_enterprise_nvts import build_engine_posture_transport_ctx
     from core.database import DatabaseManager
     from core.iac_auditor import audit_nginx_conf_text
@@ -13617,7 +13617,7 @@ def test_pass2_zero_trust_4lang_boundary_and_catalog_remediations() -> None:
             f"Impact Authorization: {tok_raw}",
             f"Remediation Authorization: {tok_raw}",
         )
-        rep2 = SpectreTriageEngine(db_p2, str(Path(td) / "rep")).generate_reports(pid2)
+        rep2 = DeadHandTriageEngine(db_p2, str(Path(td) / "rep")).generate_reports(pid2)
         md_t = Path(rep2["markdown_path"]).read_text(encoding="utf-8")
         ht_t = Path(rep2["html_path"]).read_text(encoding="utf-8")
         assert "SecretSigValue123456789" not in md_t and "SecretSigValue123456789" not in ht_t
@@ -13696,7 +13696,7 @@ def test_pass3_zero_trust_full_repo_remediations() -> None:
     from core.nvt_declarative_engine import _is_calibrated_hit
     from core.scope_guard import ScopeGuard
     from core.threat_intel_pack import get_public_suffix_rules
-    import spectre_cli
+    import deadhand_cli
 
     # 1. Quote-aware tag-close parity across C++17 and Python structural hash
     s_q1 = b'<html><body><div data-note="x > <span>y</span>"><article>ok</article></div></body></html>'
@@ -13725,7 +13725,7 @@ def test_pass3_zero_trust_full_repo_remediations() -> None:
     dedup_ports = fast_rust_audit_open_ports(
         [{"host": "2001:db8::10", "ip": "2001:db8::10", "port": 445, "protocol": "tcp", "service": "microsoft-ds"}],
         domains=[],
-        existing_findings=[{"agent": "SPECTRE-Socket-NVT", "title": "[CONFIRMED] SMB Signing", "asset": "[2001:db8::10]:445"}],
+        existing_findings=[{"agent": "DEADHAND-Socket-NVT", "title": "[CONFIRMED] SMB Signing", "asset": "[2001:db8::10]:445"}],
     )
     assert not any(":445" in str(x.get("asset") or "") for x in dedup_ports)
     ch_v6 = fast_rust_correlate_and_build_chains({
@@ -13755,7 +13755,7 @@ def test_pass3_zero_trust_full_repo_remediations() -> None:
     assert ScopeGuard.extract_apex_domain("portal.ward.kawasaki.jp") == "portal.ward.kawasaki.jp"
 
     with tempfile.TemporaryDirectory() as td_pki:
-        man = spectre_cli._enroll_mtls_fleet_agent("agent-v6-san", td_pki)
+        man = deadhand_cli._enroll_mtls_fleet_agent("agent-v6-san", td_pki)
         assert man.get("ok") is True
         from cryptography import x509 as _x509
         cert_obj = _x509.load_pem_x509_certificate(Path(man["server_cert"]).read_bytes())
@@ -13781,14 +13781,14 @@ def test_pass4_zero_trust_full_repo_remediations():
     # 1. Rust CIS OT & open-port posture RFC 3986 IPv6 bracketing vs IPv4
     cis_v6 = fast_rust_score_cis_benchmark({
         "level": 2,
-        "ports": [{"host": "2001:db8::10", "port": 502, "source": "spectre_epoll"}],
+        "ports": [{"host": "2001:db8::10", "port": 502, "source": "deadhand_epoll"}],
         "findings": [],
     })
     ot_ctrls = [c for c in cis_v6.get("controls", []) if c.get("id") == "CIS-OT-3.1.1"]
     assert ot_ctrls and "[2001:db8::10]:502" in _json.dumps(ot_ctrls[0])
     cis_v4 = fast_rust_score_cis_benchmark({
         "level": 2,
-        "ports": [{"host": "10.0.0.5", "port": 502, "source": "spectre_epoll"}],
+        "ports": [{"host": "10.0.0.5", "port": 502, "source": "deadhand_epoll"}],
         "findings": [],
     })
     ot_v4 = [c for c in cis_v4.get("controls", []) if c.get("id") == "CIS-OT-3.1.1"]
@@ -13852,26 +13852,26 @@ def test_v24_3_world_class_platform_rebirth_suite() -> None:
     from core.native_bridge import fast_rust_analyze_ast_cfg_ssa
     from core.plugin_sdk import scaffold_new_yaml_plugin, validate_plugin_target
 
-    # 1. SemVer governance, canonical spectre_* entrypoints & DB migration safety
+    # 1. SemVer governance, canonical deadhand_* entrypoints & DB migration safety
     cl_txt = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     assert "## [Unreleased]" in cl_txt and "## [0.1.0]" in cl_txt and "Weekly Sunday" in cl_txt
     assert len((ROOT / "README.md").read_text(encoding="utf-8").splitlines()) <= 180
     for req_p in (
-        "spectre_studio.py", "launch_spectre.sh", "ui/spectre-icon.svg", "Dockerfile",
-        "install.sh", "Formula/spectre.rb", "core/native/Cargo.toml",
-        "core/native/spectre_poller_compat.hpp", "docs/ARCHITECTURE.md",
+        "deadhand_studio.py", "launch_deadhand.sh", "ui/deadhand-icon.svg", "Dockerfile",
+        "install.sh", "Formula/deadhand.rb", "core/native/Cargo.toml",
+        "core/native/deadhand_poller_compat.hpp", "docs/ARCHITECTURE.md",
         "docs/SAST_ARCHITECTURE.md", "docs/PLUGIN_SDK.md", "docs/CLI_REFERENCE.md",
-        "docs/BENCHMARKS.md", "docs/assets/spectre-cli-quickstart.svg",
+        "docs/BENCHMARKS.md", "docs/assets/deadhand-cli-quickstart.svg",
         "docs/assets/studio-overview.png", "docs/assets/studio-bola-diff.png",
-        "docs/assets/studio-attack-graph.png", "schemas/spectre-plugin-v2.schema.json",
+        "docs/assets/studio-attack-graph.png", "schemas/deadhand-plugin-v2.schema.json",
     ):
         assert (ROOT / req_p).is_file(), req_p
     with tempfile.TemporaryDirectory() as td_db:
         td_p = Path(td_db)
-        assert resolve_default_state_db_path(td_p).name == "spectre_state.db"
+        assert resolve_default_state_db_path(td_p).name == "deadhand_state.db"
         (td_p / "workspaces").mkdir(parents=True, exist_ok=True)
-        (td_p / "workspaces" / "apex_state.db").write_bytes(b"SQLite format 3\x00")
-        assert resolve_default_state_db_path(td_p).name == "apex_state.db"
+        (td_p / "workspaces" / "deadhand_legacy_state.db").write_bytes(b"SQLite format 3\x00")
+        assert resolve_default_state_db_path(td_p).name == "deadhand_legacy_state.db"
 
     # 2. BrowserStudioServer loopback guard, boot-token cookie & CSRF/Origin enforcement
     try:
@@ -13885,13 +13885,13 @@ def test_v24_3_world_class_platform_rebirth_suite() -> None:
         cj = http.cookiejar.CookieJar()
         op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
         html_s = op.open(boot_url, timeout=5).read().decode("utf-8")
-        m_csrf = re.search(r'meta name="spectre-browser-studio" data-csrf="([^"]+)"', html_s)
-        assert m_csrf, "Missing spectre-csrf meta token"
+        m_csrf = re.search(r'meta name="deadhand-browser-studio" data-csrf="([^"]+)"', html_s)
+        assert m_csrf, "Missing deadhand-csrf meta token"
         base_u = boot_url.split("/?", 1)[0]
         bad_req = urllib.request.Request(
             f"{base_u}/api/v1/studio/ipc",
             data=b'{"action":"init"}',
-            headers={"Content-Type": "application/json", "Origin": "https://evil.example", "X-Spectre-CSRF": m_csrf.group(1)},
+            headers={"Content-Type": "application/json", "Origin": "https://evil.example", "X-DeadHand-CSRF": m_csrf.group(1)},
             method="POST",
         )
         try:
@@ -13902,7 +13902,7 @@ def test_v24_3_world_class_platform_rebirth_suite() -> None:
         ok_req = urllib.request.Request(
             f"{base_u}/api/v1/studio/ipc",
             data=b'{"action":"ready"}',
-            headers={"Content-Type": "application/json", "Origin": base_u, "X-Spectre-CSRF": m_csrf.group(1)},
+            headers={"Content-Type": "application/json", "Origin": base_u, "X-DeadHand-CSRF": m_csrf.group(1)},
             method="POST",
         )
         ipc_res = json.loads(op.open(ok_req, timeout=5).read().decode("utf-8"))
@@ -13949,8 +13949,8 @@ def test_peer_review_6_residual_refinements() -> None:
     from core.models import resolve_writable_runtime_dir
     from core.native_bridge import fast_go_audit_api_crud_bola, get_go_indexer_bin
 
-    # 1. Single deterministic .spectre_rw_probe (no per-PID inode accumulation)
-    with tempfile.TemporaryDirectory(prefix="spectre_ro_probe_test_") as td:
+    # 1. Single deterministic .deadhand_rw_probe (no per-PID inode accumulation)
+    with tempfile.TemporaryDirectory(prefix="deadhand_ro_probe_test_") as td:
         ro_base = Path(td) / "ro_opt"
         xdg_dir = Path(td) / "xdg_data"
         ro_base.mkdir(parents=True, exist_ok=True)
@@ -13961,8 +13961,8 @@ def test_peer_review_6_residual_refinements() -> None:
         try:
             rt_dir = resolve_writable_runtime_dir(ro_base)
             ws_entries = [p.name for p in (rt_dir / "workspaces").iterdir()]
-            assert ".spectre_rw_probe" in ws_entries, ws_entries
-            assert not any(n.startswith(".spectre_rw_probe_") for n in ws_entries), ws_entries
+            assert ".deadhand_rw_probe" in ws_entries, ws_entries
+            assert not any(n.startswith(".deadhand_rw_probe_") for n in ws_entries), ws_entries
         finally:
             if old_xdg is None:
                 os.environ.pop("XDG_DATA_HOME", None)
@@ -13970,7 +13970,7 @@ def test_peer_review_6_residual_refinements() -> None:
                 os.environ["XDG_DATA_HOME"] = old_xdg
             os.chmod(ro_base, 0o755)
 
-    # 2. Go standalone `spectre-core doctor` dynamic 112TCP+15UDP parity with Python `--doctor`
+    # 2. Go standalone `deadhand-core doctor` dynamic 112TCP+15UDP parity with Python `--doctor`
     gobin = get_go_indexer_bin()
     assert gobin is not None
     doc_txt = subprocess.run(
@@ -14023,7 +14023,7 @@ def test_peer_review_6_residual_refinements() -> None:
     stage_pf = root_pf / "workspaces" / "skills" / "stage_deb_clean.py"
     if stage_pf.is_file():
         assert '"--locked"' in stage_pf.read_text(encoding="utf-8")
-    win_ag = root_pf / "core" / "native" / "spectre-agent-windows-amd64.exe"
+    win_ag = root_pf / "core" / "native" / "deadhand-agent-windows-amd64.exe"
     if win_ag.is_file():
         assert win_ag.read_bytes()[:2] == b"MZ"
 
@@ -14039,7 +14039,7 @@ def test_law39_industry_6_gauntlet_kernel_refinements() -> None:
     from core.plugin_sdk import load_declarative_sast_rules
 
     # 1. walk_safe_repo_files prunes third-party `vendor/` and `cargo_vendor/` trees
-    with tempfile.TemporaryDirectory(prefix="spectre_vendor_prune_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_vendor_prune_") as td:
         root_d = Path(td)
         (root_d / "services" / "app").mkdir(parents=True)
         (root_d / "services" / "vendor" / "lib").mkdir(parents=True)
@@ -14240,7 +14240,7 @@ if __name__ == "__main__":
     test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall()
     test_v12_1_extraction_free_oci_archive_lsc_and_whiteout()
     test_v12_1_multilang_cross_file_sast_and_graphql_alias_posture()
-    test_v13_zero_requests_final_boundary_and_spectre_http_session()
+    test_v13_zero_requests_final_boundary_and_deadhand_http_session()
     test_v13_oci_registry_v2_streaming_manifest_and_layer_lsc()
     test_v13_field_sensitive_async_and_orm_4hop_sast_graph()
     test_v13_differential_git_ref_and_reverse_import_ci_mode()

@@ -1,4 +1,4 @@
-// SPECTRE Bosqich 4: Pure-Rust Recursive-Descent Compiler CST, Basic-Block CFG,
+// DEADHAND Bosqich 4: Pure-Rust Recursive-Descent Compiler CST, Basic-Block CFG,
 // Join-Point Phi-SSA & Statement Extractor for Rust, Kotlin, Ruby & C/C++ (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Completes 12-Language SAST coverage (Python, JS, TS, TSX, Go, Java, PHP, C#, Rust, Kotlin, Ruby, C/C++)
@@ -1379,7 +1379,7 @@ fn normalize_and_propagate_ccpp_calls(
                     seq: end_idx + synth.len(),
                     is_assign: true,
                     lhs_vars: vec![dst_v],
-                    rhs_text: "__spectre_ext_input()".to_string(),
+                    rhs_text: "__deadhand_ext_input()".to_string(),
                     ..Default::default()
                 });
             }
@@ -1651,7 +1651,7 @@ pub(crate) fn analyze_4lang_cst_cfg_ssa(
         generic_calls_stripped: 0,
         ast_node_count: ast_nodes.max(1),
         ast_error_nodes: 0,
-        parser_engine: "spectre-4lang-cst-ssa-v1",
+        parser_engine: "deadhand-4lang-cst-ssa-v1",
         blocks,
         phi_nodes,
         ssa_max_versions: ssa_versions,

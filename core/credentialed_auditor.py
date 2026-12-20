@@ -1,4 +1,4 @@
-"""SPECTRE Read-Only Credentialed SSH CIS & Package Posture Auditor."""
+"""DEADHAND Read-Only Credentialed SSH CIS & Package Posture Auditor."""
 from __future__ import annotations
 
 import contextlib
@@ -269,7 +269,7 @@ def _store_cis_fs_findings(
     cnt = 0
     if shadow_world_read:
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] World-Readable /etc/shadow Password Hash File ({host_label})",
+            project_id, "DEADHAND-Socket-NVT", f"[CONFIRMED] World-Readable /etc/shadow Password Hash File ({host_label})",
             "CIS File Permission Audit", "Critical", 9.3, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:L/A:N",
             "CWE-732", "A05:2021 - Security Misconfiguration", asset_uri,
             "File mode on /etc/shadow grants o+r world read access",
@@ -280,7 +280,7 @@ def _store_cis_fs_findings(
         cnt += 1
     if passwd_world_write:
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] World-Writable /etc/passwd System Account File ({host_label})",
+            project_id, "DEADHAND-Socket-NVT", f"[CONFIRMED] World-Writable /etc/passwd System Account File ({host_label})",
             "CIS File Permission Audit", "Critical", 9.8, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H",
             "CWE-732", "A05:2021 - Security Misconfiguration", asset_uri,
             "File mode on /etc/passwd grants o+w world write access",
@@ -291,7 +291,7 @@ def _store_cis_fs_findings(
         cnt += 1
     if docker_sock_open:
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] World-Accessible /var/run/docker.sock Root Escalation Socket ({host_label})",
+            project_id, "DEADHAND-Socket-NVT", f"[CONFIRMED] World-Accessible /var/run/docker.sock Root Escalation Socket ({host_label})",
             "Container / Local Privilege Escalation", "Critical", 9.6, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H",
             "CWE-250", "A05:2021 - Security Misconfiguration", asset_uri,
             "/var/run/docker.sock has world read/write permissions",
@@ -302,7 +302,7 @@ def _store_cis_fs_findings(
         cnt += 1
     if risky_suid_bins:
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] Non-Standard SUID Bit on Interpreter / Utility ({host_label})",
+            project_id, "DEADHAND-Socket-NVT", f"[CONFIRMED] Non-Standard SUID Bit on Interpreter / Utility ({host_label})",
             "CIS SUID Privilege Escalation Audit", "High", 8.4, "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H",
             "CWE-250", "A05:2021 - Security Misconfiguration", asset_uri,
             f"SUID binaries: {', '.join(risky_suid_bins[:8])}",
@@ -344,7 +344,7 @@ def _store_installed_software_lsc_findings(
         )
         db.upsert_finding(
             project_id,
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             f"{f_it['title']} ({host_label}) [{f_it.get('cve', '')}]",
             "Authenticated 3rd-Party Software CPE Audit (LSC)",
             str(f_it.get("severity") or "High"),
@@ -392,7 +392,7 @@ def run_local_or_rootfs_lsc_audit(
     livepatch_on = bool(snap.get("livepatch_active"))
     pretty_m = re.search(r'PRETTY_NAME="?([^"\n]+)"?', os_rel)
     os_name = pretty_m.group(1) if pretty_m else (uname_s or "Linux")
-    db.log_task(project_id, "SPECTRE-Intel", "ssh_lsc_baseline", "COMPLETED", host_label, f"OS: {os_name} | Kernel: {uname_s}")
+    db.log_task(project_id, "DEADHAND-Intel", "ssh_lsc_baseline", "COMPLETED", host_label, f"OS: {os_name} | Kernel: {uname_s}")
     written = _store_cis_fs_findings(
         db, project_id, host_label, asset_uri,
         bool(snap.get("shadow_world_read")),
@@ -402,7 +402,7 @@ def run_local_or_rootfs_lsc_audit(
     )
     for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"{title} ({host_label})",
+            project_id, "DEADHAND-Socket-NVT", f"{title} ({host_label})",
             "CIS Benchmark / Local Security Check", sev, cvss,
             "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", cwe,
             "A05:2021 - Security Misconfiguration", asset_uri,
@@ -416,7 +416,7 @@ def run_local_or_rootfs_lsc_audit(
         if livepatch_on and (_is_kernel_pkg_name(str(d_adv.get("pkg") or "")) or _is_kernel_pkg_name(str(d_adv.get("product") or ""))):
             continue
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_label}) [{d_adv['cve']}]",
+            project_id, "DEADHAND-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_label}) [{d_adv['cve']}]",
             "Authenticated Package Audit (LSC)", d_adv["severity"], float(d_adv["cvss"]), d_adv["vector"],
             d_adv["cwe"], d_adv["owasp"], asset_uri,
             f"Distro LSC revision check: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
@@ -437,7 +437,7 @@ def run_local_or_rootfs_lsc_audit(
         if livepatch_on and _is_kernel_pkg_name(str(adv.get("product") or "")):
             continue
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {adv['title']} ({host_label}) [{adv['cve']}]",
+            project_id, "DEADHAND-Socket-NVT", f"[CONFIRMED] {adv['title']} ({host_label}) [{adv['cve']}]",
             "Authenticated Package Audit (LSC)", adv["severity"], float(adv["cvss"]), adv["vector"],
             adv["cwe"], adv["owasp"], asset_uri,
             f"Authenticated package inventory: {adv['product']} {adv['detected_version']} | {adv.get('cpe23', '')}",
@@ -493,7 +493,7 @@ def _persist_oci_inspect_report(
         sig_note = f" | Sig: {'Yes' if rep.get('signature_present') else 'No'} | Provenance: {'Yes' if rep.get('provenance_present') else 'No'}"
     db.log_task(
         project_id,
-        "SPECTRE-Intel",
+        "DEADHAND-Intel",
         task_tool,
         "COMPLETED",
         label,
@@ -505,7 +505,7 @@ def _persist_oci_inspect_report(
         img_u = str(rep.get("image_user") or "root (default)")
         db.upsert_finding(
             project_id,
-            "SPECTRE-IaC",
+            "DEADHAND-IaC",
             f"OCI Container Image Configured to Execute as Root ({label})",
             "Container Security / CIS Docker Benchmark",
             "Medium",
@@ -532,7 +532,7 @@ def _persist_oci_inspect_report(
             s_prev = str(sh.get("redacted") or "[REDACTED]")
             db.upsert_finding(
                 project_id,
-                "SPECTRE-IaC",
+                "DEADHAND-IaC",
                 f"[CONFIRMED] {s_kind} Embedded in OCI Image Config.Env ({label})",
                 "Container Secret Exposure",
                 "High",
@@ -553,7 +553,7 @@ def _persist_oci_inspect_report(
         for d_adv in distro_hits:
             db.upsert_finding(
                 project_id,
-                "SPECTRE-Socket-NVT",
+                "DEADHAND-Socket-NVT",
                 f"[CONFIRMED] {d_adv['title']} ({label}) [{d_adv['cve']}]",
                 "Authenticated Package Audit (LSC)",
                 d_adv["severity"],
@@ -580,7 +580,7 @@ def _persist_oci_inspect_report(
                 continue
             db.upsert_finding(
                 project_id,
-                "SPECTRE-Socket-NVT",
+                "DEADHAND-Socket-NVT",
                 f"[CONFIRMED] {adv['title']} ({label}) [{adv['cve']}]",
                 "Authenticated Package Audit (LSC)",
                 adv["severity"],
@@ -606,7 +606,7 @@ def _persist_oci_inspect_report(
             purl_s = build_purl(hit["eco"], hit["pkg"], hit["ver"])
             db.upsert_finding(
                 project_id,
-                "SPECTRE-SCA",
+                "DEADHAND-SCA",
                 f"[CONFIRMED] Vulnerable OCI Dependency {hit['pkg']}@{hit['ver']} ({cves_s})",
                 "Software Composition Analysis (SCA)",
                 str(hit.get("sev") or "High"),
@@ -671,7 +671,7 @@ def run_oci_registry_lsc_audit(
     rep = fast_go_inspect_oci_registry(
         full_ref,
         proxy_url=(proxy_url or "").strip(),
-        bearer_token=(bearer_token or os.environ.get("SPECTRE_OCI_TOKEN", "")).strip(),
+        bearer_token=(bearer_token or os.environ.get("DEADHAND_OCI_TOKEN", "")).strip(),
         in_scope_hosts=in_sc_o,
         out_of_scope=out_sc_o,
     )
@@ -705,16 +705,16 @@ def run_ldap_directory_posture_audit(
     if not sc_ok:
         return 0
     in_sc_l, out_sc_l = sg_ldap.serialize_native_lists()
-    eff_dn = (bind_dn or os.environ.get("SPECTRE_LDAP_BIND_DN", "")).strip()
-    eff_pw = bind_password if bind_password else os.environ.get("SPECTRE_LDAP_BIND_PASSWORD", "")
-    eff_base = (base_dn or os.environ.get("SPECTRE_LDAP_BASE_DN", "")).strip()
+    eff_dn = (bind_dn or os.environ.get("DEADHAND_LDAP_BIND_DN", "")).strip()
+    eff_pw = bind_password if bind_password else os.environ.get("DEADHAND_LDAP_BIND_PASSWORD", "")
+    eff_base = (base_dn or os.environ.get("DEADHAND_LDAP_BASE_DN", "")).strip()
     rep = fast_go_audit_ldap_posture(
         raw_tgt,
         bind_dn=eff_dn,
         bind_password=eff_pw,
-        auth_mode=auth_mode or os.environ.get("SPECTRE_KRB5_AUTH_MODE", ""),
-        realm=realm or os.environ.get("SPECTRE_KRB5_REALM", ""),
-        kdc_host_port=kdc_host_port or os.environ.get("SPECTRE_KRB5_KDC", ""),
+        auth_mode=auth_mode or os.environ.get("DEADHAND_KRB5_AUTH_MODE", ""),
+        realm=realm or os.environ.get("DEADHAND_KRB5_REALM", ""),
+        kdc_host_port=kdc_host_port or os.environ.get("DEADHAND_KRB5_KDC", ""),
         aes256_key_hex=aes256_key_hex,
         base_dn=eff_base,
         proxy_url=(proxy_url or "").strip(),
@@ -734,7 +734,7 @@ def run_ldap_directory_posture_audit(
         qod_i = int(f_it.get("qod") or 97)
         db.upsert_finding(
             project_id,
-            str(f_it.get("agent") or "SPECTRE-Socket-NVT"),
+            str(f_it.get("agent") or "DEADHAND-Socket-NVT"),
             str(f_it["title"]),
             str(f_it.get("category") or "Directory Service Posture (LDAP)"),
             str(f_it.get("severity") or "Medium"),
@@ -751,7 +751,7 @@ def run_ldap_directory_posture_audit(
         written += 1
     db.log_task(
         project_id,
-        "SPECTRE-Socket-NVT",
+        "DEADHAND-Socket-NVT",
         "ldap_posture_lsc",
         "COMPLETED",
         asset_uri,
@@ -785,18 +785,18 @@ def run_windows_posture_lsc_audit(
     sc_ok, sg, tgt_host = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
     if not sc_ok:
         return 0
-    eff_user = username if username else os.environ.get("SPECTRE_WINRM_USER", "")
-    eff_pw = password if password else os.environ.get("SPECTRE_WINRM_PASSWORD", "")
-    eff_tok = (bearer_token or os.environ.get("SPECTRE_WINRM_TOKEN", "")).strip()
+    eff_user = username if username else os.environ.get("DEADHAND_WINRM_USER", "")
+    eff_pw = password if password else os.environ.get("DEADHAND_WINRM_PASSWORD", "")
+    eff_tok = (bearer_token or os.environ.get("DEADHAND_WINRM_TOKEN", "")).strip()
     in_sc_w, out_sc_w = sg.serialize_native_lists()
     rep = fast_go_collect_windows_posture(
         raw_tgt,
         username=eff_user,
         password=eff_pw,
         bearer_token=eff_tok,
-        auth_mode=auth_mode or os.environ.get("SPECTRE_KRB5_AUTH_MODE", ""),
-        realm=realm or os.environ.get("SPECTRE_KRB5_REALM", ""),
-        kdc_host_port=kdc_host_port or os.environ.get("SPECTRE_KRB5_KDC", ""),
+        auth_mode=auth_mode or os.environ.get("DEADHAND_KRB5_AUTH_MODE", ""),
+        realm=realm or os.environ.get("DEADHAND_KRB5_REALM", ""),
+        kdc_host_port=kdc_host_port or os.environ.get("DEADHAND_KRB5_KDC", ""),
         aes256_key_hex=aes256_key_hex,
         proxy_url=(proxy_url or "").strip(),
         in_scope_hosts=in_sc_w,
@@ -828,7 +828,7 @@ def run_windows_posture_lsc_audit(
         vec = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" if cvss_f >= 9.0 else "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
         db.upsert_finding(
             project_id,
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             str(m_it["title"]),
             "Authenticated Windows MSRC Patch Audit (LSC)",
             str(m_it.get("severity") or "High"),
@@ -849,7 +849,7 @@ def run_windows_posture_lsc_audit(
         qod_i = int(c_it.get("qod") or 99)
         db.upsert_finding(
             project_id,
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             str(c_it["title"]),
             "CIS Windows Benchmark / Local Security Check",
             str(c_it.get("severity") or "High"),
@@ -871,7 +871,7 @@ def run_windows_posture_lsc_audit(
         )
     db.log_task(
         project_id,
-        "SPECTRE-Socket-NVT",
+        "DEADHAND-Socket-NVT",
         "windows_msrc_lsc",
         "COMPLETED",
         asset_uri,
@@ -927,9 +927,9 @@ def run_netos_config_lsc_audit(
         sc_ok, sg, tgt_host = _check_credentialed_scope(db, project_id, rest, proxy_url=proxy_url)
         if not sc_ok:
             return 0
-        eff_tok = (api_token or os.environ.get("SPECTRE_NETOS_TOKEN", "")).strip()
-        eff_user = username if username else os.environ.get("SPECTRE_NETOS_USER", "")
-        eff_pw = password if password else os.environ.get("SPECTRE_NETOS_PASSWORD", "")
+        eff_tok = (api_token or os.environ.get("DEADHAND_NETOS_TOKEN", "")).strip()
+        eff_user = username if username else os.environ.get("DEADHAND_NETOS_USER", "")
+        eff_pw = password if password else os.environ.get("DEADHAND_NETOS_PASSWORD", "")
         in_sc_n, out_sc_n = sg.serialize_native_lists()
         rep = fast_go_collect_netos_posture(
             raw_tgt,
@@ -962,7 +962,7 @@ def run_netos_config_lsc_audit(
         qod_i = int(p_it.get("qod") or 98)
         db.upsert_finding(
             project_id,
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             str(p_it["title"]),
             "Authenticated Network OS PSIRT Audit (LSC)",
             str(p_it.get("severity") or "Critical"),
@@ -983,7 +983,7 @@ def run_netos_config_lsc_audit(
         qod_i = int(c_it.get("qod") or 98)
         db.upsert_finding(
             project_id,
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             str(c_it["title"]),
             "CIS Network OS Hardening / Local Security Check",
             str(c_it.get("severity") or "High"),
@@ -1002,7 +1002,7 @@ def run_netos_config_lsc_audit(
     det_ver = str(eval_res.get("detected_version") or "N/A")
     db.log_task(
         project_id,
-        "SPECTRE-Socket-NVT",
+        "DEADHAND-Socket-NVT",
         "netos_cis_psirt_lsc",
         "COMPLETED",
         asset_uri,
@@ -1049,7 +1049,7 @@ def _evaluate_fleet_inventory_record(
             cvss_f = float(m_it.get("cvss") or 7.8)
             vec = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" if cvss_f >= 9.0 else "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
             db.upsert_finding(
-                project_id, "SPECTRE-Socket-NVT", str(m_it["title"]),
+                project_id, "DEADHAND-Socket-NVT", str(m_it["title"]),
                 "Authenticated Windows MSRC Patch Audit (LSC)",
                 str(m_it.get("severity") or "High"), cvss_f, vec,
                 str(m_it.get("cwe") or "CWE-1104"), "A06:2021 - Vulnerable and Outdated Components",
@@ -1062,7 +1062,7 @@ def _evaluate_fleet_inventory_record(
             if not isinstance(c_it, dict) or not c_it.get("title"):
                 continue
             db.upsert_finding(
-                project_id, "SPECTRE-Socket-NVT", str(c_it["title"]),
+                project_id, "DEADHAND-Socket-NVT", str(c_it["title"]),
                 "CIS Windows Benchmark / Local Security Check",
                 str(c_it.get("severity") or "High"), float(c_it.get("cvss") or 7.5),
                 "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
@@ -1096,7 +1096,7 @@ def _evaluate_fleet_inventory_record(
     )
     for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"{title} ({host_lbl})",
+            project_id, "DEADHAND-Socket-NVT", f"{title} ({host_lbl})",
             "CIS Benchmark / Local Security Check", sev, cvss,
             "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", cwe,
             "A05:2021 - Security Misconfiguration", asset_uri,
@@ -1109,7 +1109,7 @@ def _evaluate_fleet_inventory_record(
     distro_hits, _ = evaluate_distro_lsc_inventory(os_rel, pkgs_txt, include_intel_db=True, db_path=intel_db_path)
     for d_adv in distro_hits:
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_lbl}) [{d_adv['cve']}]",
+            project_id, "DEADHAND-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_lbl}) [{d_adv['cve']}]",
             "Authenticated Package Audit (LSC)", str(d_adv["severity"]), float(d_adv["cvss"]),
             str(d_adv.get("vector") or "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N"),
             str(d_adv["cwe"]), str(d_adv.get("owasp") or "A06:2021 - Vulnerable and Outdated Components"),
@@ -1167,7 +1167,7 @@ def ingest_fleet_agent_inventory(
         return 0
     written = _evaluate_fleet_inventory_record(db, project_id, inventory, intel_db_path=intel_db_path)
     db.log_task(
-        project_id, "SPECTRE-Socket-NVT", "spectre_fleet_agent_lsc", "COMPLETED",
+        project_id, "DEADHAND-Socket-NVT", "deadhand_fleet_agent_lsc", "COMPLETED",
         f"fleet-agent://{host_lbl}", f"Agent={aid} | OS={os_t} | Pkgs={pkg_cnt} | Findings={written}",
     )
     if log_fn:
@@ -1231,18 +1231,18 @@ def run_smb_posture_lsc_audit(
     sc_ok, sg, tgt_host = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
     if not sc_ok:
         return 0
-    eff_dom = domain if domain else os.environ.get("SPECTRE_SMB_DOMAIN", "")
-    eff_usr = username if username else os.environ.get("SPECTRE_SMB_USER", "")
-    eff_pw = password if password else os.environ.get("SPECTRE_SMB_PASSWORD", "")
+    eff_dom = domain if domain else os.environ.get("DEADHAND_SMB_DOMAIN", "")
+    eff_usr = username if username else os.environ.get("DEADHAND_SMB_USER", "")
+    eff_pw = password if password else os.environ.get("DEADHAND_SMB_PASSWORD", "")
     in_sc_m, out_sc_m = sg.serialize_native_lists()
     rep = fast_go_collect_smb_posture(
         raw_tgt,
         domain=eff_dom,
         username=eff_usr,
         password=eff_pw,
-        auth_mode=auth_mode or os.environ.get("SPECTRE_KRB5_AUTH_MODE", ""),
-        realm=realm or os.environ.get("SPECTRE_KRB5_REALM", ""),
-        kdc_host_port=kdc_host_port or os.environ.get("SPECTRE_KRB5_KDC", ""),
+        auth_mode=auth_mode or os.environ.get("DEADHAND_KRB5_AUTH_MODE", ""),
+        realm=realm or os.environ.get("DEADHAND_KRB5_REALM", ""),
+        kdc_host_port=kdc_host_port or os.environ.get("DEADHAND_KRB5_KDC", ""),
         aes256_key_hex=aes256_key_hex,
         collect_winreg=bool(collect_winreg),
         share_name=share_name,
@@ -1277,7 +1277,7 @@ def run_smb_posture_lsc_audit(
         vec = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" if cvss_f >= 9.0 else "CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"
         db.upsert_finding(
             project_id,
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             str(m_it["title"]),
             "Authenticated SMB2/3 PE FileVersion MSRC Audit (LSC)",
             str(m_it.get("severity") or "High"),
@@ -1298,7 +1298,7 @@ def run_smb_posture_lsc_audit(
         )
     db.log_task(
         project_id,
-        "SPECTRE-Socket-NVT",
+        "DEADHAND-Socket-NVT",
         "smb2_pe_version_lsc",
         "COMPLETED",
         asset_uri,
@@ -1331,10 +1331,10 @@ def run_db_hypervisor_lsc_audit(
     in_sc_d, out_sc_d = sg.serialize_native_lists()
     rep = fast_go_collect_db_hypervisor_lsc(
         raw_tgt,
-        username=username or os.environ.get("SPECTRE_DB_USER", ""),
-        password=password or os.environ.get("SPECTRE_DB_PASSWORD", ""),
-        database=database or os.environ.get("SPECTRE_DB_NAME", ""),
-        api_token=api_token or os.environ.get("SPECTRE_HV_TOKEN", ""),
+        username=username or os.environ.get("DEADHAND_DB_USER", ""),
+        password=password or os.environ.get("DEADHAND_DB_PASSWORD", ""),
+        database=database or os.environ.get("DEADHAND_DB_NAME", ""),
+        api_token=api_token or os.environ.get("DEADHAND_HV_TOKEN", ""),
         proxy_url=(proxy_url or "").strip(),
         in_scope_hosts=in_sc_d,
         out_of_scope=out_sc_d,
@@ -1351,7 +1351,7 @@ def run_db_hypervisor_lsc_audit(
         qod_i = int(c_it.get("qod") or 98)
         db.upsert_finding(
             project_id,
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             f"{c_it['title']} ({host_lbl})",
             "Authenticated Database / Hypervisor CIS Posture (LSC)",
             str(c_it.get("severity") or "Medium"),
@@ -1372,7 +1372,7 @@ def run_db_hypervisor_lsc_audit(
         )
     db.log_task(
         project_id,
-        "SPECTRE-Socket-NVT",
+        "DEADHAND-Socket-NVT",
         "db_hypervisor_lsc",
         "COMPLETED",
         asset_uri,
@@ -1409,10 +1409,10 @@ def run_snmp_posture_lsc_audit(
     rep = fast_go_collect_snmp_posture(
         raw_tgt,
         version=version,
-        community=community or os.environ.get("SPECTRE_SNMP_COMMUNITY", ""),
-        username=username or os.environ.get("SPECTRE_SNMP_USER", ""),
-        auth_password=auth_password or os.environ.get("SPECTRE_SNMP_AUTH_PASSWORD", ""),
-        priv_password=priv_password or os.environ.get("SPECTRE_SNMP_PRIV_PASSWORD", ""),
+        community=community or os.environ.get("DEADHAND_SNMP_COMMUNITY", ""),
+        username=username or os.environ.get("DEADHAND_SNMP_USER", ""),
+        auth_password=auth_password or os.environ.get("DEADHAND_SNMP_AUTH_PASSWORD", ""),
+        priv_password=priv_password or os.environ.get("DEADHAND_SNMP_PRIV_PASSWORD", ""),
         security_level=security_level,
         proxy_url=(proxy_url or "").strip(),
         in_scope_hosts=in_sc_p,
@@ -1429,7 +1429,7 @@ def run_snmp_posture_lsc_audit(
     if bool(rep.get("default_community_exposed")):
         db.upsert_finding(
             project_id,
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             f"[CONFIRMED] SNMPv2c Default Read Community Exposed ({host_lbl})",
             "SNMP Default Credential / Telemetry Exposure",
             "High",
@@ -1458,7 +1458,7 @@ def run_snmp_posture_lsc_audit(
                 continue
             db.upsert_finding(
                 project_id,
-                "SPECTRE-Socket-NVT",
+                "DEADHAND-Socket-NVT",
                 str(p_it["title"]),
                 "Authenticated SNMPv3 Network OS PSIRT Audit (LSC)",
                 str(p_it.get("severity") or "Critical"),
@@ -1478,7 +1478,7 @@ def run_snmp_posture_lsc_audit(
         for d_adv in distro_hits:
             db.upsert_finding(
                 project_id,
-                "SPECTRE-Socket-NVT",
+                "DEADHAND-Socket-NVT",
                 f"[CONFIRMED] {d_adv['title']} ({host_lbl}) [{d_adv['cve']}]",
                 "Authenticated SNMP HOST-RESOURCES-MIB Package Audit (LSC)",
                 str(d_adv["severity"]),
@@ -1495,7 +1495,7 @@ def run_snmp_posture_lsc_audit(
             written += 1
     db.log_task(
         project_id,
-        "SPECTRE-Socket-NVT",
+        "DEADHAND-Socket-NVT",
         "snmp_usm_mib_lsc",
         "COMPLETED",
         asset_uri,
@@ -1556,7 +1556,7 @@ def run_credentialed_ssh_audit(
             sc_ok_v, _, extr_h = _check_credentialed_scope(db, project_id, raw_tgt, proxy_url=proxy_url)
             if not sc_ok_v:
                 return 0
-        m_sec = vault_master_secret or os.environ.get("SPECTRE_VAULT_MASTER_KEY", "")
+        m_sec = vault_master_secret or os.environ.get("DEADHAND_VAULT_MASTER_KEY", "")
         raw_scheme_v = low_tgt.split("://", 1)[0] if "://" in low_tgt else "ssh"
         if low_tgt.startswith("smb://"):
             cand_protos = ["smb"]
@@ -1714,9 +1714,9 @@ def run_credentialed_ssh_audit(
         else:
             key_pem = key_clean
 
-    eff_user = user_part or vault_secrets.get("username", "") or os.environ.get("SPECTRE_SSH_USER", "")
-    eff_pw = password or vault_secrets.get("password", "") or os.environ.get("SPECTRE_SSH_PASSWORD", "")
-    eff_pin = expected_hostkey_sha256 or vault_secrets.get("hostkey_sha256", "") or os.environ.get("SPECTRE_SSH_HOSTKEY_SHA256", "")
+    eff_user = user_part or vault_secrets.get("username", "") or os.environ.get("DEADHAND_SSH_USER", "")
+    eff_pw = password or vault_secrets.get("password", "") or os.environ.get("DEADHAND_SSH_PASSWORD", "")
+    eff_pin = expected_hostkey_sha256 or vault_secrets.get("hostkey_sha256", "") or os.environ.get("DEADHAND_SSH_HOSTKEY_SHA256", "")
     ssh_url_host = ScopeGuard.format_url_host(host_part)
 
     rep = fast_go_collect_ssh_posture(
@@ -1746,13 +1746,13 @@ def run_credentialed_ssh_audit(
 
     pretty_m = re.search(r'PRETTY_NAME="?([^"\n]+)"?', os_rel)
     os_name = pretty_m.group(1) if pretty_m else (uname_s or "Linux")
-    db.log_task(project_id, "SPECTRE-Intel", "ssh_lsc_baseline", "COMPLETED", host_part, f"OS: {os_name} | Kernel: {uname_s} | HostKey: {rep.get('hostkey_sha256', '')}")
+    db.log_task(project_id, "DEADHAND-Intel", "ssh_lsc_baseline", "COMPLETED", host_part, f"OS: {os_name} | Kernel: {uname_s} | HostKey: {rep.get('hostkey_sha256', '')}")
     ssh_asset_uri = f"ssh://{ssh_url_host}:{port_num}"
     written = _store_cis_fs_findings(db, project_id, host_part, ssh_asset_uri, sh_read, pw_write, dk_open, None)
 
     for title, sev, cvss, cwe, rem in parse_sshd_posture(sshd_txt):
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"{title} ({host_part})",
+            project_id, "DEADHAND-Socket-NVT", f"{title} ({host_part})",
             "CIS Benchmark / Local Security Check", sev, cvss,
             "CVSS:3.1/AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", cwe,
             "A05:2021 - Security Misconfiguration", ssh_asset_uri,
@@ -1767,7 +1767,7 @@ def run_credentialed_ssh_audit(
         if livepatch_on and (_is_kernel_pkg_name(str(d_adv.get("pkg") or "")) or _is_kernel_pkg_name(str(d_adv.get("product") or ""))):
             continue
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_part}) [{d_adv['cve']}]",
+            project_id, "DEADHAND-Socket-NVT", f"[CONFIRMED] {d_adv['title']} ({host_part}) [{d_adv['cve']}]",
             "Authenticated Package Audit (LSC)", d_adv["severity"], float(d_adv["cvss"]), d_adv["vector"],
             d_adv["cwe"], d_adv["owasp"], ssh_asset_uri,
             f"Distro LSC revision check: {d_adv['pkg']} {d_adv['installed_version']} < {d_adv['fixed']} | {d_adv.get('cpe23', '')}",
@@ -1790,7 +1790,7 @@ def run_credentialed_ssh_audit(
         if livepatch_on and _is_kernel_pkg_name(str(adv.get("product") or "")):
             continue
         db.upsert_finding(
-            project_id, "SPECTRE-Socket-NVT", f"[CONFIRMED] {adv['title']} ({host_part}) [{adv['cve']}]",
+            project_id, "DEADHAND-Socket-NVT", f"[CONFIRMED] {adv['title']} ({host_part}) [{adv['cve']}]",
             "Authenticated Package Audit (LSC)", adv["severity"], float(adv["cvss"]), adv["vector"],
             adv["cwe"], adv["owasp"], ssh_asset_uri,
             f"Authenticated dpkg/rpm inventory: {adv['product']} {adv['detected_version']} | {adv.get('cpe23', '')}",

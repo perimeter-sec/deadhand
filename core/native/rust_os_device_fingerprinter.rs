@@ -1,4 +1,4 @@
-// SPECTRE Rust Multi-Signal OS & Hardware Device Fingerprinter (ABI v1000)
+// DEADHAND Rust Multi-Signal OS & Hardware Device Fingerprinter (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Fuses 6 passive/active signal families (TCP IP_TTL/Window/MSS/Options, TLS JA4S/Cert,
 // SMB2 NTLMSSP OSVersion, SSH Banner, SNMP sysObjectID/sysDescr, HTTP/Service Banner & IEEE MAC OUI)

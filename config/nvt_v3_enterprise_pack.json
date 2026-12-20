@@ -1,7 +1,7 @@
 {
   "schema_version": "21.0.0",
   "nvt_engine_v": 3,
-  "spdx_license": "SPECTRE-Clean-Room",
+  "spdx_license": "DEADHAND-Clean-Room",
   "rules": [
     {
       "id": "NVT3-DETECT-GRAFANA",

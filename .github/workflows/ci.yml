@@ -1,4 +1,4 @@
-name: SPECTRE Polyglot Security CI
+name: DEADHAND Polyglot Security CI
 
 on:
   push:
@@ -41,19 +41,19 @@ jobs:
         run: |
           g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
             -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
-            -lssl -lcrypto -o core/native/libspectre_accel.so
-          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/spectre_cargo
-          cp /tmp/spectre_cargo/release/libspectre_rust_core.so core/native/libspectre_rust_core.so
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
-          (cd core/native && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
-          (cd core/native && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o spectre-agent-windows-amd64.exe ./cmd/spectre-agent)
+            -lssl -lcrypto -o core/native/libdeadhand_accel.so
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.so core/native/libdeadhand_rust_core.so
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o deadhand-agent ./cmd/deadhand-agent)
+          (cd core/native && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o deadhand-agent-windows-amd64.exe ./cmd/deadhand-agent)
 
-      - name: Run SPECTRE doctor, integrity, and loopback benchmark gates
+      - name: Run DEADHAND doctor, integrity, and loopback benchmark gates
         run: |
-          python3 spectre_cli.py --doctor
-          env PATH="" /usr/bin/python3 spectre_cli.py --doctor
+          python3 deadhand_cli.py --doctor
+          env PATH="" /usr/bin/python3 deadhand_cli.py --doctor
           if [ -f workspaces/skills/content_filter_shield_skill.py ]; then python3 workspaces/skills/content_filter_shield_skill.py; fi
-          python3 spectre_cli.py --benchmark
+          python3 deadhand_cli.py --benchmark
           python3 tests/test_integrity_gate.py
           python3 tests/test_audit_remediation_suite.py
           python3 tests/test_local_benchmark.py
@@ -91,14 +91,14 @@ jobs:
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           clang++ -O3 -Werror -Wall -Wextra -std=c++17 -dynamiclib -fPIC \
             -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \
-            core/native/*.cpp -lssl -lcrypto -o core/native/libspectre_accel.dylib
-          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/spectre_cargo
-          cp /tmp/spectre_cargo/release/libspectre_rust_core.dylib core/native/libspectre_rust_core.dylib
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
+            core/native/*.cpp -lssl -lcrypto -o core/native/libdeadhand_accel.dylib
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.dylib core/native/libdeadhand_rust_core.dylib
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent ./cmd/deadhand-agent)
           python3 -m pip install --break-system-packages --quiet pyyaml cryptography urllib3 || python3 -m pip install --quiet pyyaml cryptography urllib3
-          python3 spectre_cli.py --doctor
-          ./core/native/spectre-intel-indexer doctor
+          python3 deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer doctor
 
       - name: Compile C++17, Rust tree-sitter, and Go native engines on Windows AMD64
         if: runner.os == 'Windows'
@@ -110,14 +110,14 @@ jobs:
           export PATH="/c/msys64/mingw64/bin:/c/mingw64/bin:$PATH"
           g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
             -Wl,-Bstatic -lssl -lcrypto -lwinpthread -Wl,-Bdynamic -lws2_32 -lcrypt32 -lgdi32 \
-            -o core/native/spectre_accel.dll || \
+            -o core/native/deadhand_accel.dll || \
           g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
-            -lssl -lcrypto -lws2_32 -lcrypt32 -lgdi32 -o core/native/spectre_accel.dll
-          test -f core/native/spectre_accel.dll
-          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir "$RUNNER_TEMP/spectre_cargo"
-          cp "$RUNNER_TEMP/spectre_cargo/release/spectre_rust_core.dll" core/native/spectre_rust_core.dll
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer.exe .)
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent-windows-amd64.exe ./cmd/spectre-agent)
+            -lssl -lcrypto -lws2_32 -lcrypt32 -lgdi32 -o core/native/deadhand_accel.dll
+          test -f core/native/deadhand_accel.dll
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir "$RUNNER_TEMP/deadhand_cargo"
+          cp "$RUNNER_TEMP/deadhand_cargo/release/deadhand_rust_core.dll" core/native/deadhand_rust_core.dll
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer.exe .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent-windows-amd64.exe ./cmd/deadhand-agent)
           python -m pip install pyyaml cryptography urllib3
-          python spectre_cli.py --doctor
-          ./core/native/spectre-intel-indexer.exe doctor
+          python deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer.exe doctor

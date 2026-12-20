@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-SPECTRE v0.1.0 Official OWASP Benchmark Scorecard Runner (Java v1.2 + Python v0.1)
+DEADHAND v0.1.0 Official OWASP Benchmark Scorecard Runner (Java v1.2 + Python v0.1)
 ===================================================================================
-Evaluates SPECTRE (`tree-sitter 0.25` CST/CFG/Phi-SSA + Open Declarative YAML SAST)
+Evaluates DEADHAND (`tree-sitter 0.25` CST/CFG/Phi-SSA + Open Declarative YAML SAST)
 head-to-head against Semgrep OSS (`semgrep/semgrep:1.104.0 --config p/default`) across
 the official OWASP Benchmark suites (`2,740` Java cases + `1,230` Python cases = `3,970`
 total labeled cases), computing official OWASP Scorecard metrics:
@@ -57,7 +57,7 @@ def _extract_cwe_nums(raw: Any, rule_text: str = "") -> set[int]:
     for m in _CWE_NUM_RE.finditer(joined):
         nums.add(int(m.group(1)))
 
-    # Standard OWASP Benchmark Scorecard CWE family equivalences (applied identically to Semgrep & SPECTRE)
+    # Standard OWASP Benchmark Scorecard CWE family equivalences (applied identically to Semgrep & DEADHAND)
     expanded = set(nums)
     if 77 in nums:
         expanded.add(78)
@@ -97,7 +97,7 @@ def _load_expected_csv(csv_path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def evaluate_spectre_on_suite(
+def evaluate_deadhand_on_suite(
     suite_name: str,
     lang: str,
     src_dir: Path,
@@ -151,7 +151,7 @@ def evaluate_spectre_on_suite(
         detected_cwes.setdefault(tname, set())
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    print(f"[SPECTRE] {suite_name}: scanned {len(batch_items)} files (+{len(helper_payload)} helpers) in {elapsed_ms} ms")
+    print(f"[DEADHAND] {suite_name}: scanned {len(batch_items)} files (+{len(helper_payload)} helpers) in {elapsed_ms} ms")
     return detected_cwes, elapsed_ms
 
 
@@ -303,7 +303,7 @@ def main() -> int:
             print(f"[SKIP] {s_name} not present at {src_dir}")
             continue
         expected = _load_expected_csv(csv_pf)
-        sp_det, sp_ms = evaluate_spectre_on_suite(s_name, lang, src_dir, helper_dir, ext, expected, decl_rules)
+        sp_det, sp_ms = evaluate_deadhand_on_suite(s_name, lang, src_dir, helper_dir, ext, expected, decl_rules)
         sp_score = score_detections(expected, sp_det)
         sp_score["wall_time_ms"] = sp_ms
 
@@ -316,12 +316,12 @@ def main() -> int:
 
         report["suites"][s_name] = {
             "cases": len(expected),
-            "spectre_v0_1_0": sp_score,
+            "deadhand_v0_1_0": sp_score,
             "semgrep_oss_v1_104_0": sg_score,
         }
         print(
             f"==> {s_name} ({len(expected)} cases):\n"
-            f"    SPECTRE : TPR={sp_score['tpr_pct']}% | FPR={sp_score['fpr_pct']}% | Prec={sp_score['precision_pct']}% | Youden={sp_score['youden_index_pct']}% ({sp_ms} ms)\n"
+            f"    DEADHAND : TPR={sp_score['tpr_pct']}% | FPR={sp_score['fpr_pct']}% | Prec={sp_score['precision_pct']}% | Youden={sp_score['youden_index_pct']}% ({sp_ms} ms)\n"
             f"    Semgrep : TPR={sg_score.get('tpr_pct')}% | FPR={sg_score.get('fpr_pct')}% | Prec={sg_score.get('precision_pct')}% | Youden={sg_score.get('youden_index_pct')}% ({sg_score.get('wall_time_ms')} ms)"
         )
 

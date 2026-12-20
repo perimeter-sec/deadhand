@@ -1,4 +1,4 @@
-name: SPECTRE Multi-OS Prebuilt Release & Threat-Intel DB Pipeline
+name: DEADHAND Multi-OS Prebuilt Release & Threat-Intel DB Pipeline
 
 on:
   push:
@@ -60,28 +60,28 @@ jobs:
           command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
           g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
             -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
-            -lssl -lcrypto -o core/native/libspectre_accel.so
-          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/spectre_cargo
-          cp /tmp/spectre_cargo/release/libspectre_rust_core.so core/native/libspectre_rust_core.so
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
+            -lssl -lcrypto -o core/native/libdeadhand_accel.so
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.so core/native/libdeadhand_rust_core.so
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent ./cmd/deadhand-agent)
           mkdir -p intel
-          ./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
-          python3 spectre_cli.py --doctor
-          ./core/native/spectre-intel-indexer doctor
-          python3 -c 'b=open("intel/spectre_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
-          mkdir -p dist-assets release-out/spectre/intel
-          cp intel/spectre_intel.db release-out/spectre/intel/spectre_intel.db
+          ./core/native/deadhand-intel-indexer sync-db --intel-db intel/deadhand_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
+          python3 deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer doctor
+          python3 -c 'b=open("intel/deadhand_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
+          mkdir -p dist-assets release-out/deadhand/intel
+          cp intel/deadhand_intel.db release-out/deadhand/intel/deadhand_intel.db
           if [ "$TARGET_ID" = "linux-amd64" ]; then
-            ./core/native/spectre-intel-indexer bundle-db --out dist-assets/spectre-intel-db.sqlite.gz
+            ./core/native/deadhand-intel-indexer bundle-db --out dist-assets/deadhand-intel-db.sqlite.gz
             chmod +x build_deb.sh && ./build_deb.sh
-            cp dist/spectre*_amd64.deb dist-assets/
+            cp dist/deadhand*_amd64.deb dist-assets/
           fi
           cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
-            THIRD_PARTY_LICENSES.md apex_gtk_app.py install.sh launch_apex.sh launch_spectre.sh \
-            spectre_cli.py spectre_studio.py requirements.txt release-out/spectre/
-          tar -C release-out -czf "dist-assets/spectre-${TARGET_ID}.tar.gz" spectre
-          (cd dist-assets && sha256sum "spectre-${TARGET_ID}.tar.gz" > "spectre-${TARGET_ID}.tar.gz.sha256")
+            THIRD_PARTY_LICENSES.md deadhand_gtk_app.py install.sh launch_studio.sh launch_deadhand.sh \
+            deadhand_cli.py deadhand_studio.py requirements.txt release-out/deadhand/
+          tar -C release-out -czf "dist-assets/deadhand-${TARGET_ID}.tar.gz" deadhand
+          (cd dist-assets && sha256sum "deadhand-${TARGET_ID}.tar.gz" > "deadhand-${TARGET_ID}.tar.gz.sha256")
 
       - name: Build precompiled macOS (ARM64 & Intel AMD64) bundle
         if: runner.os == 'macOS'
@@ -104,24 +104,24 @@ jobs:
           OPENSSL_PREFIX="$(brew --prefix openssl@3)"
           clang++ -O3 -Werror -Wall -Wextra -std=c++17 -dynamiclib -fPIC \
             -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \
-            core/native/*.cpp -lssl -lcrypto -o core/native/libspectre_accel.dylib
-          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/spectre_cargo
-          cp /tmp/spectre_cargo/release/libspectre_rust_core.dylib core/native/libspectre_rust_core.dylib
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent ./cmd/spectre-agent)
+            core/native/*.cpp -lssl -lcrypto -o core/native/libdeadhand_accel.dylib
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.dylib core/native/libdeadhand_rust_core.dylib
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent ./cmd/deadhand-agent)
           python3 -m pip install --break-system-packages --quiet pyyaml cryptography urllib3 || python3 -m pip install --quiet pyyaml cryptography urllib3
           mkdir -p intel
-          ./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
-          python3 spectre_cli.py --doctor
-          ./core/native/spectre-intel-indexer doctor
-          python3 -c 'b=open("intel/spectre_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
-          mkdir -p dist-assets release-out/spectre/intel
-          cp intel/spectre_intel.db release-out/spectre/intel/spectre_intel.db
+          ./core/native/deadhand-intel-indexer sync-db --intel-db intel/deadhand_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
+          python3 deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer doctor
+          python3 -c 'b=open("intel/deadhand_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
+          mkdir -p dist-assets release-out/deadhand/intel
+          cp intel/deadhand_intel.db release-out/deadhand/intel/deadhand_intel.db
           cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
-            THIRD_PARTY_LICENSES.md apex_gtk_app.py install.sh launch_apex.sh launch_spectre.sh \
-            spectre_cli.py spectre_studio.py requirements.txt release-out/spectre/
-          tar -C release-out -czf "dist-assets/spectre-${TARGET_ID}.tar.gz" spectre
-          (cd dist-assets && shasum -a 256 "spectre-${TARGET_ID}.tar.gz" > "spectre-${TARGET_ID}.tar.gz.sha256")
+            THIRD_PARTY_LICENSES.md deadhand_gtk_app.py install.sh launch_studio.sh launch_deadhand.sh \
+            deadhand_cli.py deadhand_studio.py requirements.txt release-out/deadhand/
+          tar -C release-out -czf "dist-assets/deadhand-${TARGET_ID}.tar.gz" deadhand
+          (cd dist-assets && shasum -a 256 "deadhand-${TARGET_ID}.tar.gz" > "deadhand-${TARGET_ID}.tar.gz.sha256")
 
       - name: Build precompiled Windows AMD64 bundle
         if: runner.os == 'Windows'
@@ -133,32 +133,32 @@ jobs:
           export PATH="/c/msys64/mingw64/bin:/c/mingw64/bin:$PATH"
           g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
             -Wl,-Bstatic -lssl -lcrypto -lwinpthread -Wl,-Bdynamic -lws2_32 -lcrypt32 -lgdi32 \
-            -o core/native/spectre_accel.dll || \
+            -o core/native/deadhand_accel.dll || \
           g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
-            -lssl -lcrypto -lws2_32 -lcrypt32 -lgdi32 -o core/native/spectre_accel.dll
-          test -f core/native/spectre_accel.dll
-          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir "$RUNNER_TEMP/spectre_cargo"
-          cp "$RUNNER_TEMP/spectre_cargo/release/spectre_rust_core.dll" core/native/spectre_rust_core.dll
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer.exe .)
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-agent-windows-amd64.exe ./cmd/spectre-agent)
+            -lssl -lcrypto -lws2_32 -lcrypt32 -lgdi32 -o core/native/deadhand_accel.dll
+          test -f core/native/deadhand_accel.dll
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir "$RUNNER_TEMP/deadhand_cargo"
+          cp "$RUNNER_TEMP/deadhand_cargo/release/deadhand_rust_core.dll" core/native/deadhand_rust_core.dll
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer.exe .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent-windows-amd64.exe ./cmd/deadhand-agent)
           python -m pip install pyyaml cryptography urllib3
           mkdir -p intel
-          ./core/native/spectre-intel-indexer.exe sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
-          python spectre_cli.py --doctor
-          ./core/native/spectre-intel-indexer.exe doctor
-          python -c 'b=open("intel/spectre_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
-          mkdir -p dist-assets release-out/spectre/intel
-          cp intel/spectre_intel.db release-out/spectre/intel/spectre_intel.db
+          ./core/native/deadhand-intel-indexer.exe sync-db --intel-db intel/deadhand_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
+          python deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer.exe doctor
+          python -c 'b=open("intel/deadhand_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
+          mkdir -p dist-assets release-out/deadhand/intel
+          cp intel/deadhand_intel.db release-out/deadhand/intel/deadhand_intel.db
           cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
-            THIRD_PARTY_LICENSES.md apex_gtk_app.py install.sh launch_apex.sh launch_spectre.sh \
-            spectre_cli.py spectre_studio.py requirements.txt release-out/spectre/
-          python -c "import shutil; shutil.make_archive('dist-assets/spectre-windows-amd64', 'zip', 'release-out', 'spectre')"
-          (cd dist-assets && sha256sum "spectre-windows-amd64.zip" > "spectre-windows-amd64.zip.sha256")
+            THIRD_PARTY_LICENSES.md deadhand_gtk_app.py install.sh launch_studio.sh launch_deadhand.sh \
+            deadhand_cli.py deadhand_studio.py requirements.txt release-out/deadhand/
+          python -c "import shutil; shutil.make_archive('dist-assets/deadhand-windows-amd64', 'zip', 'release-out', 'deadhand')"
+          (cd dist-assets && sha256sum "deadhand-windows-amd64.zip" > "deadhand-windows-amd64.zip.sha256")
 
       - name: Upload built release assets
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: spectre-assets-${{ matrix.target_id }}
+          name: deadhand-assets-${{ matrix.target_id }}
           path: dist-assets/*
           if-no-files-found: error
 
@@ -189,22 +189,22 @@ jobs:
           import hashlib, re
           from pathlib import Path
           assets = Path("collected-assets")
-          formula = Path("Formula/spectre.rb").read_text(encoding="utf-8")
+          formula = Path("Formula/deadhand.rb").read_text(encoding="utf-8")
           for tid in ("darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"):
-              pf = assets / f"spectre-{tid}.tar.gz"
+              pf = assets / f"deadhand-{tid}.tar.gz"
               if pf.is_file():
                   digest = hashlib.sha256(pf.read_bytes()).hexdigest()
                   formula = re.sub(
-                      rf'(spectre-{re.escape(tid)}\.tar\.gz"\s+sha256\s+")[0-9a-fA-F]{{64}}(")',
+                      rf'(deadhand-{re.escape(tid)}\.tar\.gz"\s+sha256\s+")[0-9a-fA-F]{{64}}(")',
                       rf"\g<1>{digest}\g<2>",
                       formula,
                   )
-          (assets / "spectre.rb").write_text(formula, encoding="utf-8")
+          (assets / "deadhand.rb").write_text(formula, encoding="utf-8")
           PY
           cd collected-assets
-          sha256sum spectre-* > SHA256SUMS.txt
+          sha256sum deadhand-* > SHA256SUMS.txt
           if gh release view "$REL_TAG" >/dev/null 2>&1; then
             gh release upload "$REL_TAG" --clobber *
           else
-            gh release create "$REL_TAG" --title "SPECTRE $REL_TAG" --generate-notes *
+            gh release create "$REL_TAG" --title "DEADHAND $REL_TAG" --generate-notes *
           fi

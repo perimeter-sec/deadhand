@@ -1,12 +1,12 @@
-# SPECTRE Polyglot SAST Architecture & Soundness Boundaries
+# DEADHAND Polyglot SAST Architecture & Soundness Boundaries
 
 ## 1. Design Philosophy
 
-SPECTRE's static analysis kernel (`libspectre_rust_core.so`, `ABI v1000`) is engineered as a **high-precision (`QoD >= 85%`), low-noise DevSecOps CI gate** operating across **12 languages** via a transparent **hybrid compiler CST architecture** (`cargo build --release --offline`, `0` `.unwrap()` / `.expect()`):
+DEADHAND's static analysis kernel (`libdeadhand_rust_core.so`, `ABI v1000`) is engineered as a **high-precision (`QoD >= 85%`), low-noise DevSecOps CI gate** operating across **12 languages** via a transparent **hybrid compiler CST architecture** (`cargo build --release --offline`, `0` `.unwrap()` / `.expect()`):
 - **8 Compiled `tree-sitter 0.25` C/Rust Grammars (`rust_sast_ast_cfg_ssa.rs`):** Python, TypeScript, TSX, JavaScript, Go, Java, PHP, and C# (`nm -D` verified `tree_sitter_*_grammar_abi` exports).
 - **4 Pure-Rust Recursive-Descent Compiler CST Frontends (`rust_sast_4lang_cst_ssa.rs`):** Rust, Kotlin, Ruby, and C/C++ (engineered in pure safe Rust for 100% air-gapped `--offline` Cargo reproducibility without additional C/C++ scanner dependencies, lowering directly into the same `FileAstCfgSsaSummary` & `ExtractedAstStmt` Taint IR).
 
-Rather than emitting hundreds of unverified regex matches, SPECTRE lowers real compiler CSTs into a unified Taint IR and only reports findings backed by **concrete source-to-sink data flow** or **provably unsafe cryptographic/configuration invariants**.
+Rather than emitting hundreds of unverified regex matches, DEADHAND lowers real compiler CSTs into a unified Taint IR and only reports findings backed by **concrete source-to-sink data flow** or **provably unsafe cryptographic/configuration invariants**.
 
 ## 2. Four-Stage Compilation & Taint Pipeline
 
@@ -27,9 +27,9 @@ Rather than emitting hundreds of unverified regex matches, SPECTRE lowers real c
 
 ## 3. Honest Soundness Boundaries & Known Limitations
 
-Following Trail of Bits static-analysis transparency standards, operators should understand what SPECTRE SAST solves deterministically and where whole-program compiler toolchains (`CodeQL`) remain complementary:
+Following Trail of Bits static-analysis transparency standards, operators should understand what DEADHAND SAST solves deterministically and where whole-program compiler toolchains (`CodeQL`) remain complementary:
 
-| Capability / Construct | SPECTRE Support | Notes |
+| Capability / Construct | DEADHAND Support | Notes |
 |---|---|---|
 | Intra- & cross-file source-to-sink taint (12 languages: 8 `tree-sitter` + 4 pure-Rust CSTs) | **Supported** | Emits full file/line SARIF `codeFlows` |
 | Monorepo path aliases (`@/`, `tsconfig.json`, `exports`, `go.mod`, PSR-4) | **Supported** | Resolved deterministically in Pass 1 |

@@ -1,4 +1,4 @@
-// SPECTRE Declarative YAML tree-sitter CST + CFG/Phi-SSA SAST Rule Executor (ABI v1000)
+// DEADHAND Declarative YAML tree-sitter CST + CFG/Phi-SSA SAST Rule Executor (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Evaluates open user-authored `sast-taint-v1` rules (`plugins/sast/*.yaml`) over genuine
 // 8-grammar tree-sitter Concrete Syntax Trees, Basic-Block CFG dominator kills, and SSA
@@ -428,7 +428,7 @@ fn expr_has_source_token(expr: &str, sources: &[String]) -> bool {
             return true;
         }
     }
-    if expr.contains("__spectre_ext_input(") {
+    if expr.contains("__deadhand_ext_input(") {
         return true;
     }
     false

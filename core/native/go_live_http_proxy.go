@@ -1,4 +1,4 @@
-// SPECTRE Native Local HTTP/HTTPS Intercepting Proxy Engine (v12.0.0, ABI=1000)
+// DEADHAND Native Local HTTP/HTTPS Intercepting Proxy Engine (v12.0.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Loopback-only (127.0.0.1) diagnostic proxy with optional local ECDSA P-256 CA TLS inspection.
 package main
@@ -82,7 +82,7 @@ func writeAtomic0600FileGo(targetPath string, data []byte) error {
 	if err != nil || dirFi.Mode()&os.ModeSymlink != 0 || !dirFi.IsDir() {
 		return errors.New("parent directory must be a non-symlink directory")
 	}
-	tmpF, err := os.CreateTemp(dir, ".spectre_tmp_*")
+	tmpF, err := os.CreateTemp(dir, ".deadhand_tmp_*")
 	if err != nil {
 		return err
 	}
@@ -144,10 +144,10 @@ func resolveDefaultProxyCaDirGo() string {
 	xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR"))
 	if xdg != "" {
 		if fi, err := os.Lstat(xdg); err == nil && fi.IsDir() && fi.Mode()&os.ModeSymlink == 0 && isOwnedByCurrentUidGo(fi) {
-			return filepath.Join(xdg, "spectre", "proxy_ca")
+			return filepath.Join(xdg, "deadhand", "proxy_ca")
 		}
 	}
-	return filepath.Join(os.TempDir(), fmt.Sprintf("spectre-proxy-ca-%d", os.Getuid()))
+	return filepath.Join(os.TempDir(), fmt.Sprintf("deadhand-proxy-ca-%d", os.Getuid()))
 }
 
 func loadOrCreateLocalProxyCA(caDir string) (*localProxyCA, error) {
@@ -167,8 +167,8 @@ func loadOrCreateLocalProxyCA(caDir string) (*localProxyCA, error) {
 			return nil, err
 		}
 	}
-	crtPath := filepath.Join(caDir, "spectre_proxy_ca.crt")
-	keyPath := filepath.Join(caDir, "spectre_proxy_ca.key")
+	crtPath := filepath.Join(caDir, "deadhand_proxy_ca.crt")
+	keyPath := filepath.Join(caDir, "deadhand_proxy_ca.key")
 
 	if crtPem, crtFi, e1 := readBoundedRegularFileGo(crtPath, 65536); e1 == nil && isOwnedByCurrentUidGo(crtFi) {
 		if keyPem, keyFi, e2 := readBoundedRegularFileGo(keyPath, 65536); e2 == nil && isOwnedByCurrentUidGo(keyFi) && keyFi.Mode().Perm()&0077 == 0 {
@@ -196,8 +196,8 @@ func loadOrCreateLocalProxyCA(caDir string) (*localProxyCA, error) {
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			CommonName:   "SPECTRE Studio Local Inspection Root CA",
-			Organization: []string{"SPECTRE Workstation Local Diagnostics"},
+			CommonName:   "DEADHAND Studio Local Inspection Root CA",
+			Organization: []string{"DEADHAND Workstation Local Diagnostics"},
 		},
 		NotBefore:             now,
 		NotAfter:              now.Add(3650 * 24 * time.Hour),
@@ -586,7 +586,7 @@ func (p *liveProxyServer) roundTripAndCapture(req *http.Request, schemeOverride 
 func (p *liveProxyServer) handleConnect(w http.ResponseWriter, r *http.Request) {
 	target := ensureHostPortGo(r.Host, "443")
 	if p.isBlockedTarget(target) {
-		http.Error(w, "Blocked by SPECTRE Loopback/Metadata Guard", http.StatusForbidden)
+		http.Error(w, "Blocked by DEADHAND Loopback/Metadata Guard", http.StatusForbidden)
 		return
 	}
 	hj, ok := w.(http.Hijacker)

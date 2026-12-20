@@ -1,6 +1,6 @@
-// SPECTRE 6-Language tree-sitter Compiler CST/AST, Basic-Block CFG, Phi-SSA & Tarjan SCC Engine (ABI v1000)
+// DEADHAND 6-Language tree-sitter Compiler CST/AST, Basic-Block CFG, Phi-SSA & Tarjan SCC Engine (ABI v1000)
 // SPDX-License-Identifier: MIT
-// Genuine compiler Concrete Syntax Tree (CST) -> SPECTRE Unified Taint IR -> Intra-Procedural Basic-Block
+// Genuine compiler Concrete Syntax Tree (CST) -> DEADHAND Unified Taint IR -> Intra-Procedural Basic-Block
 // Control-Flow Graph (CFG) -> Join-Point Phi-Node SSA + Reassignment/Dominator Kills -> Inter-Procedural
 // Tarjan Strongly Connected Components (SCC) reverse-topological FunctionSummary solver across
 // Python, TypeScript/TSX/JavaScript, Go, Java, PHP, and C#.

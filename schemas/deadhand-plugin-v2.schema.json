@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/AmaQi701/spectre-recon/schemas/spectre-plugin-v2.schema.json",
-  "title": "SPECTRE Stateful Multi-Step YAML Plugin v2 Schema",
+  "$id": "https://github.com/perimeter-sec/deadhand/schemas/deadhand-plugin-v2.schema.json",
+  "title": "DEADHAND Stateful Multi-Step YAML Plugin v2 Schema",
   "description": "Declarative zero-false-positive HTTP/API posture and SemVer verification plugin executed by the Go native runner.",
   "type": "object",
   "additionalProperties": false,

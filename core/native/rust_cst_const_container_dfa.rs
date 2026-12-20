@@ -1,4 +1,4 @@
-// SPECTRE tree-sitter Constant-Folding, Dead-Branch Elimination, CHA Helper Summary
+// DEADHAND tree-sitter Constant-Folding, Dead-Branch Elimination, CHA Helper Summary
 // & Container Key/Index-Sensitive Dataflow Engine (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Pure textbook static program analysis (Constant Propagation Lattice + Dead-Branch Pruning

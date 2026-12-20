@@ -1,5 +1,5 @@
 """
-SPECTRE Continuous EASM Attack-Surface Drift & Regression Diff Engine
+DEADHAND Continuous EASM Attack-Surface Drift & Regression Diff Engine
 =====================================================================
 Compares two scan bundles (baseline project vs current project) to pinpoint:
   1. Newly exposed or decommissioned subdomains;

@@ -1,4 +1,4 @@
-// SPECTRE Native Go Cloud IAM, Storage Bucket & Metadata Posture Auditor (ABI=1000)
+// DEADHAND Native Go Cloud IAM, Storage Bucket & Metadata Posture Auditor (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Read-only defensive auditor for AWS/GCP/Azure IAM policy JSON, Terraform (.tf),
 // S3/GCS/MinIO XML ACLs (suppressing <Code>AccessDenied</Code>), and IMDSv1 hop-limit posture.

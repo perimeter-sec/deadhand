@@ -1,4 +1,4 @@
-// SPECTRE Native Go 64-Port Verifier (Part 4: Brokers, Middleware, RPC & Concurrent Dispatcher)
+// DEADHAND Native Go 64-Port Verifier (Part 4: Brokers, Middleware, RPC & Concurrent Dispatcher)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -259,12 +259,12 @@ func probeOracleNfsSipWeblogicGo(host string, disp string, port int, cp int, tms
 		}
 	case 5060:
 		sip := []byte(
-			"OPTIONS sip:status@spectre.local SIP/2.0\r\n" +
+			"OPTIONS sip:status@deadhand.local SIP/2.0\r\n" +
 				"Via: SIP/2.0/TCP 127.0.0.1:5060;branch=z9hG4bK776\r\n" +
 				"Max-Forwards: 0\r\n" +
-				"To: <sip:status@spectre.local>\r\n" +
-				"From: <sip:audit@spectre.local>;tag=19283\r\n" +
-				"Call-ID: sp7060check@spectre.local\r\n" +
+				"To: <sip:status@deadhand.local>\r\n" +
+				"From: <sip:audit@deadhand.local>;tag=19283\r\n" +
+				"Call-ID: sp7060check@deadhand.local\r\n" +
 				"CSeq: 1 OPTIONS\r\n" +
 				"Content-Length: 0\r\n\r\n",
 		)

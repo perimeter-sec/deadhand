@@ -1,4 +1,4 @@
-// SPECTRE Native Go Wire Self-Tests #52 & #53: Boreas Subnet Alive Discovery & Scope/IMDS/Proxy Guard
+// DEADHAND Native Go Wire Self-Tests #52 & #53: Boreas Subnet Alive Discovery & Scope/IMDS/Proxy Guard
 // SPDX-License-Identifier: MIT
 package main
 

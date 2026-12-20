@@ -1,4 +1,4 @@
-// SPECTRE Rust Native Vulnerability Posture, Port/Data-Store & JS Consolidator Engine (ABI v1000)
+// DEADHAND Rust Native Vulnerability Posture, Port/Data-Store & JS Consolidator Engine (ABI v1000)
 // SPDX-License-Identifier: MIT
 
 use std::collections::{HashMap, HashSet};
@@ -545,7 +545,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
             let acac = sec.get("access-control-allow-credentials").cloned().unwrap_or_default().to_ascii_lowercase();
             if acao == "*" && acac == "true" && seen_hdr_sigs.insert(("cors_wc_cred".to_string(), srv_prof.clone())) {
                 findings.push(make_finding_json(
-                    "SPECTRE-Origin",
+                    "DEADHAND-Origin",
                     "Critical CORS Misconfiguration (Wildcard + Credentials)",
                     "CORS / Access Control", "High", 8.1,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:H/A:N",
@@ -557,7 +557,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                 ));
             } else if acao == "*" && seen_hdr_sigs.insert(("cors_star".to_string(), srv_prof.clone())) {
                 findings.push(make_finding_json(
-                    "SPECTRE-Origin",
+                    "DEADHAND-Origin",
                     "Permissive CORS Policy (Access-Control-Allow-Origin: *)",
                     "Security Misconfiguration", "Low", 3.7,
                     "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
@@ -634,7 +634,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                         _ => "Session cookie'da Secure bayrog'i o'rnatilmagan (HttpOnly mavjud).",
                     };
                     findings.push(make_finding_json(
-                        "SPECTRE-Web",
+                        "DEADHAND-Web",
                         &format!("Insecure Cookie Flags ({})", ck_name),
                         "Session Management", "Medium", 5.3,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
@@ -675,7 +675,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                 )
             };
             findings.push(make_finding_json(
-                "SPECTRE-Web", &sv_title, "Information Disclosure", "Low", 3.1,
+                "DEADHAND-Web", &sv_title, "Information Disclosure", "Low", 3.1,
                 "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200",
                 "A05:2021 - Security Misconfiguration", first_u, &sv_ev,
                 "Veb-server o'zining aniq versiyasini HTTP javob headerida oshkor qilmoqda.",
@@ -702,7 +702,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                 )
             };
             findings.push(make_finding_json(
-                "SPECTRE-Web", &mh_title, "Security Misconfiguration", "Low", 3.1,
+                "DEADHAND-Web", &mh_title, "Security Misconfiguration", "Low", 3.1,
                 "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:N/I:L/A:N", "CWE-693",
                 "A05:2021 - Security Misconfiguration", first_u, &mh_ev,
                 "Veb-server javobida himoya headerlari (CSP, HSTS, XFO, XCTO) sozlanmagan.",
@@ -744,7 +744,7 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
             && seen_tls.insert(host_lbl.clone())
         {
             findings.push(make_finding_json(
-                "SPECTRE-Protocol",
+                "DEADHAND-Protocol",
                 &format!("[CONFIRMED] Deprecated TLS Protocol Negotiated ({})", proto_ver),
                 "Cryptographic Failure", "Medium", 6.5,
                 "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-326",
@@ -761,7 +761,7 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
             && seen_tls.insert(format!("cip:{}", host_lbl))
         {
             findings.push(make_finding_json(
-                "SPECTRE-Protocol",
+                "DEADHAND-Protocol",
                 &format!("[CONFIRMED] Weak TLS Cipher Suite Negotiated ({})", cipher_s),
                 "Cryptographic Failure", "Medium", 5.9,
                 "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-327",
@@ -791,7 +791,7 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
         {
             let vary_ev = if vary.is_empty() { "(missing)" } else { vary.as_str() };
             findings.push(make_finding_json(
-                "SPECTRE-Protocol",
+                "DEADHAND-Protocol",
                 "Dynamic CORS Header Without 'Vary: Origin' Cache Isolation",
                 "Cache & CORS Misconfiguration", "Medium", 5.3,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:N", "CWE-525",
@@ -805,7 +805,7 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
         let pna = hdrs.get("access-control-allow-private-network").cloned().unwrap_or_default().to_ascii_lowercase();
         if pna == "true" && (acao == "*" || acao == "null") && seen_tls.insert(format!("pna:{}", host_lbl)) {
             findings.push(make_finding_json(
-                "SPECTRE-Origin",
+                "DEADHAND-Origin",
                 &format!("Permissive Private Network Access CORS Header ({})", host_lbl),
                 "CORS / Private Network Exposure", "High", 7.1,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-942",
@@ -819,7 +819,7 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
         let xfo = hdrs.get("x-frame-options").cloned().unwrap_or_default().to_ascii_uppercase();
         if xfo.contains("ALLOWALL") && seen_tls.insert(format!("xfo:{}", host_lbl)) {
             findings.push(make_finding_json(
-                "SPECTRE-Web",
+                "DEADHAND-Web",
                 &format!("Explicitly Disabled Clickjacking Protection (X-Frame-Options: ALLOWALL on {})", host_lbl),
                 "UI Redressing / Clickjacking", "Medium", 4.7,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N", "CWE-1021",
@@ -841,7 +841,7 @@ fn audit_tls_mode_rows(rows: &[HttpSvcRow], findings: &mut Vec<String>) {
                 if days_rem < 0 {
                     seen_tls.insert(format!("exp:{}", host_lbl));
                     findings.push(make_finding_json(
-                        "SPECTRE-Protocol",
+                        "DEADHAND-Protocol",
                         &format!("[CONFIRMED] Expired X.509 TLS Certificate ({})", host_lbl),
                         "Cryptographic / Certificate Misconfiguration", "Medium", 5.3,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N", "CWE-298",
@@ -1023,7 +1023,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "udp_snmp".to_string())) {
                 let hp_udp = format!("{}/udp", fmt_host_port_rs(&disp_host, pnum));
                 findings.push(make_finding_json(
-                    "SPECTRE-Socket-NVT",
+                    "DEADHAND-Socket-NVT",
                     &format!("Exposed UDP SNMP Management Service ({})", hp_udp),
                     "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-284", "A05:2021 - Security Misconfiguration", &hp_udp,
@@ -1093,7 +1093,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ds_unauth".to_string())) {
                     let hp_ds = fmt_host_port_rs(&disp_host, pnum);
                     findings.push(make_finding_json(
-                        "SPECTRE-Socket-NVT",
+                        "DEADHAND-Socket-NVT",
                         &format!("[CONFIRMED] Unauthenticated Backend Data Store Access ({} on {})", ds_name, hp_ds),
                         "Database / Cache Exposure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                         "CWE-306", "A05:2021 - Security Misconfiguration", &hp_ds,
@@ -1106,7 +1106,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             } else if seen_checks.insert((dedup_k.clone(), proto.to_string(), pnum, "ds_exposed".to_string())) {
                 let hp_ds = fmt_host_port_rs(&disp_host, pnum);
                 findings.push(make_finding_json(
-                    "SPECTRE-Socket-NVT",
+                    "DEADHAND-Socket-NVT",
                     &format!("Exposed Backend Data Store Port ({} on {})", ds_name, hp_ds),
                     "Database / Cache Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                     "CWE-284", "A05:2021 - Security Misconfiguration", &hp_ds,
@@ -1150,7 +1150,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             {
                 let hp_ftp = fmt_host_port_rs(&disp_host, pnum);
                 findings.push(make_finding_json(
-                    "SPECTRE-Socket-NVT",
+                    "DEADHAND-Socket-NVT",
                     &format!("[CONFIRMED] Anonymous FTP Access Enabled ({})", hp_ftp),
                     "Authentication Bypass", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                     "CWE-287", "A07:2021 - Identification and Authentication Failures", &hp_ftp,
@@ -1179,7 +1179,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             {
                 let hp_sm = fmt_host_port_rs(&disp_host, pnum);
                 findings.push(make_finding_json(
-                    "SPECTRE-Socket-NVT",
+                    "DEADHAND-Socket-NVT",
                     &format!("[CONFIRMED] Permissive SMTP VRFY / Relay Configuration ({})", hp_sm),
                     "SMTP Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N",
                     "CWE-200", "A05:2021 - Security Misconfiguration", &hp_sm,
@@ -1196,7 +1196,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             {
                 let hp_sm = fmt_host_port_rs(&disp_host, pnum);
                 findings.push(make_finding_json(
-                    "SPECTRE-Socket-NVT",
+                    "DEADHAND-Socket-NVT",
                     &format!("[CONFIRMED] SMTP Cleartext Auth Advertised Without STARTTLS ({})", hp_sm),
                     "Cleartext Transmission", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-319", "A02:2021 - Cryptographic Failures", &hp_sm,
@@ -1212,7 +1212,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         {
             let hp_dns = format!("{}/{}", fmt_host_port_rs(&disp_host, 53), proto);
             findings.push(make_finding_json(
-                "SPECTRE-Socket-NVT",
+                "DEADHAND-Socket-NVT",
                 &format!("[CONFIRMED] Permissive DNS Zone Transfer / Open Recursion ({})", hp_dns),
                 "DNS Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                 "CWE-200", "A05:2021 - Security Misconfiguration", &hp_dns,
@@ -1234,7 +1234,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
             {
                 let hp_mg = fmt_host_port_rs(&disp_host, disp_port);
                 findings.push(make_finding_json(
-                    "SPECTRE-Socket-NVT",
+                    "DEADHAND-Socket-NVT",
                     &format!("Exposed Critical Management / SMB Port ({})", hp_mg),
                     "Network Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-284", "A05:2021 - Security Misconfiguration", &hp_mg,
@@ -1254,7 +1254,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 let ip_p = if !resolved_ip.is_empty() { format!("IP: {} | ", resolved_ip) } else { String::new() };
                 let hp_smb = fmt_host_port_rs(&disp_host, disp_port);
                 findings.push(make_finding_json(
-                    "SPECTRE-Socket-NVT",
+                    "DEADHAND-Socket-NVT",
                     &format!("[CONFIRMED] SMB Signing Not Required / Legacy SMBv1 ({})", hp_smb),
                     "Network Protocol Misconfiguration", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                     "CWE-300", "A05:2021 - Security Misconfiguration", &hp_smb,
@@ -1271,7 +1271,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         let (dh, pn, bf) = &weak_ssh_items[0];
         let hp_w = fmt_host_port_rs(dh, *pn);
         findings.push(make_finding_json(
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             &format!("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm ({})", hp_w),
             "Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
             "CWE-327", "A02:2021 - Cryptographic Failures", &hp_w,
@@ -1286,7 +1286,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         let hosts_w: Vec<String> = weak_ssh_items.iter().take(10).map(|(dh, pn, _)| fmt_host_port_rs(dh, *pn)).collect();
         let asset_w = format!("{} (+{} hosts)", fmt_host_port_rs(dh0, *pn0), weak_ssh_items.len() - 1);
         findings.push(make_finding_json(
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             &format!("[CONFIRMED] Weak / Legacy SSH Protocol or Algorithm (Across {} Hosts)", weak_ssh_items.len()),
             "Cryptographic Failure", "Medium", 5.9, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:N/A:N",
             "CWE-327", "A02:2021 - Cryptographic Failures", &asset_w,
@@ -1302,7 +1302,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         let (dh, pn, pr, bf) = &ssh_items[0];
         let hp_s = fmt_host_port_rs(dh, *pn);
         findings.push(make_finding_json(
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             &format!("Publicly Exposed SSH Service ({})", hp_s),
             "Network Exposure", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
             "CWE-284", "A05:2021 - Security Misconfiguration", &hp_s,
@@ -1316,7 +1316,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
         let hosts_s: Vec<String> = ssh_items.iter().take(10).map(|(dh, pn, _, _)| fmt_host_port_rs(dh, *pn)).collect();
         let hp_s0 = fmt_host_port_rs(dh0, *pn0);
         findings.push(make_finding_json(
-            "SPECTRE-Socket-NVT",
+            "DEADHAND-Socket-NVT",
             &format!("Publicly Exposed SSH Service ({} Cluster Hosts)", ssh_items.len()),
             "Network Exposure", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
             "CWE-284", "A05:2021 - Security Misconfiguration", &hp_s0,
@@ -1353,7 +1353,7 @@ pub fn audit_open_ports_posture_tsv_json(tsv: &str) -> String {
                 ("High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", QOD_PROTO)
             };
             findings.push(make_finding_json(
-                "SPECTRE-Socket-NVT", &c_title,
+                "DEADHAND-Socket-NVT", &c_title,
                 "Cleartext Transmission / Network Exposure", c_sev, c_cvss,
                 c_vec, "CWE-319",
                 "A02:2021 - Cryptographic Failures", &hp_c0,
@@ -1441,7 +1441,7 @@ pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
     if sink_bundles.len() == 1 {
         let (fname, js_u, sinks) = &sink_bundles[0];
         findings.push(make_finding_json(
-            "SPECTRE-SAST",
+            "DEADHAND-SAST",
             &format!("DOM XSS Sink in {}", fname),
             "Cross-Site Scripting (DOM Review)", "Medium", 6.1,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-79", "A03:2021 - Injection",
@@ -1456,7 +1456,7 @@ pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
             format!("{} ({})", fn_s, sk_top.join(", "))
         }).collect();
         findings.push(make_finding_json(
-            "SPECTRE-SAST",
+            "DEADHAND-SAST",
             &format!("DOM XSS Sinks Identified Across {} JS Bundles", sink_bundles.len()),
             "Cross-Site Scripting (DOM Review)", "Medium", 6.1,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-79", "A03:2021 - Injection",
@@ -1472,7 +1472,7 @@ pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
         let (fname, js_u, secrets) = &secret_bundles[0];
         let sc_top: Vec<&str> = secrets.iter().take(5).map(|x| x.as_str()).collect();
         findings.push(make_finding_json(
-            "SPECTRE-SAST",
+            "DEADHAND-SAST",
             &format!("Sensitive Config / API Key Pattern in {}", fname),
             "Sensitive Data Exposure in JS", "Medium", 5.8,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-312", "A02:2021 - Cryptographic Failures",
@@ -1487,7 +1487,7 @@ pub fn consolidate_js_surface_tsv_json(tsv: &str) -> String {
             format!("{} ({})", fn_s, sc_top.join(", "))
         }).collect();
         findings.push(make_finding_json(
-            "SPECTRE-SAST",
+            "DEADHAND-SAST",
             &format!("Sensitive Config / API Key Patterns Across {} JS Bundles", secret_bundles.len()),
             "Sensitive Data Exposure in JS", "Medium", 5.8,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-312", "A02:2021 - Cryptographic Failures",

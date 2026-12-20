@@ -1,4 +1,4 @@
-// SPECTRE Native Go VCS Metadata & Range Archive Signature Verifiers (ABI=1000)
+// DEADHAND Native Go VCS Metadata & Range Archive Signature Verifiers (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -60,7 +60,7 @@ func (e *webPostureBatchEngine) auditVcsMetadataGo(baseURL string) {
 	var vcsCal *postureCalProfileGo
 	getCal := func() postureCalProfileGo {
 		if vcsCal == nil {
-			c, _ := e.calibrateDualPathGo(baseURL, "/.git/spectre-nonexistent-99182", "/.git/spectre-nonexistent-44129")
+			c, _ := e.calibrateDualPathGo(baseURL, "/.git/deadhand-nonexistent-99182", "/.git/deadhand-nonexistent-44129")
 			vcsCal = &c
 		}
 		return *vcsCal
@@ -90,7 +90,7 @@ func (e *webPostureBatchEngine) auditVcsMetadataGo(baseURL string) {
 			remLbl = "local"
 		}
 		e.addFindingGo(WebPostureFindingGo{
-			Agent:       "SPECTRE-Protocol (VCS-Auditor)",
+			Agent:       "DEADHAND-Protocol (VCS-Auditor)",
 			Title:       "[CONFIRMED] Exposed Git Configuration File (/.git/config)",
 			Category:    "Source Control Metadata Exposure",
 			Severity:    "Critical",
@@ -123,7 +123,7 @@ func (e *webPostureBatchEngine) auditVcsMetadataGo(baseURL string) {
 			samples = append(samples, fmt.Sprintf("%s (%s)", sha8, strings.TrimSpace(matches[i][2])))
 		}
 		e.addFindingGo(WebPostureFindingGo{
-			Agent:       "SPECTRE-Protocol (VCS-Auditor)",
+			Agent:       "DEADHAND-Protocol (VCS-Auditor)",
 			Title:       "[CONFIRMED] Exposed Git Commit Reflog (/.git/logs/HEAD)",
 			Category:    "Source Control History Exposure",
 			Severity:    "High",
@@ -204,7 +204,7 @@ func (e *webPostureBatchEngine) auditArchiveRangeHeadersGo(tgt WebPostureTargetG
 				samp = samp[:16]
 			}
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Protocol (MagicByte-Verifier)",
+				Agent:       "DEADHAND-Protocol (MagicByte-Verifier)",
 				Title:       fmt.Sprintf("[CONFIRMED] Binary-Verified Exposed Archive / DB (%s — %s)", c.path, c.fmt),
 				Category:    "Sensitive Backup Exposure",
 				Severity:    "Critical",
@@ -235,7 +235,7 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 	var calProf *postureCalProfileGo
 	getCal := func() postureCalProfileGo {
 		if calProf == nil {
-			c, _ := e.calibrateDualPathGo(baseTrim, "/spectre-nonexistent-99182", "/spectre-nonexistent-44129")
+			c, _ := e.calibrateDualPathGo(baseTrim, "/deadhand-nonexistent-99182", "/deadhand-nonexistent-44129")
 			calProf = &c
 		}
 		return *calProf
@@ -284,7 +284,7 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 			ctK := strings.ToLower(hdrK.Get("Content-Type"))
 			if (stK == 200 || stK == 206) && len(bK) >= 8 && !strings.Contains(ctK, "text/html") && bytes.HasPrefix(bK, kdbxMagic) {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Protocol (MagicByte-Verifier)",
+					Agent:       "DEADHAND-Protocol (MagicByte-Verifier)",
 					Title:       fmt.Sprintf("[CONFIRMED] Binary-Verified Exposed KeePass Database (%s)", pRaw),
 					Category:    "Sensitive Backup Exposure",
 					Severity:    "Critical",
@@ -347,7 +347,7 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 						evItems = "verified directory index"
 					}
 					e.addFindingGo(WebPostureFindingGo{
-						Agent:       "SPECTRE-Web (Surface-Auditor)",
+						Agent:       "DEADHAND-Web (Surface-Auditor)",
 						Title:       fmt.Sprintf("[CONFIRMED] Open Directory Listing Enabled (%s)", pRaw),
 						Category:    "Storage / Bucket Exposure",
 						Severity:    "High",
@@ -398,7 +398,7 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 					snip = truncateValidUTF8Go(snip, 96)
 				}
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Protocol (Backup-Verifier)",
+					Agent:       "DEADHAND-Protocol (Backup-Verifier)",
 					Title:       fmt.Sprintf("[CONFIRMED] Exposed Backup / Sensitive Artifact (%s)", pRaw),
 					Category:    "Sensitive Backup Exposure",
 					Severity:    sevB,
@@ -422,7 +422,7 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 			if stM == 200 && len(bM) >= 24 && !isHtmlLikeVcsBodyGo(hdrM.Get("Content-Type"), sM) &&
 				strings.Contains(sM, "# HELP ") && strings.Contains(sM, "# TYPE ") {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Web (Infra-Auditor)",
+					Agent:       "DEADHAND-Web (Infra-Auditor)",
 					Title:       fmt.Sprintf("[CONFIRMED] Exposed Prometheus /metrics Telemetry (%s)", pRaw),
 					Category:    "Observability Exposure",
 					Severity:    "Medium",
@@ -449,7 +449,7 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 					strings.Contains(upE, "APP_KEY=") || strings.Contains(upE, "SECRET_KEY=") ||
 					strings.Contains(upE, "JWT_SECRET=") || strings.Contains(upE, "AWS_SECRET") {
 					e.addFindingGo(WebPostureFindingGo{
-						Agent:       "SPECTRE-Web (Config-Auditor)",
+						Agent:       "DEADHAND-Web (Config-Auditor)",
 						Title:       fmt.Sprintf("[CONFIRMED] Exposed Environment Configuration File (%s)", pRaw),
 						Category:    "Configuration Exposure",
 						Severity:    "Critical",
@@ -475,7 +475,7 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 			if stG == 200 && !isHtmlLikeVcsBodyGo(hdrG.Get("Content-Type"), sG) &&
 				(strings.HasPrefix(sG, "ref: refs/") || (strings.Contains(sG, "[core]") && strings.Contains(sG, "repositoryformatversion"))) {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Web (VCS-Auditor)",
+					Agent:       "DEADHAND-Web (VCS-Auditor)",
 					Title:       fmt.Sprintf("[CONFIRMED] Exposed .git Repository Metadata (%s)", pRaw),
 					Category:    "Source Code Exposure",
 					Severity:    "High",
@@ -500,7 +500,7 @@ func (e *webPostureBatchEngine) auditDiscoveredSensitiveEndpointsGo(tgt WebPostu
 			if stA == 200 && strings.Contains(ctA, "json") &&
 				(strings.Contains(sA, `"propertySources"`) || strings.Contains(sA, `"contexts"`)) {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Web (Actuator-Auditor)",
+					Agent:       "DEADHAND-Web (Actuator-Auditor)",
 					Title:       fmt.Sprintf("[CONFIRMED] Exposed Spring Boot Actuator Configuration (%s)", pRaw),
 					Category:    "Diagnostic Endpoint Exposure",
 					Severity:    "High",

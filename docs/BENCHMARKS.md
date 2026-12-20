@@ -20,12 +20,12 @@ python3 benchmarks/run_industry_6_gauntlet.py
 python3 benchmarks/run_owasp_official_benchmark.py
 ```
 
-## 2. Battleground 1 — Container LSC: Aqua Trivy `v0.58.1` vs SPECTRE `CGO_ENABLED=0` `oci://`
+## 2. Battleground 1 — Container LSC: Aqua Trivy `v0.58.1` vs DEADHAND `CGO_ENABLED=0` `oci://`
 
 - **Competitor Image:** `aquasec/trivy:0.58.1` (`sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7`, pre-warmed `~700 MB` `trivy.db` cache with `--skip-db-update`).
-- **SPECTRE Mode:** `env PATH="" ./core/native/spectre-intel-indexer oci --json <image.tar>` (zero Python, direct `SQLite format 3` B-Tree `io.ReaderAt` `O(log N)` index seeks across `635,931` Threat-Intel rows / `330,729` Notus LSC advisories including Canonical Ubuntu CVE OVAL, `dpkg Source:` & `apk o:` epoch-aligned normalization, streaming `.tar` reader, optional `--sarif` & `--sbom`).
+- **DEADHAND Mode:** `env PATH="" ./core/native/deadhand-intel-indexer oci --json <image.tar>` (zero Python, direct `SQLite format 3` B-Tree `io.ReaderAt` `O(log N)` index seeks across `635,931` Threat-Intel rows / `330,729` Notus LSC advisories including Canonical Ubuntu CVE OVAL, `dpkg Source:` & `apk o:` epoch-aligned normalization, streaming `.tar` reader, optional `--sarif` & `--sbom`).
 
-| Image (`sha256` Prefix) | Archive | SPECTRE Findings (Distinct CVEs) | SPECTRE Time / Peak RSS / Temp Disk | Trivy Fixed CVEs (Unfixed Noise) | Trivy Time (Warm Cache) |
+| Image (`sha256` Prefix) | Archive | DEADHAND Findings (Distinct CVEs) | DEADHAND Time / Peak RSS / Temp Disk | Trivy Fixed CVEs (Unfixed Noise) | Trivy Time (Warm Cache) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | `debian:11.6` (`0a78ed641b76`) | `52.5 MB` | `9` src pkgs (`21` CVEs, `100%` in Trivy fixed) | `737.0 ms` / **`25.2 MB`** / **`0 MB`** | `104` binary×CVE (`225` unfixed) | `865.3 ms` |
 | `debian:11` (`6f519a814403`, patched `11.11`) | `55.1 MB` | **`0` pkgs (`0` backport FP)** | `658.0 ms` / **`25.6 MB`** / **`0 MB`** | **`0` fixed** (`225` unfixed) | `431.3 ms` |
@@ -34,39 +34,39 @@ python3 benchmarks/run_owasp_official_benchmark.py
 | `python:3.9-slim` (`2d97f6910b16`) | `45.0 MB` | `3` src pkgs (`9` CVEs, `100%` in Trivy fixed) | `814.0 ms` / **`29.8 MB`** / **`0 MB`** | `157` binary×CVE (`84` unfixed) | `476.8 ms` |
 
 **Honest Interpretation:**
-- **100% Ubuntu 22.04 Fixed-CVE Parity & 0% Backport False Positives:** With Canonical Ubuntu OVAL + multi-CVE OSV USN indexing (`330,729` Notus LSC rows, compiler-free updates via `spectre-core sync-db`), SPECTRE achieves **`37/37` (`100.0%`) exact fixed-CVE parity** with Aqua Trivy on `ubuntu:22.04` and **`0` false positives** on patched `debian:11` (`11.11`) and `alpine:3.18` in `17.5–29.8 MB` OS peak RSS and `0 bytes` of temporary disk extraction.
-- **Where Trivy Wins:** Trivy enumerates older Debian LTS (`DLA-*`) sub-package binary×CVE matrices on legacy `debian:11.6` / `python:3.9-slim` and additional OS families (Amazon Linux, Chainguard, Wolfi, Photon) beyond SPECTRE's Debian/Ubuntu/Alpine/RHEL-Rocky-Alma/Windows-MSRC/NetOS scope.
+- **100% Ubuntu 22.04 Fixed-CVE Parity & 0% Backport False Positives:** With Canonical Ubuntu OVAL + multi-CVE OSV USN indexing (`330,729` Notus LSC rows, compiler-free updates via `deadhand-core sync-db`), DEADHAND achieves **`37/37` (`100.0%`) exact fixed-CVE parity** with Aqua Trivy on `ubuntu:22.04` and **`0` false positives** on patched `debian:11` (`11.11`) and `alpine:3.18` in `17.5–29.8 MB` OS peak RSS and `0 bytes` of temporary disk extraction.
+- **Where Trivy Wins:** Trivy enumerates older Debian LTS (`DLA-*`) sub-package binary×CVE matrices on legacy `debian:11.6` / `python:3.9-slim` and additional OS families (Amazon Linux, Chainguard, Wolfi, Photon) beyond DEADHAND's Debian/Ubuntu/Alpine/RHEL-Rocky-Alma/Windows-MSRC/NetOS scope.
 
 ## 3. Battleground 2 — Live OWASP Juice Shop, Live OWASP VAmPI, 5 Soft-200 Decoys & 4-Role JWT BOLA
 
 - **Target Containers:** `bkimminich/juice-shop:v17.1.1` (`sha256:9e437b456e444ff001d1663e4f6f05c796fe02f1058dd2651d6791a15b43dfeb`) and `erev0s/vampi:latest` (`sha256:d3d562f8fc1660767228018cc9f48a26782321a3f142f319b13592061284bd71`).
 - **Competitor Binary:** ProjectDiscovery `Nuclei v3.11.1` (`715` templates in `http/exposures/`).
 
-| Evaluation Workload | SPECTRE (`v0.1.0`) | ProjectDiscovery Nuclei (`v3.11.1`) |
+| Evaluation Workload | DEADHAND (`v0.1.0`) | ProjectDiscovery Nuclei (`v3.11.1`) |
 | :--- | :---: | :---: |
 | **OWASP Juice Shop Confirmed Non-Info Exposures** | **`1`** (`Exposed Prometheus Telemetry /metrics`) | `0–1` non-info |
 | **5 Soft-200 Decoy Personas (`SPA`, `Cloudflare 200`, `SSO`, `JSON 404`, `Nginx 200`)** | **`0` FPs** (across `5,858` active checks) | **`0` non-info FPs** |
 | **Live JWT 4-Role BOLA (`OWASP VAmPI` `/books/v1/*`, `Juice Shop` `/rest/basket/*` + 4-Role Org Routes)** | **`4/4` TP (`100%`), `0/6` FP (`0%`)** | Not Supported (`N/A`) |
 | **Total Wall-Clock Execution Time** | **`2,267.2 ms`** | `20,570.6 ms` (`9.1x` slower) |
 
-## 4. Battleground 3 — 216-Case 6-Language Polyglot SAST: Semgrep OSS `v1.104.0` vs SPECTRE `tree-sitter 0.25`
+## 4. Battleground 3 — 216-Case 6-Language Polyglot SAST: Semgrep OSS `v1.104.0` vs DEADHAND `tree-sitter 0.25`
 
 - **Competitor Container:** `semgrep/semgrep:1.104.0` (`sha256:74935f447159a10cf36c6521fc30f1b3a0930c8083aa11b2852fa8c2a00c2871`, `--config p/default`).
 - **Corpus:** **`216` labeled cases** (`36` per language across **Python, TypeScript/JS/TSX, Go, Java, PHP, and C#**: `108` true vulnerabilities including 2-hop/3-hop cross-file taint and `6` dynamic runtime reflection cases; `108` adversarial CFG Dominator, `CfgPhiNode` SSA, parameterized-bind, sanitizer, and TypeScript pure-interface traps).
 
 | Engine | TP (`/108`) | FP (`/108`) | TN (`/108`) | FN (`/108`) | Precision | Recall | Wall Time |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **SPECTRE `tree-sitter 0.25` CST/CFG/Phi-SSA + DFA + Open YAML SAST Rules (6-Lang Corpus)** | **`102`** | **`0`** | **`108`** | `6` | **`100.0%`** | **`94.4%`** | **`385.77 ms`** (`22.4x` faster) |
+| **DEADHAND `tree-sitter 0.25` CST/CFG/Phi-SSA + DFA + Open YAML SAST Rules (6-Lang Corpus)** | **`102`** | **`0`** | **`108`** | `6` | **`100.0%`** | **`94.4%`** | **`385.77 ms`** (`22.4x` faster) |
 | **Semgrep OSS (`--config p/default`)** | `67` | `22` | `86` | `41` | `75.3%` | `62.0%` | `8,646.55 ms` |
 
 **Per-Language Breakdown (`36` cases = `18` TP + `18` TN per language):**
-- **Python (`36`):** SPECTRE `17/18` TP, `0/18` FP | Semgrep OSS `16/18` TP, `5/18` FP
-- **TypeScript / TSX (`36`):** SPECTRE `17/18` TP, `0/18` FP | Semgrep OSS `6/18` TP, `0/18` FP (misses cross-file taint & custom pool/redirect sinks without Pro)
-- **Go (`36`):** SPECTRE `17/18` TP, `0/18` FP | Semgrep OSS `18/18` TP, `8/18` FP (flags `strconv.Atoi` early-return guarded queries)
-- **Java (`36`):** SPECTRE `17/18` TP, `0/18` FP | Semgrep OSS `9/18` TP, `9/18` FP (flags `try { Integer.parseInt } catch { return }` guarded JDBC)
-- **PHP (`36`):** SPECTRE `17/18` TP, `0/18` FP | Semgrep OSS `9/18` TP, `0/18` FP
-- **C# (`36`):** SPECTRE `17/18` TP, `0/18` FP | Semgrep OSS `9/18` TP, `0/18` FP
-- **Honest Static Boundary (`6` FN in SPECTRE):** All `6` SPECTRE false negatives are dynamic string-concatenated reflection dispatches (`getattr(cursor, 'exe'+'cute')`, `db['qu'+'ery']`, `reflect.ValueOf(db).MethodByName`, `Method.invoke`, `$pdo->$m`, `GetType().GetMethod`).
+- **Python (`36`):** DEADHAND `17/18` TP, `0/18` FP | Semgrep OSS `16/18` TP, `5/18` FP
+- **TypeScript / TSX (`36`):** DEADHAND `17/18` TP, `0/18` FP | Semgrep OSS `6/18` TP, `0/18` FP (misses cross-file taint & custom pool/redirect sinks without Pro)
+- **Go (`36`):** DEADHAND `17/18` TP, `0/18` FP | Semgrep OSS `18/18` TP, `8/18` FP (flags `strconv.Atoi` early-return guarded queries)
+- **Java (`36`):** DEADHAND `17/18` TP, `0/18` FP | Semgrep OSS `9/18` TP, `9/18` FP (flags `try { Integer.parseInt } catch { return }` guarded JDBC)
+- **PHP (`36`):** DEADHAND `17/18` TP, `0/18` FP | Semgrep OSS `9/18` TP, `0/18` FP
+- **C# (`36`):** DEADHAND `17/18` TP, `0/18` FP | Semgrep OSS `9/18` TP, `0/18` FP
+- **Honest Static Boundary (`6` FN in DEADHAND):** All `6` DEADHAND false negatives are dynamic string-concatenated reflection dispatches (`getattr(cursor, 'exe'+'cute')`, `db['qu'+'ery']`, `reflect.ValueOf(db).MethodByName`, `Method.invoke`, `$pdo->$m`, `GetType().GetMethod`).
 
 ## 5. Battleground 4 — Official OWASP Benchmark Suite (`3,970` Standard Cases) vs Semgrep OSS `v1.104.0`
 
@@ -75,20 +75,20 @@ python3 benchmarks/run_owasp_official_benchmark.py
 
 | Official Suite (`Cases`) | Engine | TP | FP | TPR (Recall) | FPR (False Alarm) | Precision | OWASP Youden ($J$) | Wall Time |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **OWASP BenchmarkJava v1.2** (`2,740`) | **SPECTRE `v0.1.0`** (`tree-sitter` + DFA/CHA + YAML SAST) | **`956`** | **`13`** | **`67.56%`** | **`0.98%`** | **`98.66%`** | **`+66.58%`** | **`7,128.4 ms`** |
+| **OWASP BenchmarkJava v1.2** (`2,740`) | **DEADHAND `v0.1.0`** (`tree-sitter` + DFA/CHA + YAML SAST) | **`956`** | **`13`** | **`67.56%`** | **`0.98%`** | **`98.66%`** | **`+66.58%`** | **`7,128.4 ms`** |
 | **OWASP BenchmarkJava v1.2** (`2,740`) | **Semgrep OSS `v1.104.0`** (`--config p/default`) | `1,248` | `552` | `88.20%` | `41.66%` | `69.33%` | `+46.54%` | `48,435.9 ms` |
-| **OWASP BenchmarkPython v0.1** (`1,230`) | **SPECTRE `v0.1.0`** (`tree-sitter` + DFA/CHA + YAML SAST) | **`262`** | **`27`** | **`57.96%`** | **`3.47%`** | **`90.66%`** | **`+54.49%`** | **`1,799.1 ms`** |
+| **OWASP BenchmarkPython v0.1** (`1,230`) | **DEADHAND `v0.1.0`** (`tree-sitter` + DFA/CHA + YAML SAST) | **`262`** | **`27`** | **`57.96%`** | **`3.47%`** | **`90.66%`** | **`+54.49%`** | **`1,799.1 ms`** |
 | **OWASP BenchmarkPython v0.1** (`1,230`) | **Semgrep OSS `v1.104.0`** (`--config p/default`) | `114` | `86` | `25.22%` | `11.05%` | `57.00%` | `+14.17%` | `25,377.6 ms` |
 
 **Honest Interpretation:**
-- On **OWASP BenchmarkJava v1.2**, Semgrep OSS achieves higher raw recall (`88.20%` vs `67.56%`) by flagging sink patterns without constant-branch/container pruning, incurring a **`41.66%` false-positive rate** (`552` false alarms). SPECTRE's `rust_cst_const_container_dfa` constant-folding, dead-branch pruning, key/index-sensitive container tracking, and CHA helper summaries cut false alarms by **`42.5x` (`FPR = 0.98%`, `98.66%` Precision)** — yielding a **`+20.04`-point higher OWASP Youden score (`+66.58%` vs `+46.54%`)** in **`6.8x` less time**.
-- On **OWASP BenchmarkPython v0.1**, SPECTRE outperforms Semgrep OSS on **every axis simultaneously**: **`+40.32` higher Youden (`+54.49%` vs `+14.17%`)**, **`2.3x` higher recall**, **`3.2x` lower FPR**, and **`14.1x` faster execution**.
+- On **OWASP BenchmarkJava v1.2**, Semgrep OSS achieves higher raw recall (`88.20%` vs `67.56%`) by flagging sink patterns without constant-branch/container pruning, incurring a **`41.66%` false-positive rate** (`552` false alarms). DEADHAND's `rust_cst_const_container_dfa` constant-folding, dead-branch pruning, key/index-sensitive container tracking, and CHA helper summaries cut false alarms by **`42.5x` (`FPR = 0.98%`, `98.66%` Precision)** — yielding a **`+20.04`-point higher OWASP Youden score (`+66.58%` vs `+46.54%`)** in **`6.8x` less time**.
+- On **OWASP BenchmarkPython v0.1**, DEADHAND outperforms Semgrep OSS on **every axis simultaneously**: **`+40.32` higher Youden (`+54.49%` vs `+14.17%`)**, **`2.3x` higher recall**, **`3.2x` lower FPR**, and **`14.1x` faster execution**.
 
 ## 5B. Mandatory 6-Benchmark Sequential Industry Gauntlet (`Law 39` — `run_industry_6_gauntlet.py`)
 
-Every new feature, SAST/DAST/BOLA/NVT/LSC detection-engine modification, or full-codebase audit in SPECTRE executes all 6 canonical external industry benchmarks sequentially:
+Every new feature, SAST/DAST/BOLA/NVT/LSC detection-engine modification, or full-codebase audit in DEADHAND executes all 6 canonical external industry benchmarks sequentially:
 
-| Stage | Official Industry Suite / Target | Workload & Scope | SPECTRE `v0.1.0` Verified Result | Wall Time |
+| Stage | Official Industry Suite / Target | Workload & Scope | DEADHAND `v0.1.0` Verified Result | Wall Time |
 | :---: | :--- | :--- | :--- | :---: |
 | **1** | **OWASP Benchmark** (`Java v1.2` + `Python v0.1`) | `3,970` official labeled cases (`2,740` Java + `1,230` Python) | Java: **`Youden +66.58%`** (`TPR 67.56%`, `FPR 0.98%`, `Prec 98.66%`); Python: **`Youden +54.49%`** (`TPR 57.96%`, `FPR 3.47%`) | `8.93 s` |
 | **2** | **OWASP crAPI `v1.1.5`** | Live 10-container microservice Docker API (`identity` Java, `workshop` Python, `community` Go, `web` Nginx/React) + 4-lang source/IaC/SCA | Live 4-Role BOLA/BFLA: **`4/4` TP, `0/4` FP (`Youden +100.0%`)** + OpenAPI 3 BFLA; Static: **`21` verified findings (`0` vendor FP, `6/6` crAPI classes)** | `1.54 s` live / `2.57 s` static |

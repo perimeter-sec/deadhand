@@ -1,4 +1,4 @@
-// SPECTRE Standalone Zero-Python SARIF 2.1.0, CycloneDX 1.5 SBOM & Threat-Intel DB Sync (v0.1.0, ABI=1000, CGO=0)
+// DEADHAND Standalone Zero-Python SARIF 2.1.0, CycloneDX 1.5 SBOM & Threat-Intel DB Sync (v0.1.0, ABI=1000, CGO=0)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -24,9 +24,9 @@ import (
 )
 
 const (
-	defaultIntelDbFeedLatestURL = "https://github.com/AmaQi701/spectre-recon/releases/download/intel-feed-latest/spectre-intel-db.sqlite.gz"
-	defaultIntelDbReleaseURL    = "https://github.com/AmaQi701/spectre-recon/releases/download/v0.1.0/spectre-intel-db.sqlite.gz"
-	defaultIntelDbLatestStable  = "https://github.com/AmaQi701/spectre-recon/releases/latest/download/spectre-intel-db.sqlite.gz"
+	defaultIntelDbFeedLatestURL = "https://github.com/perimeter-sec/deadhand/releases/download/intel-feed-latest/deadhand-intel-db.sqlite.gz"
+	defaultIntelDbReleaseURL    = "https://github.com/perimeter-sec/deadhand/releases/download/v0.1.0/deadhand-intel-db.sqlite.gz"
+	defaultIntelDbLatestStable  = "https://github.com/perimeter-sec/deadhand/releases/latest/download/deadhand-intel-db.sqlite.gz"
 	maxCompressedDbBytes        = 512 << 20  // 512 MiB cap for compressed .gz stream
 	maxDecompressedDbBytes      = 1536 << 20 // 1.5 GiB cap against gzip decompression bombs
 )
@@ -88,7 +88,7 @@ func writeAtomicRegularOrStdoutGo(outPath string, data []byte, perm os.FileMode)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmpF, err := os.CreateTemp(dir, ".spectre_out_*.tmp")
+	tmpF, err := os.CreateTemp(dir, ".deadhand_out_*.tmp")
 	if err != nil {
 		return err
 	}
@@ -195,7 +195,7 @@ func BundleIntelDbGzipGo(srcDbPath string, outGzPath string) (*StandaloneBundleD
 	}
 	defer inF.Close()
 
-	tmpGz, err := os.CreateTemp(outDir, ".spectre_db_bundle_*.gz.tmp")
+	tmpGz, err := os.CreateTemp(outDir, ".deadhand_db_bundle_*.gz.tmp")
 	if err != nil {
 		return nil, err
 	}
@@ -204,7 +204,7 @@ func BundleIntelDbGzipGo(srcDbPath string, outGzPath string) (*StandaloneBundleD
 	rawHasher := sha256.New()
 	mw := io.MultiWriter(tmpGz, gzHasher)
 	gw, _ := gzip.NewWriterLevel(mw, gzip.DefaultCompression)
-	gw.Name = "spectre_intel.db"
+	gw.Name = "deadhand_intel.db"
 
 	buf := make([]byte, 65536)
 	var rawBytes int64
@@ -279,19 +279,19 @@ func resolveDestIntelDbWritePathGo(explicit string) string {
 	if strings.TrimSpace(explicit) != "" {
 		return strings.TrimSpace(explicit)
 	}
-	if envP := strings.TrimSpace(os.Getenv("SPECTRE_INTEL_DB")); envP != "" {
+	if envP := strings.TrimSpace(os.Getenv("DEADHAND_INTEL_DB")); envP != "" {
 		return envP
 	}
 	if wd, err := os.Getwd(); err == nil {
-		cand := filepath.Join(wd, "intel", "spectre_intel.db")
+		cand := filepath.Join(wd, "intel", "deadhand_intel.db")
 		if fi, sErr := os.Stat(filepath.Dir(cand)); sErr == nil && fi.IsDir() {
 			return cand
 		}
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".local", "share", "spectre", "intel", "spectre_intel.db")
+		return filepath.Join(home, ".local", "share", "deadhand", "intel", "deadhand_intel.db")
 	}
-	return "intel/spectre_intel.db"
+	return "intel/deadhand_intel.db"
 }
 
 func isLoopbackHostGo(host string) bool {
@@ -390,7 +390,7 @@ func openSyncDbStreamGo(rawURL string, allowLoopback bool, cli *http.Client) (io
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "SPECTRE-ThreatIntel-Sync/0.1.0")
+	req.Header.Set("User-Agent", "DEADHAND-ThreatIntel-Sync/0.1.0")
 	resp, err := cli.Do(req)
 	if err != nil {
 		return nil, err
@@ -405,7 +405,7 @@ func openSyncDbStreamGo(rawURL string, allowLoopback bool, cli *http.Client) (io
 func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo, error) {
 	srcURL := strings.TrimSpace(req.URL)
 	if srcURL == "" {
-		srcURL = strings.TrimSpace(os.Getenv("SPECTRE_DB_URL"))
+		srcURL = strings.TrimSpace(os.Getenv("DEADHAND_DB_URL"))
 	}
 	var fallbackURLs []string
 	if srcURL == "" {
@@ -458,7 +458,7 @@ func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo,
 	if err != nil {
 		return nil, err
 	}
-	tmpGz, err := os.CreateTemp(destDir, ".spectre_sync_*.gz.tmp")
+	tmpGz, err := os.CreateTemp(destDir, ".deadhand_sync_*.gz.tmp")
 	if err != nil {
 		_ = gzRc.Close()
 		return nil, err
@@ -494,7 +494,7 @@ func SyncIntelDbFromUrlGo(req StandaloneSyncDbReqGo) (*StandaloneSyncDbReportGo,
 		_ = os.Remove(tmpGzName)
 		return nil, fmt.Errorf("gzip_header_invalid: %w", gErr)
 	}
-	tmpDb, err := os.CreateTemp(destDir, ".spectre_intel_*.db.tmp")
+	tmpDb, err := os.CreateTemp(destDir, ".deadhand_intel_*.db.tmp")
 	if err != nil {
 		_ = gr.Close()
 		_ = tmpGz.Close()
@@ -606,7 +606,7 @@ func renderSarif210BytesGo(items []sarifItemInputGo) ([]byte, error) {
 	for _, it := range items {
 		rid := strings.TrimSpace(it.RuleID)
 		if rid == "" {
-			rid = "SPECTRE-RULE"
+			rid = "DEADHAND-RULE"
 		}
 		cwe := strings.ToUpper(strings.TrimSpace(it.CWE))
 		if !strings.HasPrefix(cwe, "CWE-") {
@@ -660,9 +660,9 @@ func renderSarif210BytesGo(items []sarifItemInputGo) ([]byte, error) {
 			{
 				"tool": map[string]any{
 					"driver": map[string]any{
-						"name":           "SPECTRE",
+						"name":           "DEADHAND",
 						"version":        "0.1.0",
-						"informationUri": "https://github.com/AmaQi701/spectre-recon",
+						"informationUri": "https://github.com/perimeter-sec/deadhand",
 						"rules":          rules,
 					},
 				},
@@ -679,7 +679,7 @@ func WriteStandaloneOciSarifGo(rep *StandaloneOciAuditReportGo, outPath string) 
 	}
 	items := make([]sarifItemInputGo, 0, len(rep.Vulnerabilities))
 	for _, v := range rep.Vulnerabilities {
-		rid := "SPECTRE-LSC-" + strings.ToUpper(v.SourcePackage)
+		rid := "DEADHAND-LSC-" + strings.ToUpper(v.SourcePackage)
 		if len(v.CVEs) > 0 {
 			rid = v.CVEs[0]
 		}
@@ -798,7 +798,7 @@ func WriteStandaloneOciCycloneDxGo(
 		"metadata": map[string]any{
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
 			"tools": []map[string]any{
-				{"vendor": "SPECTRE", "name": "spectre-core", "version": "0.1.0"},
+				{"vendor": "DEADHAND", "name": "deadhand-core", "version": "0.1.0"},
 			},
 			"component": map[string]any{
 				"type":    "container",
@@ -831,7 +831,7 @@ func WriteStandaloneScanSarifGo(
 			continue
 		}
 		items = append(items, sarifItemInputGo{
-			RuleID:      fmt.Sprintf("SPECTRE-SOCK-%d", sh.Port),
+			RuleID:      fmt.Sprintf("DEADHAND-SOCK-%d", sh.Port),
 			Title:       sh.Title,
 			Severity:    sh.Severity,
 			CVSS:        sh.CVSS,
@@ -874,7 +874,7 @@ func WriteStandaloneBolaSarifGo(rep *LiveBolaReplayReportGo, outPath string) err
 			cvss = 9.1
 		}
 		items = append(items, sarifItemInputGo{
-			RuleID:      fmt.Sprintf("SPECTRE-BOLA-%d", idx+1),
+			RuleID:      fmt.Sprintf("DEADHAND-BOLA-%d", idx+1),
 			Title:       f.Class,
 			Severity:    f.Severity,
 			CVSS:        cvss,

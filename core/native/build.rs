@@ -1,4 +1,4 @@
-// SPECTRE Cargo Build Script — Preserves compiled C tree-sitter grammar symbols in cdylib .dynsym
+// DEADHAND Cargo Build Script — Preserves compiled C tree-sitter grammar symbols in cdylib .dynsym
 // SPDX-License-Identifier: MIT
 
 fn main() {

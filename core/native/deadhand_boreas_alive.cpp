@@ -1,9 +1,9 @@
 //go:build ignore
-// SPECTRE Boreas-Class Multi-Probe Alive Discovery Kernel (C++17 Poller + Opportunistic ICMP)
+// DEADHAND Boreas-Class Multi-Probe Alive Discovery Kernel (C++17 Poller + Opportunistic ICMP)
 // SPDX-License-Identifier: MIT
-// Compiled into libspectre_accel.so with -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong
+// Compiled into libdeadhand_accel.so with -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong
 
-#include "spectre_poller_compat.hpp"
+#include "deadhand_poller_compat.hpp"
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -184,10 +184,10 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
     if (!any_eligible) return;
 
     bool is_raw = true;
-    int fd = spectre_socket_nonblock(AF_INET, SOCK_RAW, IPPROTO_ICMP);
+    int fd = deadhand_socket_nonblock(AF_INET, SOCK_RAW, IPPROTO_ICMP);
     if (fd < 0) {
         is_raw = false;
-        fd = spectre_socket_nonblock(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
+        fd = deadhand_socket_nonblock(AF_INET, SOCK_DGRAM, IPPROTO_ICMP);
     }
     if (fd < 0) return;
 
@@ -211,7 +211,7 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
         uint16_t seq = static_cast<uint16_t>((idx + 1) & 0xFFFFU);
         pkt[6] = static_cast<uint8_t>((seq >> 8) & 0xFFU);
         pkt[7] = static_cast<uint8_t>(seq & 0xFFU);
-        std::memcpy(pkt + 8, "SPECTRE1", 8);
+        std::memcpy(pkt + 8, "DEADHAND1", 8);
         uint16_t csum = compute_rfc1071_checksum(pkt, sizeof(pkt));
         pkt[2] = static_cast<uint8_t>((csum >> 8) & 0xFFU);
         pkt[3] = static_cast<uint8_t>(csum & 0xFFU);
@@ -224,21 +224,21 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
     }
 
     if (sent_cnt == 0) {
-        spectre_close_socket(fd);
+        deadhand_close_socket(fd);
         return;
     }
 
     int epfd = epoll_create1(EPOLL_CLOEXEC);
     if (epfd < 0) {
-        spectre_close_socket(fd);
+        deadhand_close_socket(fd);
         return;
     }
     struct epoll_event ev{};
     ev.events = EPOLLIN;
     ev.data.u32 = 0U;
     if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-        spectre_close_poller(epfd);
-        spectre_close_socket(fd);
+        deadhand_close_poller(epfd);
+        deadhand_close_socket(fd);
         return;
     }
 
@@ -250,7 +250,7 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
         struct epoll_event rev{};
         int n = epoll_wait(epfd, &rev, 1, 15);
         if (n < 0) {
-            if (spectre_sock_errno() == EINTR) continue;
+            if (deadhand_sock_errno() == EINTR) continue;
             break;
         }
         if (n == 0) continue;
@@ -259,7 +259,7 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
             struct sockaddr_in src{};
             socklen_t slen = sizeof(src);
             ssize_t r = recvfrom(fd, reinterpret_cast<char*>(rbuf), sizeof(rbuf), MSG_DONTWAIT, reinterpret_cast<struct sockaddr*>(&src), &slen);
-            if (r < 0 && spectre_sock_errno() == EINTR) continue;
+            if (r < 0 && deadhand_sock_errno() == EINTR) continue;
             if (r <= 0) break;
             size_t icmp_off = 0;
             if (is_raw) {
@@ -274,7 +274,7 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
                 uint16_t rx_id = (static_cast<uint16_t>(rbuf[icmp_off + 4]) << 8) | static_cast<uint16_t>(rbuf[icmp_off + 5]);
                 if (rx_id != ident) continue;
             }
-            if (std::memcmp(rbuf + icmp_off + 8, "SPECTRE1", 8) != 0) continue;
+            if (std::memcmp(rbuf + icmp_off + 8, "DEADHAND1", 8) != 0) continue;
             auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(SteadyClock::now() - t0).count();
             for (auto& t : targets) {
                 if (!t.is_v6 && !t.alive && t.addr4.s_addr == src.sin_addr.s_addr) {
@@ -286,15 +286,15 @@ void run_opportunistic_icmp_stage(std::vector<BoreasTargetEntry>& targets, int w
             }
         }
     }
-    spectre_close_poller(epfd);
-    spectre_close_socket(fd);
+    deadhand_close_poller(epfd);
+    deadhand_close_socket(fd);
 }
 
 } // namespace
 
 extern "C" {
 
-int spectre_cpp_boreas_alive_probe(
+int deadhand_cpp_boreas_alive_probe(
     const char* ip_csv,
     const int* tcp_ports,
     size_t num_ports,
@@ -374,7 +374,7 @@ int spectre_cpp_boreas_alive_probe(
             EpollSlot& sl = slots[s_idx];
             if (!sl.active) return;
             epoll_ctl(epfd, EPOLL_CTL_DEL, sl.fd, nullptr);
-            spectre_close_socket(sl.fd);
+            deadhand_close_socket(sl.fd);
             sl.fd = -1;
             sl.active = false;
             active_cnt--;
@@ -387,7 +387,7 @@ int spectre_cpp_boreas_alive_probe(
                 if (tgt.alive && tgt.method == "tcp_open") continue;
 
                 int dom = tgt.is_v6 ? AF_INET6 : AF_INET;
-                int fd = spectre_socket_nonblock(dom, SOCK_STREAM, 0);
+                int fd = deadhand_socket_nonblock(dom, SOCK_STREAM, 0);
                 if (fd < 0) continue;
                 int rc = -1;
                 if (tgt.is_v6) {
@@ -404,16 +404,16 @@ int spectre_cpp_boreas_alive_probe(
                     rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa4), sizeof(sa4));
                 }
                 if (rc == 0) {
-                    spectre_close_socket(fd);
+                    deadhand_close_socket(fd);
                     tgt.alive = true;
                     tgt.method = "tcp_open";
                     tgt.responsive_port = tk.port;
                     if (tgt.rtt_us <= 0) tgt.rtt_us = 10;
                     continue;
                 }
-                int c_err = spectre_sock_errno();
+                int c_err = deadhand_sock_errno();
                 if (c_err == ECONNREFUSED && !tgt.is_loopback && tgt.pinned_port == 0) {
-                    spectre_close_socket(fd);
+                    deadhand_close_socket(fd);
                     if (!tgt.alive) {
                         tgt.alive = true;
                         tgt.method = "tcp_rst";
@@ -422,15 +422,15 @@ int spectre_cpp_boreas_alive_probe(
                     }
                     continue;
                 }
-                if (!spectre_sock_in_progress()) {
-                    spectre_close_socket(fd);
+                if (!deadhand_sock_in_progress()) {
+                    deadhand_close_socket(fd);
                     continue;
                 }
                 struct epoll_event ev{};
                 ev.events = EPOLLOUT | EPOLLERR | EPOLLHUP;
                 ev.data.u32 = static_cast<uint32_t>(s_idx);
                 if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-                    spectre_close_socket(fd);
+                    deadhand_close_socket(fd);
                     continue;
                 }
                 EpollSlot& sl = slots[s_idx];
@@ -454,7 +454,7 @@ int spectre_cpp_boreas_alive_probe(
         while (active_cnt > 0) {
             int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), 15);
             if (n < 0) {
-                if (spectre_sock_errno() == EINTR) continue;
+                if (deadhand_sock_errno() == EINTR) continue;
                 break;
             }
             auto now_tp = SteadyClock::now();
@@ -463,7 +463,7 @@ int spectre_cpp_boreas_alive_probe(
                 if (s_idx >= slots.size() || !slots[s_idx].active) continue;
                 EpollSlot& sl = slots[s_idx];
                 int so_err = 0;
-                int g_rc = spectre_getsockopt_error(sl.fd, so_err);
+                int g_rc = deadhand_getsockopt_error(sl.fd, so_err);
                 auto rtt = std::chrono::duration_cast<std::chrono::microseconds>(now_tp - sl.start_tp).count();
                 BoreasTargetEntry& tgt = targets[sl.target_idx];
                 if (g_rc == 0 && so_err == 0) {
@@ -497,7 +497,7 @@ int spectre_cpp_boreas_alive_probe(
                 close_slot(s);
             }
         }
-        spectre_close_poller(epfd);
+        deadhand_close_poller(epfd);
     }
 
     std::string out_lines;
@@ -519,7 +519,7 @@ int spectre_cpp_boreas_alive_probe(
     return alive_cnt;
 }
 
-int spectre_cpp_boreas_alive_probe_ex(
+int deadhand_cpp_boreas_alive_probe_ex(
     const char* ip_csv,
     const int* tcp_ports,
     size_t num_ports,
@@ -538,7 +538,7 @@ int spectre_cpp_boreas_alive_probe_ex(
             return -3; // Law 32: refuse direct raw/poller sockets when proxy_url is set
         }
     }
-    return spectre_cpp_boreas_alive_probe(
+    return deadhand_cpp_boreas_alive_probe(
         ip_csv, tcp_ports, num_ports, timeout_ms, max_concurrency, out_buf, out_cap
     );
 }

@@ -1,5 +1,5 @@
 """
-SPECTRE — Local End-to-End Integration Benchmark
+DEADHAND — Local End-to-End Integration Benchmark
 """
 
 from __future__ import annotations
@@ -425,7 +425,7 @@ def run_benchmark() -> None:
             assert len(ftp_anon_hits) == 1, f"FTP Anon check or shared-IP dedup failed: {ftp_anon_hits}"
             assert any("SMB Signing Not Required" in t for t in titles), f"SMB signing check failed: {titles}"
             assert any("Exposed UDP SNMP" in t for t in titles), f"UDP SNMP check failed: {titles}"
-            assert all(str(f.get("agent", "")).startswith("SPECTRE-") for f in bundle["findings"]), "Non-canonical agent tag leaked (Law 19)"
+            assert all(str(f.get("agent", "")).startswith("DEADHAND-") for f in bundle["findings"]), "Non-canonical agent tag leaked (Law 19)"
             assert all(
                 1 <= int(f.get("qod_score") or 0) <= 100 and "QoD:" in str(f.get("confidence", ""))
                 for f in bundle["findings"]

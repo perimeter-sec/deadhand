@@ -37,7 +37,7 @@ steps:
   path: /realms/master/protocol/openid-connect/certs
   headers:
     Accept: application/json
-    X-Spectre-Diag: '{{kc_iss}}'
+    X-DeadHand-Diag: '{{kc_iss}}'
   status_any:
   - 200
   min_bytes: 32

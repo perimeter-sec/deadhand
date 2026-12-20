@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 id: YAML-NVT-041
 title: Unauthenticated Docker Engine Daemon REST API Exposed (/info)
 category: Cloud & Orchestration Posture

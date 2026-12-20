@@ -1,5 +1,5 @@
 """
-SPECTRE Native Stage 1 & Stage 2 Network Discovery Bridge
+DEADHAND Native Stage 1 & Stage 2 Network Discovery Bridge
 =========================================================
 Integrates the standalone Go DNS/Wildcard/AXFR/X.509/CDN/VirtualHost/Takeover engine
 (`fast_go_recon_dns`), C++17 Multi-Host/CIDR `epoll` TCP prober
@@ -135,7 +135,7 @@ def enrich_asn_and_isp_intel_offline(db, project_id: int, log_fn) -> int:
         )
         updated += 1
     if updated:
-        log_fn(f"[SPECTRE Offline CIDR & Subnet Mapper] {updated} ta host IP bo'yicha CDN/Origin va /24 Subnet klassifikatsiyalandi.")
+        log_fn(f"[DEADHAND Offline CIDR & Subnet Mapper] {updated} ta host IP bo'yicha CDN/Origin va /24 Subnet klassifikatsiyalandi.")
     return updated
 
 
@@ -159,7 +159,7 @@ def run_native_go_stage1_dns(
 
     if kind == "cidr":
         cidr_ips = scope.expand_in_scope_targets(primary_target, max_cidr_hosts=256)
-        log_fn(f"[SPECTRE Native CIDR Scope] {primary_target} -> {len(cidr_ips)} ta in-scope IPv4/IPv6 host C++17 epoll skaneriga tayyorlandi.")
+        log_fn(f"[DEADHAND Native CIDR Scope] {primary_target} -> {len(cidr_ips)} ta in-scope IPv4/IPv6 host C++17 epoll skaneriga tayyorlandi.")
         return {"kind": "cidr", "cidr_ips": cidr_ips, "direct_origin_ips": cidr_ips}
 
     if kind == "ip":
@@ -286,7 +286,7 @@ def run_native_go_stage1_dns(
         ax_srv = go_rep.get("axfr_server") or "ns"
         ax_list = go_rep.get("axfr_discovered") or []
         agent.db.upsert_finding(
-            project_id, "SPECTRE-Recon (Go-AXFR)", f"DNS Zone Transfer (AXFR) Enabled on {ax_srv}",
+            project_id, "DEADHAND-Recon (Go-AXFR)", f"DNS Zone Transfer (AXFR) Enabled on {ax_srv}",
             "DNS Misconfiguration", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
             "CWE-200", "A05:2021 - Security Misconfiguration", f"{apex} (@{ax_srv})",
             f"RFC 5936 TCP AXFR returned {len(ax_list)} zone hosts: {', '.join(ax_list[:12])}",
@@ -301,7 +301,7 @@ def run_native_go_stage1_dns(
         prov = tk.get("provider") or "Cloud Provider"
         if sub_h and scope.is_in_scope(sub_h)[0]:
             agent.db.upsert_finding(
-                project_id, "SPECTRE-Recon (Go-Takeover)",
+                project_id, "DEADHAND-Recon (Go-Takeover)",
                 f"[CONFIRMED] Subdomain Takeover via Dangling CNAME ({sub_h} -> {prov})",
                 "Subdomain Takeover", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:H/A:N",
                 "CWE-350", "A05:2021 - Security Misconfiguration", sub_h,
@@ -320,14 +320,14 @@ def run_native_go_stage1_dns(
         ip_primary = v4_list[0] if v4_list else (v6_list[0] if v6_list else "")
         if (ip_primary.startswith("127.") or ip_primary in ("0.0.0.0", "::1")) and not is_priv_zone:
             agent.db.upsert_finding(
-                project_id, "SPECTRE-Recon", f"DNS Subdomain Pointing to Loopback ({dom} -> {ip_primary})",
+                project_id, "DEADHAND-Recon", f"DNS Subdomain Pointing to Loopback ({dom} -> {ip_primary})",
                 "SSRF / DNS Rebinding Gadget", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
                 "CWE-918", "A10:2021 - Server-Side Request Forgery (SSRF)", dom,
                 f"Subdomain {dom} resolves to loopback address {ip_primary} (SSRF filter bypass gadget).",
                 "Subdomen 127.0.0.1 (localhost) manziliga yo'naltirilgan — bu SSRF himoyalarini aylanib o'tishda ishlatilishi mumkin.",
                 "Ommaviy DNS zonasidan 127.0.0.1 ga ishora qiluvchi A yozuvlarini o'chiring.",
             )
-            agent.db.upsert_domain(project_id, dom, ip="", cname=f"loopback:{ip_primary}", source="SPECTRE-Go-DNS")
+            agent.db.upsert_domain(project_id, dom, ip="", cname=f"loopback:{ip_primary}", source="DEADHAND-Go-DNS")
             continue
         cname_v = nd.get("cname") or ""
         cdn_v = nd.get("cdn_waf") or classify_ip_cdn_offline(ip_primary, cname_v)
@@ -357,7 +357,7 @@ def run_native_go_stage1_dns(
                     )
         agent.db.upsert_domain(
             project_id, dom, ip=ip_primary, cname=cname_v,
-            records=recs, cdn_waf=cdn_v, source=nd.get("source") or "SPECTRE-Go-DNS",
+            records=recs, cdn_waf=cdn_v, source=nd.get("source") or "DEADHAND-Go-DNS",
         )
 
     for vh in go_rep.get("discovered_vhosts") or []:
@@ -376,7 +376,7 @@ def run_native_go_stage1_dns(
             vh_code = int(vh.get("status_code") or 200)
             vh_title = str(vh.get("title") or "")[:60]
             agent.db.upsert_finding(
-                project_id, "SPECTRE-Origin (Go-VHost)",
+                project_id, "DEADHAND-Origin (Go-VHost)",
                 f"Hidden VirtualHost Discovered ({vhost_name} on {orig_ip})",
                 "Hidden Infrastructure (VHost)", "High", 7.5,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-200",
@@ -558,7 +558,7 @@ def run_passive_osint_mesh(agent, project_id: int, domain: str, scope: ScopeGuar
     t_cls = ScopeGuard.classify_target(domain)
     if t_cls.get("kind") != "domain" or bool(t_cls.get("is_private")):
         return 0
-    log_fn(f"[SPECTRE Stage 1] 8 ta Global OSINT Baza (CRT.sh, SubdomainCenter, RapidDNS, CertSpotter, HackerTarget, URLScan, Wayback, OTX) parallel qidiruvi: {domain}")
+    log_fn(f"[DEADHAND Stage 1] 8 ta Global OSINT Baza (CRT.sh, SubdomainCenter, RapidDNS, CertSpotter, HackerTarget, URLScan, Wayback, OTX) parallel qidiruvi: {domain}")
     discovered: set[tuple[str, str, str]] = set()
     disc_lock = threading.Lock()
     q_dom = urllib.parse.quote(domain, safe="")
@@ -670,7 +670,7 @@ def run_passive_osint_mesh(agent, project_id: int, domain: str, scope: ScopeGuar
         if "." in sub and scope.is_in_scope(sub)[0]:
             if ip_hint.startswith("127.") or ip_hint in ("0.0.0.0", "::1"):
                 agent.db.upsert_finding(
-                    project_id, "SPECTRE-Recon", f"DNS Subdomain Pointing to Loopback ({sub} -> {ip_hint})",
+                    project_id, "DEADHAND-Recon", f"DNS Subdomain Pointing to Loopback ({sub} -> {ip_hint})",
                     "SSRF / DNS Rebinding Gadget", "Low", 3.7, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-918", "A10:2021 - Server-Side Request Forgery (SSRF)", sub,
                     f"Subdomain {sub} resolves to loopback address {ip_hint} (SSRF filter bypass gadget).",

@@ -1,6 +1,6 @@
-// SPECTRE Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v0.1.0, ABI=1000)
+// DEADHAND Polyglot Go Threat-Intel & SecLists Concurrent Stream Indexer (v0.1.0, ABI=1000)
 // SPDX-License-Identifier: MIT
-// Build: go build -ldflags="-s -w" -o core/native/spectre-intel-indexer *.go
+// Build: go build -ldflags="-s -w" -o core/native/deadhand-intel-indexer *.go
 package main
 
 import (
@@ -224,9 +224,9 @@ func main() {
 	authzVerify := flag.String("authz-verify", "", "JSON input path for Standalone Go Stateful Auth, Multi-Role BOLA & Barrier Engine")
 	liveProxy := flag.String("live-proxy", "", "Start loopback HTTP/HTTPS intercepting proxy on 127.0.0.1:PORT")
 	proxyMitm := flag.Bool("proxy-mitm", false, "Enable local ECDSA P-256 CA TLS inspection on -live-proxy")
-	proxyCaDir := flag.String("proxy-ca-dir", "", "Directory to store spectre_proxy_ca.crt / .key")
+	proxyCaDir := flag.String("proxy-ca-dir", "", "Directory to store deadhand_proxy_ca.crt / .key")
 	engineDaemon := flag.String("engine-daemon", "", "Start persistent AF_UNIX SO_PEERCRED engine daemon (@abstract or 0600 path)")
-	daemonTokenEnv := flag.String("daemon-token-env", "SPECTRE_DAEMON_TOKEN", "Environment variable holding per-session daemon auth token")
+	daemonTokenEnv := flag.String("daemon-token-env", "DEADHAND_DAEMON_TOKEN", "Environment variable holding per-session daemon auth token")
 	flag.Usage = func() {
 		printStandaloneHelpGo()
 		fmt.Fprintln(os.Stderr, "\nNative Daemon & Wire IPC Flags:")
@@ -641,7 +641,7 @@ func main() {
 	}
 
 	if *showVer {
-		fmt.Printf("SPECTRE-Go-Security-Engine v0.1.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
+		fmt.Printf("DEADHAND-Go-Security-Engine v0.1.0 ABI=1000 PSL=%d OUI=%d SCA=%d CleanAdv=%d SocketPorts=%d\n",
 			len(CompiledPslTable), len(CompiledOuiTable), len(CompiledScaTable),
 			len(CompiledCleanroomAdvisories), len(SupportedSocketPorts))
 		return
@@ -856,7 +856,7 @@ func main() {
 		}
 		sha, err := writeAndHashLines(filepath.Join(*outDir, "subdomains_seclists.txt"), list)
 		if err == nil {
-			orig := "SPECTRE-Builtin-Seed (MIT)"
+			orig := "DEADHAND-Builtin-Seed (MIT)"
 			if used {
 				orig = "SecLists/Discovery/DNS (MIT, Go-Indexed)"
 			}
@@ -907,7 +907,7 @@ func main() {
 		}
 		sha, err := writeAndHashLines(filepath.Join(*outDir, "web_paths_seclists.txt"), list)
 		if err == nil {
-			orig := "SPECTRE-Builtin-Seed (MIT)"
+			orig := "DEADHAND-Builtin-Seed (MIT)"
 			if used {
 				orig = "SecLists/Discovery/Web-Content (MIT, Go-Indexed)"
 			}
@@ -953,7 +953,7 @@ func main() {
 		}
 		sha, err := writeAndHashLines(filepath.Join(*outDir, "api_params_seclists.txt"), list)
 		if err == nil {
-			orig := "SPECTRE-Builtin-Seed (MIT)"
+			orig := "DEADHAND-Builtin-Seed (MIT)"
 			if used {
 				orig = "SecLists/ParamMiner+Variables (MIT, Go-Indexed)"
 			}

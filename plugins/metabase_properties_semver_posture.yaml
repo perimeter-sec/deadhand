@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 id: YAML-NVT-044
 title: Outdated Metabase BI Analytics Platform Verified via Session Properties SemVer Probe (CVE-2023-38646)
 category: Enterprise Application Posture

@@ -1,4 +1,4 @@
-// SPECTRE Pure-Go NTLMv2 SPNEGO, Read-Only Authenticated SMB2/3 PE Version Reader & SNMPv3 USM Collector (ABI=1000)
+// DEADHAND Pure-Go NTLMv2 SPNEGO, Read-Only Authenticated SMB2/3 PE Version Reader & SNMPv3 USM Collector (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -368,7 +368,7 @@ func doWinrmSpnegoNegotiateGo(
 	if !ok {
 		return 401, nil, errors.New("winrm_invalid_ntlm_type2")
 	}
-	type3, sessKey, t3Err := buildNtlmType3AuthGo(dom, usr, password, "SPECTRE", srvChal, targetInfo, srvTs, useSpnego)
+	type3, sessKey, t3Err := buildNtlmType3AuthGo(dom, usr, password, "DEADHAND", srvChal, targetInfo, srvTs, useSpnego)
 	wipeBytesGo(sessKey[:])
 	if t3Err != nil {
 		return 401, nil, t3Err
@@ -673,7 +673,7 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 		}
 
 		// 3. SMB2 SESSION_SETUP Round 2 (SPNEGO NTLMv2 Type-3)
-		spnegoT3, sessKey, t3Err := buildNtlmType3AuthGo(dom, usr, req.Password, "SPECTRE", srvChal, targetInfo, srvTs, true)
+		spnegoT3, sessKey, t3Err := buildNtlmType3AuthGo(dom, usr, req.Password, "DEADHAND", srvChal, targetInfo, srvTs, true)
 		defer wipeBytesGo(sessKey[:])
 		if t3Err != nil {
 			rep.Error = t3Err.Error()

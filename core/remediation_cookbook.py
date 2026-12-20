@@ -1,4 +1,4 @@
-"""SPECTRE 1-Click Read-Only Verification Reproducer & Auto-Remediation Cookbook."""
+"""DEADHAND 1-Click Read-Only Verification Reproducer & Auto-Remediation Cookbook."""
 from __future__ import annotations
 
 import re
@@ -108,7 +108,7 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
 
     if asset.lower().startswith("fleet-agent://"):
         raw_ag = (asset.split("://", 1)[1].strip() or "fleet-node").lstrip("-") or "fleet-node"
-        return f"spectre-agent -print-inventory -agent-id {shlex.quote(raw_ag)} | head -c 600"
+        return f"deadhand-agent -print-inventory -agent-id {shlex.quote(raw_ag)} | head -c 600"
 
     if asset.startswith(("ldap://", "ldaps://")):
         p = _safe_urlparse(asset)
@@ -236,7 +236,7 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             return (
                 "curl -i -s -k -m 8 --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' "
                 "-H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "
-                f"-H 'Origin: https://audit-check.spectre-verify.invalid' -- {q_url}"
+                f"-H 'Origin: https://audit-check.deadhand-verify.invalid' -- {q_url}"
             )
         if cwe_u == "CWE-330" or "csp nonce" in title:
             return f"curl -sI -k -m 8 -H 'Cache-Control: no-cache' -- {q_url}"
@@ -245,7 +245,7 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         if "x-forwarded-host" in title or cwe_u == "CWE-644":
             return f"curl -i -s -k -m 8 -H 'X-Forwarded-Host: audit-check.example.org' -- {q_url}"
         if cwe_u in ("CWE-693", "CWE-749") or "http trace" in title:
-            return f"curl -i -s -k -m 8 -X TRACE -H 'X-Spectre-Diag: verify' -- {q_url}"
+            return f"curl -i -s -k -m 8 -X TRACE -H 'X-DeadHand-Diag: verify' -- {q_url}"
         if "graphql" in title and "batch" in title:
             return (
                 f"curl -i -s -k -m 8 -X POST "
@@ -293,7 +293,7 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             )
         if "oauth2 redirect_uri" in title:
             sep = "&" if "?" in asset else "?"
-            q_oa = shlex.quote(f"{asset}{sep}response_type=code&client_id=web&redirect_uri=https://oauth-diag.spectre.invalid/cb&state=spdiag1")
+            q_oa = shlex.quote(f"{asset}{sep}response_type=code&client_id=web&redirect_uri=https://oauth-diag.deadhand.invalid/cb&state=spdiag1")
             return f"curl -i -s -k -m 8 -- {q_oa}"
         if "concurrent barrier" in title or str(finding.get("cwe") or "").upper() == "CWE-362":
             return (

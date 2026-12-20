@@ -63,7 +63,7 @@ from core.sast_ast_engine import (
 from core.sca_engine import run_sca_dependency_audit, run_web_and_js_sca_audit
 
 
-class SpectreVulnAuditor:
+class DeadHandVulnAuditor:
     """
     Phase 2 Engine: KB-Gated Vulnerability Assessment, Socket NVT, AI/MCP, SCA & SAST Auditor.
     1. HTTP Security Headers, CORS, TLS va Cookie bayroqlarini audit qiladi.
@@ -83,7 +83,7 @@ class SpectreVulnAuditor:
         self.http_engine = RateLimitedHttpEngine(shared_session, max_rps_per_host=10.0, fail_threshold=4)
         self.session = self.http_engine.session
         if shared_session is None:
-            self.session.headers.update({"User-Agent": "SPECTRE-VulnAgent/0.1.0"})
+            self.session.headers.update({"User-Agent": "DEADHAND-VulnAgent/0.1.0"})
         self.admin_headers: dict[str, str] = {}
         self.role_a_headers: dict[str, str] = {}
         self.role_b_headers: dict[str, str] = {}
@@ -221,7 +221,7 @@ class SpectreVulnAuditor:
                 continue
             self.db.upsert_finding(
                 project_id,
-                str(f.get("agent") or "SPECTRE-Web"),
+                str(f.get("agent") or "DEADHAND-Web"),
                 str(f["title"]),
                 str(f.get("category") or "Security Misconfiguration"),
                 str(f.get("severity") or "Medium"),
@@ -262,7 +262,7 @@ class SpectreVulnAuditor:
             crit_iss = [x for x in j_res.get("issues", []) if x.startswith("CRITICAL")]
             if crit_iss:
                 self.db.upsert_finding(
-                    project_id, "SPECTRE-Schema", f"[CONFIRMED] Weak JWT Cryptographic Posture in '{ck_name}' Cookie",
+                    project_id, "DEADHAND-Schema", f"[CONFIRMED] Weak JWT Cryptographic Posture in '{ck_name}' Cookie",
                     "Cryptographic Failure", "Critical", 9.4, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                     "CWE-347", "A02:2021 - Cryptographic Failures", url_j,
                     " | ".join(crit_iss),
@@ -378,7 +378,7 @@ class SpectreVulnAuditor:
                             sev_c = "Medium"
                             cvss_c = 5.3
                         self.db.upsert_finding(
-                            project_id, "SPECTRE-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({url})",
+                            project_id, "DEADHAND-Origin", f"[CONFIRMED] Arbitrary CORS Origin Reflection ({url})",
                             "CORS Origin Reflection", sev_c, cvss_c, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N",
                             "CWE-942", "A05:2021 - Security Misconfiguration", url,
                             f"Status: HTTP {st_c} ({len(trim_cb)}B) | Sent Origin: https://cors-check.example.org -> Reflected ACAO: {ref_acao} | ACAC: {ref_acac}",
@@ -639,7 +639,7 @@ class SpectreVulnAuditor:
             src_lbl = "Tarmoq porti" if item["is_port"] else "HTTP servis"
             host_sfx = f" ({len(vhosts)} Hosts)" if len(vhosts) > 1 else ""
             self.db.upsert_finding(
-                project_id, "SPECTRE-Web", f"{adv['title']}{host_sfx} [{cve_id}]",
+                project_id, "DEADHAND-Web", f"{adv['title']}{host_sfx} [{cve_id}]",
                 "Vulnerable & Outdated Components", adv["severity"], adv["cvss"], adv["vector"],
                 adv["cwe"], adv["owasp"], item["primary_asset"],
                 f"CPE: {adv.get('cpe23', '')} | Detected: {adv['product']} {adv['detected_version']} (>= {adv['min']}, < {adv['max']}){bp_note}{vh_note} | Banner: {item['banner']}",
@@ -682,17 +682,17 @@ class SpectreVulnAuditor:
 
         for host, routes in idor_by_host.items():
             self.db.log_task(
-                project_id, "SPECTRE-Intel", "idor_surface_guide", "COMPLETED", host,
+                project_id, "DEADHAND-Intel", "idor_surface_guide", "COMPLETED", host,
                 f"Object-ID Routes ({len(routes)}): {' | '.join(routes[:4])[:200]}",
             )
         for host, routes in ssrf_by_host.items():
             self.db.log_task(
-                project_id, "SPECTRE-Intel", "redirect_ssrf_surface", "COMPLETED", host,
+                project_id, "DEADHAND-Intel", "redirect_ssrf_surface", "COMPLETED", host,
                 f"URL/Redirect Params ({len(routes)}): {' | '.join(routes[:4])[:200]}",
             )
         for host, routes in biz_by_host.items():
             self.db.log_task(
-                project_id, "SPECTRE-Intel", "business_logic_surface", "COMPLETED", host,
+                project_id, "DEADHAND-Intel", "business_logic_surface", "COMPLETED", host,
                 f"Role/Numeric Params ({len(routes)}): {' | '.join(routes[:4])[:200]}",
             )
 
@@ -918,7 +918,7 @@ class SpectreVulnAuditor:
                         f"{sink_rel}:{sink_ln} xavfli chaqiruvigacha ({hop_n}-hop) tozalanmagan oqimni tasdiqladi."
                     )
                     self.db.upsert_finding(
-                        project_id, "SPECTRE-SAST", r_title,
+                        project_id, "DEADHAND-SAST", r_title,
                         xh["category"], xh["severity"], float(xh["cvss"]), xh["vector"],
                         cwe_s, xh["owasp"], f"{sink_abs_path}:{sink_ln}",
                         ev_txt, rc_txt, xh["remediation"],
@@ -965,7 +965,7 @@ class SpectreVulnAuditor:
                     rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
                     ast_reported_lines.add(a_ln)
                     self.db.upsert_finding(
-                        project_id, "SPECTRE-SAST", r_title,
+                        project_id, "DEADHAND-SAST", r_title,
                         af["category"], af["severity"], af["cvss"], af["vector"],
                         af["cwe"], af["owasp"], f"{fpath}:{a_ln}",
                         f"Line {a_ln}: {lines[a_ln - 1].strip()[:160]}",
@@ -991,7 +991,7 @@ class SpectreVulnAuditor:
                         continue
                     rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
                     self.db.upsert_finding(
-                        project_id, "SPECTRE-SAST", r_title,
+                        project_id, "DEADHAND-SAST", r_title,
                         bh["category"], bh["severity"], float(bh["cvss"]), bh["vector"],
                         bh["cwe"], bh["owasp"], f"{fpath}:{b_ln}",
                         f"Line {b_ln}: {lines[b_ln - 1].strip()[:160]}",
@@ -1038,7 +1038,7 @@ class SpectreVulnAuditor:
                     d_qod = max(80, min(99, int(dh.get("qod") or 92)))
                     self.db.upsert_finding(
                         project_id,
-                        "SPECTRE-SAST",
+                        "DEADHAND-SAST",
                         d_title,
                         str(dh.get("category") or "Injection / Data-Flow (SAST)"),
                         str(dh.get("severity") or "High"),
@@ -1107,7 +1107,7 @@ class SpectreVulnAuditor:
             qod_v = max(50, min(99, int(f.get("qod") or 95)))
             self.db.upsert_finding(
                 project_id,
-                str(f.get("agent") or "SPECTRE-Web"),
+                str(f.get("agent") or "DEADHAND-Web"),
                 str(f["title"]),
                 str(f.get("category") or "Active DAST Verification"),
                 str(f.get("severity") or "Medium"),
@@ -1436,7 +1436,7 @@ class SpectreVulnAuditor:
         hv_tokens = ("api", "admin", "portal", "auth", "sso", "id", "git", "gitlab", "jenkins", "grafana", "harbor", "jira", "vpn", "panel", "console")
         if (primary_target and hn == primary_target) or any(tok in first_lbl for tok in hv_tokens):
             score += 25
-        if SpectreVulnAuditor._parse_tech_stack_items(svc.get("tech_stack")):
+        if DeadHandVulnAuditor._parse_tech_stack_items(svc.get("tech_stack")):
             score += 12
         if int(svc.get("status_code") or 0) == 401:
             score += 8
@@ -1457,12 +1457,12 @@ class SpectreVulnAuditor:
         if not reg_pf.is_file():
             reg_pf = Path(__file__).resolve().parent.parent / "config" / "tools_registry.yaml"
         if not reg_pf.is_file():
-            return {"spectre_nvt_cluster", "spectre_yaml_nvt_v2", "spectre_reflection_ast"}
+            return {"deadhand_nvt_cluster", "deadhand_yaml_nvt_v2", "deadhand_reflection_ast"}
         try:
             reg_obj = safe_yaml_load_fallback(reg_pf.read_text(encoding="utf-8")) or {}
             return {str(t["id"]) for t in (reg_obj.get("tools") or []) if t.get("id") and t.get("enabled", True)}
         except Exception:
-            return {"spectre_nvt_cluster", "spectre_yaml_nvt_v2", "spectre_reflection_ast"}
+            return {"deadhand_nvt_cluster", "deadhand_yaml_nvt_v2", "deadhand_reflection_ast"}
 
     def _run_cli_vuln_scanners(
         self,
@@ -1560,13 +1560,13 @@ class SpectreVulnAuditor:
                 svcs.append(s["url"])
             if len(svcs) >= int(getattr(self, "_profile_max_nvt", 8) or 8):
                 break
-        want_nvt = "spectre_nvt_cluster" in active_ids
-        want_yaml = "spectre_yaml_nvt_v2" in active_ids
+        want_nvt = "deadhand_nvt_cluster" in active_ids
+        want_yaml = "deadhand_yaml_nvt_v2" in active_ids
         if (want_nvt or want_yaml) and svcs and not self._is_aborted(project_id):
             from core.nvt_declarative_engine import PLUGINS_DIR, build_host_kb_facts, load_nvt_catalog
             nvt_tags = self._derive_nvt_tech_tags(raw_svcs or bundle.get("http_services", []), deep_mode=is_deep_nuc)
             auto_flag = " mode=deep" if prof_id_cur == "enterprise_deep" else ""
-            log_fn(f"[SPECTRE-Web -> Native NVT/YAML Posture Batch] {len(svcs)} ta ustuvor veb-servisda ({nvt_tags}) qoidalari tekshirilmoqda...")
+            log_fn(f"[DEADHAND-Web -> Native NVT/YAML Posture Batch] {len(svcs)} ta ustuvor veb-servisda ({nvt_tags}) qoidalari tekshirilmoqda...")
             dast_ctx = self._build_native_dast_context(project_id)
             vh_map = dast_ctx.get("vhost_ip_map") or {}
             live_nvt_targets: list[dict] = []
@@ -1614,7 +1614,7 @@ class SpectreVulnAuditor:
                     cwe_v = str(rl_m.get("cwe") or gf.get("cwe") or "CWE-200")
                     conf_lbl = str(gf.get("qod") or "").strip() or QoD.ACTIVE_VERIFIED
                     self.db.upsert_finding(
-                        project_id, "SPECTRE-Web", f"[CONFIRMED] {t_title}",
+                        project_id, "DEADHAND-Web", f"[CONFIRMED] {t_title}",
                         str(rl_m.get("category") or "Security Misconfiguration"), n_sev, cvss_v,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", cwe_v,
                         str(rl_m.get("owasp") or "A05:2021 - Security Misconfiguration"), matched_at,
@@ -1626,17 +1626,17 @@ class SpectreVulnAuditor:
                     nvt_hits += 1
             if want_nvt:
                 self.db.log_task(
-                    project_id, "SPECTRE-Web", "spectre_nvt_cluster", "COMPLETED",
+                    project_id, "DEADHAND-Web", "deadhand_nvt_cluster", "COMPLETED",
                     f"native:go_nvt_cluster{auto_flag} tags={nvt_tags} | targets={','.join(svcs)}",
                     f"Completed native clustered NVT verification across {len(svcs)} prioritized targets ({nvt_hits} hits)",
                 )
             if want_yaml and PLUGINS_DIR.is_dir():
                 self.db.log_task(
-                    project_id, "SPECTRE-Web", "spectre_yaml_nvt_v2", "COMPLETED",
+                    project_id, "DEADHAND-Web", "deadhand_yaml_nvt_v2", "COMPLETED",
                     f"native:go_yaml_nvt_v2 | targets={','.join(svcs[:3])}",
                     f"Completed stateful multi-step YAML NVT v2 checks across {min(len(svcs), 3)} targets ({yaml_hits} hits)",
                 )
-        if "spectre_reflection_ast" in active_ids:
+        if "deadhand_reflection_ast" in active_ids:
             self._verify_reflection_ast_discovery(project_id, bundle, {}, prx_u, allow_loopback, log_fn)
 
     def _verify_reflection_ast_discovery(
@@ -1662,7 +1662,7 @@ class SpectreVulnAuditor:
         eps_ordered = sorted(
             bundle.get("endpoints", []),
             key=lambda e: (
-                0 if str(e.get("source") or "").startswith(("spectre_param_", "js_")) else 1,
+                0 if str(e.get("source") or "").startswith(("deadhand_param_", "js_")) else 1,
                 0 if str(e.get("category") or "") in ("high_value_endpoint", "api_endpoint") else 1,
             ),
         )
@@ -1704,7 +1704,7 @@ class SpectreVulnAuditor:
             if not p_names:
                 continue
             base_ep_u = urllib.parse.urlunparse((pu.scheme or "https", pu.netloc, pu.path or "/", "", "", ""))
-            q_str = urllib.parse.urlencode({pn: "spectre1" for pn in p_names[:3]})
+            q_str = urllib.parse.urlencode({pn: "deadhand1" for pn in p_names[:3]})
             cand_u = f"{base_ep_u}?{q_str}"
             sig_df = f"{base_ep_u}?{','.join(sorted(p_names)[:3])}"
             if sig_df not in seen_df:
@@ -1720,7 +1720,7 @@ class SpectreVulnAuditor:
                 break
         if not df_urls or self._is_aborted(project_id):
             return
-        log_fn(f"[SPECTRE-Web -> Native Reflection Verifier] {len(df_urls)} ta parametrli URL ustida Go/Rust kontekstli refleksiya tahlili...")
+        log_fn(f"[DEADHAND-Web -> Native Reflection Verifier] {len(df_urls)} ta parametrli URL ustida Go/Rust kontekstli refleksiya tahlili...")
         rep_df = fast_go_run_active_dast(
             {
                 "endpoints": ep_inputs,
@@ -1740,7 +1740,7 @@ class SpectreVulnAuditor:
         ]
         self._store_native_dast_findings(project_id, ref_findings, log_fn)
         self.db.log_task(
-            project_id, "SPECTRE-Web", "spectre_reflection_ast", "COMPLETED",
+            project_id, "DEADHAND-Web", "deadhand_reflection_ast", "COMPLETED",
             f"native:go_reflection_ast ({len(df_urls)} urls)",
             f"Inspected {len(df_urls)} parameterized endpoints via Go/Rust context-aware reflection verifier ({len(ref_findings)} verified CWE-79 hits)",
         )
@@ -1996,7 +1996,7 @@ class SpectreVulnAuditor:
                     for cpe_h in extract_cpe_inventory(f"{pt_h.get('service', '')}\n{pt_h.get('version', '')}\n{pt_h.get('banner', '')}"):
                         kb.add_fact("CPE/inventory", cpe_h)
 
-        log_fn(f"--- [PHASE 2] SPECTRE v0.1.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
+        log_fn(f"--- [PHASE 2] DEADHAND v0.1.0 KB-GATED CVE, NVT, AI/MCP & BOLA AUDIT ({proj['name']}) ---")
         has_scope_rules = bool(str(proj.get("in_scope") or "").strip())
         http_svcs = [
             s for s in bundle.get("http_services", [])
@@ -2160,7 +2160,7 @@ class SpectreVulnAuditor:
         log_fn("--- [PHASE 2] ZAIFLIKLAR VA AVTORIZATSIYA TAHLILI YAKUNLANDI ---")
 
 
-VulnAssessmentSuperAgent = SpectreVulnAuditor
+VulnAssessmentSuperAgent = DeadHandVulnAuditor
 
 
 

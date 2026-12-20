@@ -1,4 +1,4 @@
-name: SPECTRE Community YAML Plugin Schema & Decoy-FP Linter
+name: DEADHAND Community YAML Plugin Schema & Decoy-FP Linter
 
 on:
   pull_request:
@@ -39,11 +39,11 @@ jobs:
           command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
           g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
             -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
-            -lssl -lcrypto -o core/native/libspectre_accel.so
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
-          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/spectre_cargo
-          cp /tmp/spectre_cargo/release/libspectre_rust_core.so core/native/libspectre_rust_core.so
+            -lssl -lcrypto -o core/native/libdeadhand_accel.so
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.so core/native/libdeadhand_rust_core.so
 
       - name: Validate all HTTP/NVT and tree-sitter SAST YAML plugins
         run: |
-          python3 spectre_cli.py --validate-plugin plugins
+          python3 deadhand_cli.py --validate-plugin plugins

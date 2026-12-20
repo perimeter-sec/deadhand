@@ -1,4 +1,4 @@
-// SPECTRE Go Binary-Search .rodata IEEE OUI Hardware Vendor & Offline SCA Registry
+// DEADHAND Go Binary-Search .rodata IEEE OUI Hardware Vendor & Offline SCA Registry
 // SPDX-License-Identifier: MIT
 package main
 

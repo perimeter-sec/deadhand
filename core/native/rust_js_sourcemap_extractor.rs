@@ -1,4 +1,4 @@
-// SPECTRE Memory-Safe JS & SourceMap Lexical/AST Surface Extractor (ABI v1000)
+// DEADHAND Memory-Safe JS & SourceMap Lexical/AST Surface Extractor (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Comment-immune JS/TS lexical scanner, template-route normalizer, dynamic DOM sink
 // verifier, high-entropy credential detector, and CWE-22-safe SourceMap parser.

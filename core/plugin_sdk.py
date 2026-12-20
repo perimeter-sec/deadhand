@@ -1,5 +1,5 @@
 """
-SPECTRE Open YAML/NVT Plugin Authoring SDK & 5-Decoy Soft-200 Validator
+DEADHAND Open YAML/NVT Plugin Authoring SDK & 5-Decoy Soft-200 Validator
 =======================================================================
 Provides 3-minute community rule authoring (`--new-plugin`), strict schema +
 Law 21 / Law 34 static verification paired with live 5-persona Soft-200 decoy
@@ -19,7 +19,7 @@ from typing import Any
 
 from core.advisory_kb import version_in_range
 from core.compliance_exporter import map_finding_compliance_controls
-from core.http_engine import SpectreHttpSession
+from core.http_engine import DeadHandHttpSession
 from core.models import safe_yaml_load_fallback
 from core.native_bridge import (
     fast_go_run_yaml_plugins,
@@ -135,7 +135,7 @@ def scaffold_new_yaml_plugin(
 
     cve_hint = raw if raw.startswith("CVE-") else "CVE-2026-XXXX"
     if kind_norm == "tcp-udp-wire":
-        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v3.schema.json
+        template = f"""# yaml-language-server: $schema=../schemas/deadhand-plugin-v3.schema.json
 # SPDX-License-Identifier: MIT
 id: {canon_id}
 kind: tcp-udp-wire
@@ -160,7 +160,7 @@ test_cases:
   true_negative: "ERR_AUTH_REQUIRED auth=enabled\\r\\n"
 """
     elif kind_norm == "host-lsc":
-        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v3.schema.json
+        template = f"""# yaml-language-server: $schema=../schemas/deadhand-plugin-v3.schema.json
 # SPDX-License-Identifier: MIT
 id: {canon_id}
 kind: host-lsc
@@ -179,7 +179,7 @@ test_cases:
   true_negative: "2.4.5"
 """
     elif kind_norm == "cloud-cspm":
-        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v3.schema.json
+        template = f"""# yaml-language-server: $schema=../schemas/deadhand-plugin-v3.schema.json
 # SPDX-License-Identifier: MIT
 id: {canon_id}
 kind: cloud-cspm
@@ -201,7 +201,7 @@ test_cases:
     public_access_block_enabled: "true"
 """
     elif kind_norm == "sast-treesitter":
-        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v3.schema.json
+        template = f"""# yaml-language-server: $schema=../schemas/deadhand-plugin-v3.schema.json
 # SPDX-License-Identifier: MIT
 id: {canon_id}
 kind: sast-treesitter
@@ -232,7 +232,7 @@ test_cases:
     code: "import os, shlex\\ndef run_cmd_safe(arg):\\n    os.system(shlex.quote(arg))\\n"
 """
     else:
-        template = f"""# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+        template = f"""# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 # SPDX-License-Identifier: MIT
 id: {canon_id}
 title: Unpatched Service Telemetry Build Verified via Read-Only SemVer Probe ({cve_hint})
@@ -571,7 +571,7 @@ def _build_synthetic_kb_hints(doc: dict[str, Any]) -> str:
 def _fuzz_plugin_against_decoys(pf: Path, doc: dict[str, Any]) -> list[str]:
     fp_errors: list[str] = []
     kb_hints = _build_synthetic_kb_hints(doc)
-    with tempfile.TemporaryDirectory(prefix="spectre_sdk_lint_") as tmpd:
+    with tempfile.TemporaryDirectory(prefix="deadhand_sdk_lint_") as tmpd:
         shutil.copy2(pf, Path(tmpd) / pf.name)
         state = {"idx": 0}
 
@@ -763,7 +763,7 @@ def test_plugin_against_target(
         px_clean = "http://127.0.0.1:1"
     wire_steps: list[dict[str, Any]] = []
     if debug_wire and target_url.strip():
-        sess = SpectreHttpSession()
+        sess = DeadHandHttpSession()
         try:
             if px_clean:
                 sess.proxies.update({"http": px_clean, "https": px_clean})
@@ -793,7 +793,7 @@ def test_plugin_against_target(
         finally:
             sess.close()
 
-    with tempfile.TemporaryDirectory(prefix="spectre_sdk_test_") as tmpd:
+    with tempfile.TemporaryDirectory(prefix="deadhand_sdk_test_") as tmpd:
         shutil.copy2(pf, Path(tmpd) / pf.name)
         runner_out = fast_go_run_yaml_plugins(
             target_url,

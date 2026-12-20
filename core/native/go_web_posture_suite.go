@@ -1,4 +1,4 @@
-// SPECTRE Native Go Web-Suite Framing & Cache Header Posture Checks (ABI=1000)
+// DEADHAND Native Go Web-Suite Framing & Cache Header Posture Checks (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -64,7 +64,7 @@ func (e *webPostureBatchEngine) runWebSuiteChecksForTargetGo(
 				sev = "High"
 			}
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Protocol (RFC9112-Framing)",
+				Agent:       "DEADHAND-Protocol (RFC9112-Framing)",
 				Title:       fmt.Sprintf("[CONFIRMED] RFC 9112 HTTP/1.1 Framing Ambiguity (%s)", fHit.RuleID),
 				Category:    "HTTP Proxy Framing Hygiene",
 				Severity:    sev,
@@ -123,8 +123,8 @@ func (e *webPostureBatchEngine) auditRootCacheHeadersGo(baseURL string, hdrRoot 
 			sep = "&"
 		}
 		_, hdrProbe, _ := e.fetchGo(
-			false, "GET", baseURL+sep+"_spectre_cb="+randomHexNonceGo(6),
-			map[string]string{"Origin": "https://vary-check.spectre.invalid", "Cache-Control": "no-store"},
+			false, "GET", baseURL+sep+"_deadhand_cb="+randomHexNonceGo(6),
+			map[string]string{"Origin": "https://vary-check.deadhand.invalid", "Cache-Control": "no-store"},
 			nil, 4096,
 		)
 		if hdrProbe != nil {
@@ -137,7 +137,7 @@ func (e *webPostureBatchEngine) auditRootCacheHeadersGo(baseURL string, hdrRoot 
 			}
 		}
 		e.addFindingGo(WebPostureFindingGo{
-			Agent:       "SPECTRE-Protocol (Cache-Auditor)",
+			Agent:       "DEADHAND-Protocol (Cache-Auditor)",
 			Title:       "Cached CORS Response Missing 'Vary: Origin' Header",
 			Category:    "Cache Key Configuration",
 			Severity:    "Low",
@@ -155,8 +155,8 @@ func (e *webPostureBatchEngine) auditRootCacheHeadersGo(baseURL string, hdrRoot 
 }
 
 func (e *webPostureBatchEngine) auditStaticSuffixCacheGo(baseURL string) {
-	apiCal, hasApiCal := e.calibrateDualPathGo(baseURL, "/api/spectre_cal_wcd_9182", "/api/spectre_cal_wcd_4471")
-	wcdSuffix := "/spectre_wcd_" + randomHexNonceGo(8) + ".css"
+	apiCal, hasApiCal := e.calibrateDualPathGo(baseURL, "/api/deadhand_cal_wcd_9182", "/api/deadhand_cal_wcd_4471")
+	wcdSuffix := "/deadhand_wcd_" + randomHexNonceGo(8) + ".css"
 	for _, apiP := range []string{"/api/me", "/api/user", "/api/profile", "/account"} {
 		stA, hdrA, bA := e.fetchGo(true, "GET", baseURL+apiP, nil, nil, 32768)
 		if stA != 200 || len(bA) <= 60 || hdrA == nil || !strings.Contains(strings.ToLower(hdrA.Get("Content-Type")), "application/json") {
@@ -171,7 +171,7 @@ func (e *webPostureBatchEngine) auditStaticSuffixCacheGo(baseURL string) {
 		cacheable, cacheEv := isSharedCacheablePostureGo(hdrE, "")
 		if stE == 200 && bytes.Equal(bE, bA) && cacheable {
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Protocol (Cache-Auditor)",
+				Agent:       "DEADHAND-Protocol (Cache-Auditor)",
 				Title:       fmt.Sprintf("[CONFIRMED] Dynamic API Path Ignores Static Suffix (%s/*.css)", apiP),
 				Category:    "Web Cache Configuration Weakness",
 				Severity:    "High",
@@ -374,7 +374,7 @@ func (e *webPostureBatchEngine) auditUnkeyedCacheDiscrepancyGo(baseURL string) {
 		varyDisp = "(none)"
 	}
 	e.addFindingGo(WebPostureFindingGo{
-		Agent:       "SPECTRE-Protocol (Cache-Auditor)",
+		Agent:       "DEADHAND-Protocol (Cache-Auditor)",
 		Title:       fmt.Sprintf("[CONFIRMED] Unkeyed X-Forwarded-Host Cache-Key Discrepancy (%s)", baseURL),
 		Category:    "Web Cache Key Discrepancy (CWE-525 / CWE-444)",
 		Severity:    "High",
@@ -411,7 +411,7 @@ func (e *webPostureBatchEngine) emitRfc9112FindingsGo(asset string, hostK string
 			qod = 92
 		}
 		e.addFindingGo(WebPostureFindingGo{
-			Agent:       "SPECTRE-Protocol",
+			Agent:       "DEADHAND-Protocol",
 			Title:       fmt.Sprintf("[CONFIRMED] HTTP/1.1 RFC 9112 Framing Ambiguity %s (%s)", ff.RuleID, hostK),
 			Category:    "HTTP/1.1 RFC 9112 Framing Anomaly",
 			Severity:    sev,
@@ -470,7 +470,7 @@ func (e *webPostureBatchEngine) inspectRawWireRfc9112PostureGo(pu *url.URL, base
 		return
 	}
 	wireReq := fmt.Sprintf(
-		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SPECTRE-Framing-Audit/0.1.0\r\nConnection: close\r\n\r\n",
+		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: DEADHAND-Framing-Audit/0.1.0\r\nConnection: close\r\n\r\n",
 		reqPath, hostHdr,
 	)
 	if _, wErr := conn.Write([]byte(wireReq)); wErr != nil {
@@ -530,10 +530,10 @@ func (e *webPostureBatchEngine) runHttpMethodsChecksForTargetGo(
 		allow := strings.ToUpper(hdrOpt.Get("Allow") + "," + hdrOpt.Get("Public"))
 		if strings.Contains(allow, "TRACE") || stOpt == 405 {
 			traceToken := "spdiag-" + randomHexNonceGo(4)
-			stTr, _, bTr := e.fetchGo(false, "TRACE", baseURL, map[string]string{"X-Spectre-Diag": traceToken}, nil, 16384)
+			stTr, _, bTr := e.fetchGo(false, "TRACE", baseURL, map[string]string{"X-DeadHand-Diag": traceToken}, nil, 16384)
 			if stTr == 200 && bytes.Contains(bTr, []byte(traceToken)) {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Protocol",
+					Agent:       "DEADHAND-Protocol",
 					Title:       fmt.Sprintf("[CONFIRMED] HTTP TRACE Method Active (%s)", hostK),
 					Category:    "HTTP Method Misconfiguration",
 					Severity:    "Low",
@@ -542,7 +542,7 @@ func (e *webPostureBatchEngine) runHttpMethodsChecksForTargetGo(
 					CWE:         "CWE-693",
 					OWASP:       "A05:2021 - Security Misconfiguration",
 					Asset:       baseURL,
-					Evidence:    fmt.Sprintf("TRACE %s returned HTTP 200 echoing X-Spectre-Diag header", baseURL),
+					Evidence:    fmt.Sprintf("TRACE %s returned HTTP 200 echoing X-DeadHand-Diag header", baseURL),
 					Description: "Veb-server TRACE diagnostika metodiga so'rov sarlavhalarini tanada aks ettirishga ruxsat bermoqda.",
 					Remediation: "Web server konfiguratsiyasida TRACE/TRACK metodlarini o'chiring (`TraceEnable Off`).",
 					QoD:         95,
@@ -567,19 +567,19 @@ func (e *webPostureBatchEngine) runHttpMethodsChecksForTargetGo(
 	uCb.RawQuery = qCb.Encode()
 	cbURL := uCb.String()
 
-	stXfh, hdrXfh, bXfh := e.fetchGo(false, "GET", cbURL, map[string]string{"X-Forwarded-Host": "diag-host.spectre.invalid"}, nil, 65536)
+	stXfh, hdrXfh, bXfh := e.fetchGo(false, "GET", cbURL, map[string]string{"X-Forwarded-Host": "diag-host.deadhand.invalid"}, nil, 65536)
 	if stXfh > 0 && hdrXfh != nil {
-		if hit, ev := extractCanaryAttrOrLocationGo(stXfh, hdrXfh, bXfh, "diag-host.spectre.invalid"); hit {
+		if hit, ev := extractCanaryAttrOrLocationGo(stXfh, hdrXfh, bXfh, "diag-host.deadhand.invalid"); hit {
 			persisted := false
 			stCl, hdrCl, bCl := e.fetchGo(false, "GET", cbURL, nil, nil, 65536)
 			if stCl > 0 && hdrCl != nil {
-				if pHit, _ := extractCanaryAttrOrLocationGo(stCl, hdrCl, bCl, "diag-host.spectre.invalid"); pHit {
+				if pHit, _ := extractCanaryAttrOrLocationGo(stCl, hdrCl, bCl, "diag-host.deadhand.invalid"); pHit {
 					persisted = true
 				}
 			}
 			if persisted {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Protocol",
+					Agent:       "DEADHAND-Protocol",
 					Title:       fmt.Sprintf("[CONFIRMED] Persistent Web Cache Poisoning via X-Forwarded-Host (%s)", hostK),
 					Category:    "Web Cache Poisoning (Unkeyed Header)",
 					Severity:    "High",
@@ -595,7 +595,7 @@ func (e *webPostureBatchEngine) runHttpMethodsChecksForTargetGo(
 				})
 			} else {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Web",
+					Agent:       "DEADHAND-Web",
 					Title:       fmt.Sprintf("[CONFIRMED] Unvalidated X-Forwarded-Host Link/Redirect Generation (%s)", hostK),
 					Category:    "Host Header / Cache-Poisoning Candidate",
 					Severity:    "Medium",
@@ -604,7 +604,7 @@ func (e *webPostureBatchEngine) runHttpMethodsChecksForTargetGo(
 					CWE:         "CWE-644",
 					OWASP:       "A05:2021 - Security Misconfiguration",
 					Asset:       baseURL,
-					Evidence:    ev + " on X-Forwarded-Host: diag-host.spectre.invalid",
+					Evidence:    ev + " on X-Forwarded-Host: diag-host.deadhand.invalid",
 					Description: "Ilova X-Forwarded-Host qiymatini tekshirmasdan havola yoki Location sarlavhasida ishlatmoqda.",
 					Remediation: "Canonical SERVER_NAME / ALLOWED_HOSTS oq-ro'yxatini majburiy qiling.",
 					QoD:         95,

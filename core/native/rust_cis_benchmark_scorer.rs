@@ -1,4 +1,4 @@
-// SPECTRE Rust Declarative CIS Level-1 / Level-2 Enterprise Benchmark Scoring Kernel (ABI v1000)
+// DEADHAND Rust Declarative CIS Level-1 / Level-2 Enterprise Benchmark Scoring Kernel (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Memory-safe, zero-dependency compliance scorer evaluating 30 CIS Level-1 & Level-2 controls across:
 //   - Linux Server (SSH, /etc/shadow, /var/run/docker.sock, Strict-KEX, Notus package patching)

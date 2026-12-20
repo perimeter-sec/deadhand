@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 id: YAML-NVT-054
 title: Publicly Exposed Nginx ngx_http_stub_status_module Telemetry (/nginx_status)
 category: Web Server & Runtime Posture

@@ -1,3 +1,3 @@
-module spectre/native
+module deadhand/native
 
 go 1.21

@@ -1,4 +1,4 @@
-// SPECTRE Rust Deep JSON Ownership, Multi-Role BOLA/BFLA Differential Verifier
+// DEADHAND Rust Deep JSON Ownership, Multi-Role BOLA/BFLA Differential Verifier
 // & Memory-Safe JWT / OIDC Cryptographic Posture Analyzer (ABI v1000)
 // SPDX-License-Identifier: MIT
 

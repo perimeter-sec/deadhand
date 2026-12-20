@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 id: YAML-NVT-043
 title: Outdated JFrog Artifactory Binary Repository Verified via System Version SemVer Probe
 category: Enterprise DevSecOps Posture

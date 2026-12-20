@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 id: YAML-NVT-040
 title: Unauthenticated Kubernetes Kubelet Read-Only Pod Manifest Inventory (/pods)
 category: Cloud & Orchestration Posture

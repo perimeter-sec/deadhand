@@ -1,4 +1,4 @@
-// SPECTRE Native Go Standalone DNS, Wildcard, AXFR, X.509, Offline CDN/WAF CIDR & VirtualHost Engine (ABI=1000)
+// DEADHAND Native Go Standalone DNS, Wildcard, AXFR, X.509, Offline CDN/WAF CIDR & VirtualHost Engine (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Operates 100% standalone with zero external CLI tools (no subfinder/dnsx/dig/openssl required).
 package main
@@ -890,7 +890,7 @@ func VerifyDanglingCnameTakeoverWithProxyGo(
 		if err != nil {
 			continue
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/0.1.0")
+		req.Header.Set("User-Agent", "Mozilla/5.0 DEADHAND-Recon/0.1.0")
 		resp, err := client.Do(req)
 		if err != nil {
 			continue
@@ -955,7 +955,7 @@ func fetchOriginWithHostAndSniGo(originIP string, port int, scheme string, hostH
 		return 0, 0, "", ""
 	}
 	req.Host = hostHeader
-	req.Header.Set("User-Agent", "Mozilla/5.0 SPECTRE-Recon/0.1.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 DEADHAND-Recon/0.1.0")
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, 0, "", ""
@@ -1285,7 +1285,7 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 					CNAME:          cn,
 					CdnWaf:         cdn,
 					IsDirectOrigin: cdn == "",
-					Source:         "SPECTRE-Go-DNS",
+					Source:         "DEADHAND-Go-DNS",
 				}
 				results <- jobRes{node: node, takeover: tk}
 			}
@@ -1359,7 +1359,7 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 					IPv6:           v6List,
 					CdnWaf:         cdn,
 					IsDirectOrigin: cdn == "",
-					Source:         "SPECTRE-Go-IP",
+					Source:         "DEADHAND-Go-IP",
 					dialAddr:       dialSpec,
 				}
 			}
@@ -1407,7 +1407,7 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 			CNAME:          cnH,
 			CdnWaf:         cdnH,
 			IsDirectOrigin: cdnH == "" && (len(v4H) > 0 || len(v6H) > 0),
-			Source:         "SPECTRE-Go-Target",
+			Source:         "DEADHAND-Go-Target",
 			dialAddr:       dialSpec,
 		}
 	}
@@ -1465,7 +1465,7 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 			if hasProxy {
 				domainMap[sanSub] = &ResolvedDomainNodeGo{
 					Domain: sanSub,
-					Source: "SPECTRE-Go-TLS-SAN",
+					Source: "DEADHAND-Go-TLS-SAN",
 				}
 				rep.SanDiscoveredCount++
 				continue
@@ -1480,7 +1480,7 @@ func RunStandaloneReconDnsGo(req ReconDnsRequestGo) ReconDnsReportGo {
 					CNAME:          cn,
 					CdnWaf:         cdn,
 					IsDirectOrigin: cdn == "",
-					Source:         "SPECTRE-Go-TLS-SAN",
+					Source:         "DEADHAND-Go-TLS-SAN",
 				}
 				rep.SanDiscoveredCount++
 			}

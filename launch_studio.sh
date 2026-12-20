@@ -15,9 +15,9 @@ export WEBKIT_DISABLE_COMPOSITING_MODE=1
 ulimit -n 65536 2>/dev/null || true
 
 if [[ $# -gt 0 && ( "$1" == -* || "$1" == "audit" ) ]]; then
-    exec python3 "${SCRIPT_DIR}/spectre_cli.py" "$@"
+    exec python3 "${SCRIPT_DIR}/deadhand_cli.py" "$@"
 fi
 cd "${SCRIPT_DIR}"
-exec python3 "${SCRIPT_DIR}/apex_gtk_app.py" "$@"
+exec python3 "${SCRIPT_DIR}/deadhand_gtk_app.py" "$@"
 
 

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-SPECTRE v0.1.0 Full-Spectrum Sieve Enterprise Benchmark Suite
+DEADHAND v0.1.0 Full-Spectrum Sieve Enterprise Benchmark Suite
 ==============================================================
 Reproducibly benchmarks all 6 defensive verification layers, compiled native kernels
-(C++17 libspectre_accel.so, Rust libspectre_rust_core.so, Go spectre-intel-indexer),
+(C++17 libdeadhand_accel.so, Rust libdeadhand_rust_core.so, Go deadhand-intel-indexer),
 12-language SAST (260 rules), FIRST CVSS v4.0 calculator, and peak RSS (< 150 MB).
 """
 from __future__ import annotations
@@ -46,7 +46,7 @@ def main() -> int:
         calculate_cvss40_score("CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N")
     cvss40_us = ((time.perf_counter() - t_cvss0) * 1_000_000.0) / 500.0
 
-    with tempfile.TemporaryDirectory(prefix="spectre_sieve_bench_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_sieve_bench_") as td:
         td_pf = Path(td)
         src_pf = td_pf / "repo"
         src_pf.mkdir(parents=True, exist_ok=True)

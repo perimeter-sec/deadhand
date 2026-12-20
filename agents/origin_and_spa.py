@@ -97,7 +97,7 @@ def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain:
     if not primary_is_behind_cdn:
         return
 
-    log_fn(f"[SPECTRE Origin IP Unmasker] {primary_host} uchun True TLS SNI + Host Injection orqali Origin IP tekshirilmoqda...")
+    log_fn(f"[DEADHAND Origin IP Unmasker] {primary_host} uchun True TLS SNI + Host Injection orqali Origin IP tekshirilmoqda...")
 
     import ipaddress as _ipa_spf
     is_priv_prim = bool(ScopeGuard.classify_target(primary_host).get("is_private"))
@@ -276,7 +276,7 @@ def unmask_cloudflare_origin_ips(db, session: Any, project_id: int, apex_domain:
                 f"PoC: curl -k -i --resolve {primary_host}:443:{ip0} https://{primary_host}/"
             )
         db.upsert_finding(
-            project_id, "SPECTRE-Origin (SNI-Unmasker)", o_title,
+            project_id, "DEADHAND-Origin (SNI-Unmasker)", o_title,
             "Origin IP Exposure / WAF Bypass Vector", "Medium", 5.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
             "CWE-200", "A05:2021 - Security Misconfiguration", o_asset, o_ev,
             f"Asosiy domen ({primary_host}) ga xizmat ko'rsatuvchi to'g'ridan-to'g'ri Origin server IP manzili tasdiqlandi.",
@@ -313,7 +313,7 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
     if not neighbor_candidates:
         return 0
 
-    log_fn(f"[SPECTRE /24 Subnet PTR Sweeper] {len(neighbor_candidates)} ta qo'shni IP manzilda Reverse-DNS (PTR) tekshirilmoqda...")
+    log_fn(f"[DEADHAND /24 Subnet PTR Sweeper] {len(neighbor_candidates)} ta qo'shni IP manzilda Reverse-DNS (PTR) tekshirilmoqda...")
     ptr_map = {}
     from core.scope_guard import ScopeGuard
     from agents.recon_agent import register_virtual_host_ip
@@ -347,7 +347,7 @@ def sweep_subnet_neighbors_and_ptr(db, project_id: int, apex_domain: str, scope,
         log_fn(f"  [Neighborhood-PTR-Map] Jami {len(ptr_map)} ta qo'shni server PTR yozuvi aniqlandi: {', '.join(sample_ptrs[:6])}")
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "subnet_ptr_map",
             "COMPLETED",
             apex_domain,
@@ -408,7 +408,7 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: Any, project_id: int, s
     if not services:
         return
 
-    log_fn("[SPECTRE SPA Manifest & SSR State Deconstructor] Next.js/Nuxt/Vite manifestlari va SSR JSON obyektlari tekshirilmoqda...")
+    log_fn("[DEADHAND SPA Manifest & SSR State Deconstructor] Next.js/Nuxt/Vite manifestlari va SSR JSON obyektlari tekshirilmoqda...")
 
     from core.native_bridge import (
         fast_go_run_web_posture_batch,
@@ -522,7 +522,7 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn
     if not js_assets and not services:
         return
 
-    log_fn("[SPECTRE Secret Scanner] Telegram Bot, Payme/Click/Uzum, AWS, Firebase va WSS sirlari tekshirilmoqda...")
+    log_fn("[DEADHAND Secret Scanner] Telegram Bot, Payme/Click/Uzum, AWS, Firebase va WSS sirlari tekshirilmoqda...")
 
     patterns = [
         ("Telegram Bot Token", "Critical", 9.1, r"\b(\d{8,10}:AA[A-Za-z0-9_-]{33})\b"),
@@ -588,7 +588,7 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn
                         log_fn(f"  [API-KEY-ADVISORY] Google Browser API Key: {val[:10]}... ({t_url})")
                         db.upsert_finding(
                             project_id,
-                            "SPECTRE-Origin (Secret-Scanner)",
+                            "DEADHAND-Origin (Secret-Scanner)",
                             f"Client-Side Google Browser API Key Restriction Advisory ({val[:10]}...)",
                             "API Key Restriction Posture",
                             "Low",
@@ -608,7 +608,7 @@ def hunt_deep_secrets_and_uz_ecosystem(db, session: Any, project_id: int, log_fn
                     log_fn(f"  [SECRET-DETECTED] {label}: {masked_val} ({t_url}){extra_note}")
                     db.upsert_finding(
                         project_id,
-                        "SPECTRE-Origin (Secret-Scanner)",
+                        "DEADHAND-Origin (Secret-Scanner)",
                         f"Exposed {label} in {t_url.split('/')[-1] or t_url}{extra_note}",
                         "Hardcoded Secret / Credential Exposure",
                         sev,
@@ -633,7 +633,7 @@ def mine_well_known_and_mobile_links(db, session: Any, project_id: int, scope, l
     if not services:
         return
 
-    log_fn("[SPECTRE Mobile App & .well-known Miner] Android/iOS Deep-Link va OAuth2 OpenID konfiguratsiyalari tekshirilmoqda...")
+    log_fn("[DEADHAND Mobile App & .well-known Miner] Android/iOS Deep-Link va OAuth2 OpenID konfiguratsiyalari tekshirilmoqda...")
 
     from core.native_bridge import (
         fast_go_run_web_posture_batch,
@@ -719,7 +719,7 @@ def mine_well_known_and_mobile_links(db, session: Any, project_id: int, scope, l
                 sec_ln = " | ".join(x.strip() for x in r_sec.text[:1024].splitlines() if x.strip().lower().startswith(("contact:", "expires:", "policy:")))[:180]
                 if sec_ln and ("security.txt", sec_ln) not in seen_wk_hashes:
                     seen_wk_hashes.add(("security.txt", sec_ln))
-                    db.log_task(project_id, "SPECTRE-Intel", "security_txt", "COMPLETED", base_url, sec_ln)
+                    db.log_task(project_id, "DEADHAND-Intel", "security_txt", "COMPLETED", base_url, sec_ln)
         except Exception:
             pass
         for path, label in wk_paths:
@@ -755,7 +755,7 @@ def mine_well_known_and_mobile_links(db, session: Any, project_id: int, scope, l
                         log_fn(f"  [{label}] {full_u} -> {summary[:140]}")
                         db.log_task(
                             project_id,
-                            "SPECTRE-Intel",
+                            "DEADHAND-Intel",
                             "well_known_manifest",
                             "COMPLETED",
                             full_u,
@@ -775,7 +775,7 @@ def trace_redirect_chains_and_oauth_flows(db, session: Any, project_id: int, sco
     if not services:
         return
 
-    log_fn("[SPECTRE Redirect-Chain & SSO Tracker] 301/302 redirect zanjirlari va SSO/OAuth redirect_uri parametrlari kuzatilmoqda...")
+    log_fn("[DEADHAND Redirect-Chain & SSO Tracker] 301/302 redirect zanjirlari va SSO/OAuth redirect_uri parametrlari kuzatilmoqda...")
 
     from core.native_bridge import (
         fast_go_run_web_posture_batch,
@@ -837,7 +837,7 @@ def trace_redirect_chains_and_oauth_flows(db, session: Any, project_id: int, sco
                                 if "state" not in q_nx and (ohost, "no_state") not in seen_oauth_issues:
                                     seen_oauth_issues.add((ohost, "no_state"))
                                     db.upsert_finding(
-                                        project_id, "SPECTRE-OAuth-Auditor", f"OAuth2 Authorization Redirect Missing 'state' Parameter ({ohost})",
+                                        project_id, "DEADHAND-OAuth-Auditor", f"OAuth2 Authorization Redirect Missing 'state' Parameter ({ohost})",
                                         "OAuth2 / SSO Misconfiguration", "Medium", 6.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:L/A:N",
                                         "CWE-352", "A07:2021 - Identification and Authentication Failures", cur_url,
                                         f"Redirect Location lacks 'state': {nxt[:160]}",
@@ -849,7 +849,7 @@ def trace_redirect_chains_and_oauth_flows(db, session: Any, project_id: int, sco
                                     if (ohost, "implicit") not in seen_oauth_issues:
                                         seen_oauth_issues.add((ohost, "implicit"))
                                         db.upsert_finding(
-                                            project_id, "SPECTRE-OAuth-Auditor", f"Deprecated OAuth2 Implicit Flow ('response_type=token') ({ohost})",
+                                            project_id, "DEADHAND-OAuth-Auditor", f"Deprecated OAuth2 Implicit Flow ('response_type=token') ({ohost})",
                                             "OAuth2 / SSO Misconfiguration", "Medium", 5.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:N/A:N",
                                             "CWE-522", "A07:2021 - Identification and Authentication Failures", cur_url,
                                             f"Implicit flow redirect: {nxt[:160]}",
@@ -981,7 +981,7 @@ def extract_document_metadata_osint(db, session: Any, project_id: int, apex_doma
     if not doc_urls:
         return
 
-    log_fn(f"[SPECTRE Document Metadata OSINT] {len(doc_urls[:12])} ta PDF/DOCX/XLSX hujjat ichidan muallif va dastur metadatasi o'qilmoqda...")
+    log_fn(f"[DEADHAND Document Metadata OSINT] {len(doc_urls[:12])} ta PDF/DOCX/XLSX hujjat ichidan muallif va dastur metadatasi o'qilmoqda...")
     host_docs: dict[str, list[tuple[str, str, list[str]]]] = {}
     for d_url in doc_urls[:12]:
         try:
@@ -1023,7 +1023,7 @@ def extract_document_metadata_osint(db, session: Any, project_id: int, apex_doma
             summary = f"Document Metadata (Across {len(docs_list)} Documents on {host_k}: {names_preview}): {' | '.join(uniq_meta[:8])[:180]}"
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "doc_metadata_osint",
             "COMPLETED",
             docs_list[0][0],
@@ -1119,7 +1119,7 @@ def run_adaptive_brain_strategy(db, session: Any, project_id: int, scope, log_fn
         if "[CONFIRMED]" in str(f.get("title") or "") and f.get("asset")
     }
 
-    log_fn("[SPECTRE Context-Aware Playbook Engine] Aniqlangan texnologiyalarga moslashtirilgan chuqur tekshiruv boshlandi...")
+    log_fn("[DEADHAND Context-Aware Playbook Engine] Aniqlangan texnologiyalarga moslashtirilgan chuqur tekshiruv boshlandi...")
 
     for svc in services[:12]:
         base_url = svc["url"]
@@ -1140,8 +1140,8 @@ def run_adaptive_brain_strategy(db, session: Any, project_id: int, scope, log_fn
                 cal_skel = 0
                 cal_title = ""
                 try:
-                    rc_pb1 = session.get(urllib.parse.urljoin(base_url, "/spectre-pb-nonexistent-99182"), timeout=3.5, verify=False, allow_redirects=False)
-                    rc_pb2 = session.get(urllib.parse.urljoin(base_url, "/spectre-pb-nonexistent-88271"), timeout=3.5, verify=False, allow_redirects=False)
+                    rc_pb1 = session.get(urllib.parse.urljoin(base_url, "/deadhand-pb-nonexistent-99182"), timeout=3.5, verify=False, allow_redirects=False)
+                    rc_pb2 = session.get(urllib.parse.urljoin(base_url, "/deadhand-pb-nonexistent-88271"), timeout=3.5, verify=False, allow_redirects=False)
                     if rc_pb1.status_code == 200:
                         cal_len = len(rc_pb1.content)
                         cal_jitter = abs(cal_len - len(rc_pb2.content))
@@ -1180,7 +1180,7 @@ def run_adaptive_brain_strategy(db, session: Any, project_id: int, scope, log_fn
                                     existing_confirmed.add(norm_target_u)
                                     body_sample = rp_text[:220].replace("\n", " ")
                                     db.upsert_finding(
-                                        project_id, "SPECTRE-Origin (Tech-Playbook)", f"[CONFIRMED] Exposed {pb['label']} Sensitive Endpoint ({clean_p})",
+                                        project_id, "DEADHAND-Origin (Tech-Playbook)", f"[CONFIRMED] Exposed {pb['label']} Sensitive Endpoint ({clean_p})",
                                         "Technology-Specific Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                                         "CWE-200", "A05:2021 - Security Misconfiguration", target_u,
                                         f"HTTP {rp.status_code} ({len(rp.content)}B) | Sample: {body_sample[:140]}",

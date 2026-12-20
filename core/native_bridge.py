@@ -1,7 +1,7 @@
 """
-SPECTRE Hybrid C++17 Native Bridge (`libspectre_accel.so`)
+DEADHAND Hybrid C++17 Native Bridge (`libdeadhand_accel.so`)
 ==========================================================
-Auto-compiles `core/native/spectre_accel.cpp` via `g++ -O3 -std=c++17` with
+Auto-compiles `core/native/deadhand_accel.cpp` via `g++ -O3 -std=c++17` with
 OpenSSL (`-lssl -lcrypto`) and Linux `epoll` on first import, exposing fast C++
 routines via `ctypes` with deterministic pure-Python fallbacks.
 """
@@ -36,21 +36,21 @@ except ImportError:
     fcntl = None  # type: ignore[assignment]
 
 NATIVE_DIR = Path(__file__).resolve().parent / "native"
-CPP_SRC = NATIVE_DIR / "spectre_accel.cpp"
+CPP_SRC = NATIVE_DIR / "deadhand_accel.cpp"
 if sys.platform.startswith("win"):
-    SO_PATH = NATIVE_DIR / "spectre_accel.dll"
-    RUST_SO_PATH = NATIVE_DIR / "spectre_rust_core.dll"
-    GO_BIN_PATH = NATIVE_DIR / "spectre-intel-indexer.exe"
+    SO_PATH = NATIVE_DIR / "deadhand_accel.dll"
+    RUST_SO_PATH = NATIVE_DIR / "deadhand_rust_core.dll"
+    GO_BIN_PATH = NATIVE_DIR / "deadhand-intel-indexer.exe"
 elif sys.platform == "darwin":
-    SO_PATH = NATIVE_DIR / ("libspectre_accel.dylib" if not (NATIVE_DIR / "libspectre_accel.so").exists() else "libspectre_accel.so")
-    RUST_SO_PATH = NATIVE_DIR / ("libspectre_rust_core.dylib" if not (NATIVE_DIR / "libspectre_rust_core.so").exists() else "libspectre_rust_core.so")
-    GO_BIN_PATH = NATIVE_DIR / "spectre-intel-indexer"
+    SO_PATH = NATIVE_DIR / ("libdeadhand_accel.dylib" if not (NATIVE_DIR / "libdeadhand_accel.so").exists() else "libdeadhand_accel.so")
+    RUST_SO_PATH = NATIVE_DIR / ("libdeadhand_rust_core.dylib" if not (NATIVE_DIR / "libdeadhand_rust_core.so").exists() else "libdeadhand_rust_core.so")
+    GO_BIN_PATH = NATIVE_DIR / "deadhand-intel-indexer"
 else:
-    SO_PATH = NATIVE_DIR / "libspectre_accel.so"
-    RUST_SO_PATH = NATIVE_DIR / "libspectre_rust_core.so"
-    GO_BIN_PATH = NATIVE_DIR / "spectre-intel-indexer"
-RUST_SRC = NATIVE_DIR / "spectre_rust_core.rs"
-GO_SRC = NATIVE_DIR / "spectre_intel_indexer.go"
+    SO_PATH = NATIVE_DIR / "libdeadhand_accel.so"
+    RUST_SO_PATH = NATIVE_DIR / "libdeadhand_rust_core.so"
+    GO_BIN_PATH = NATIVE_DIR / "deadhand-intel-indexer"
+RUST_SRC = NATIVE_DIR / "deadhand_rust_core.rs"
+GO_SRC = NATIVE_DIR / "deadhand_intel_indexer.go"
 _BUILD_LOCK = threading.Lock()
 _LIB: ctypes.CDLL | None = None
 _TRIED_LOAD = False
@@ -96,7 +96,7 @@ def _cross_process_build_lock():
     if xdg_rt and os.path.isdir(xdg_rt) and not os.path.islink(xdg_rt) and os.access(xdg_rt, os.W_OK):
         lock_dir = Path(xdg_rt)
     else:
-        cand_rt = Path(tempfile.gettempdir()) / f"spectre_runtime_{uid}"
+        cand_rt = Path(tempfile.gettempdir()) / f"deadhand_runtime_{uid}"
         try:
             cand_rt.mkdir(mode=0o700, parents=True, exist_ok=True)
             lst = cand_rt.lstat()
@@ -108,7 +108,7 @@ def _cross_process_build_lock():
     if lock_dir is None:
         yield
         return
-    lock_path = lock_dir / f".spectre_native_build_{uid}.lock"
+    lock_path = lock_dir / f".deadhand_native_build_{uid}.lock"
     flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
     fd = -1
     try:
@@ -247,35 +247,35 @@ def _run_isolated_subproc(
 
 
 def is_native_eligible_session(session: object) -> bool:
-    """Returns True when `session` is `None` or an unpatched `SpectreHttpSession` (or unpatched std session) without custom hooks."""
+    """Returns True when `session` is `None` or an unpatched `DeadHandHttpSession` (or unpatched std session) without custom hooks."""
     if session is None:
         return True
     try:
-        from core.http_engine import SpectreHttpSession
+        from core.http_engine import DeadHandHttpSession
     except Exception:
         return False
     cls = type(session)
-    is_spectre = cls is SpectreHttpSession
+    is_deadhand = cls is DeadHandHttpSession
     is_legacy_std = cls.__module__ == "requests.sessions" and cls.__name__ == "Session"
-    if not (is_spectre or is_legacy_std):
+    if not (is_deadhand or is_legacy_std):
         return False
     inst_dict = getattr(session, "__dict__", None) or {}
     if inst_dict.get("_native_ineligible"):
         return False
     meth_names = (
         ("request", "get", "post", "put", "delete", "head", "options", "patch", "prepare_request")
-        if is_spectre
+        if is_deadhand
         else ("request", "get", "post", "put", "delete", "head", "options", "patch", "send", "prepare_request", "merge_environment_settings")
     )
-    exp_mod_prefix = "core.http_engine" if is_spectre else "requests."
+    exp_mod_prefix = "core.http_engine" if is_deadhand else "requests."
     for m_name in meth_names:
-        if m_name in inst_dict and not getattr(inst_dict[m_name], "_spectre_unpatched", False):
+        if m_name in inst_dict and not getattr(inst_dict[m_name], "_deadhand_unpatched", False):
             return False
         cls_fn = getattr(cls, m_name, None)
         fn_mod = str(getattr(cls_fn, "__module__", ""))
         if cls_fn is None or hasattr(cls_fn, "_mock_name"):
             return False
-        if (is_spectre and fn_mod != exp_mod_prefix) or (is_legacy_std and not fn_mod.startswith(exp_mod_prefix)):
+        if (is_deadhand and fn_mod != exp_mod_prefix) or (is_legacy_std and not fn_mod.startswith(exp_mod_prefix)):
             return False
     if getattr(session, "auth", None) is not None or getattr(session, "cert", None) is not None:
         return False
@@ -283,7 +283,7 @@ def is_native_eligible_session(session: object) -> bool:
     if isinstance(hooks, dict) and any(bool(v) for v in hooks.values()):
         return False
     adapters = getattr(session, "adapters", None)
-    if is_spectre:
+    if is_deadhand:
         if isinstance(adapters, dict) and any(hasattr(adp, "send") for adp in adapters.values() if adp is not None):
             return False
         return True
@@ -360,7 +360,7 @@ def get_native_lib() -> ctypes.CDLL | None:
                     p.stat().st_mtime > SO_PATH.stat().st_mtime for p in (*cpp_files, *hdr_files)
                 )
                 if need_build and cpp_files and shutil.which("g++") and os.access(NATIVE_DIR, os.W_OK):
-                    tmp_so = NATIVE_DIR / ".libspectre_accel.tmp.stage"
+                    tmp_so = NATIVE_DIR / ".libdeadhand_accel.tmp.stage"
                     if tmp_so.is_symlink():
                         raise RuntimeError("Refusing symlinked C++17 stage artifact")
                     try:
@@ -391,134 +391,134 @@ def get_native_lib() -> ctypes.CDLL | None:
                             with contextlib.suppress(Exception):
                                 os.add_dll_directory(dll_dir)
                 lib = ctypes.CDLL(str(SO_PATH))
-                lib.spectre_mmh3_32.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32]
-                lib.spectre_mmh3_32.restype = ctypes.c_uint32
-                lib.spectre_shannon_entropy.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                lib.spectre_shannon_entropy.restype = ctypes.c_double
-                lib.spectre_simhash64.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                lib.spectre_simhash64.restype = ctypes.c_uint64
-                lib.spectre_jwt_verify_wordlist.argtypes = [
+                lib.deadhand_mmh3_32.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_uint32]
+                lib.deadhand_mmh3_32.restype = ctypes.c_uint32
+                lib.deadhand_shannon_entropy.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                lib.deadhand_shannon_entropy.restype = ctypes.c_double
+                lib.deadhand_simhash64.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                lib.deadhand_simhash64.restype = ctypes.c_uint64
+                lib.deadhand_jwt_verify_wordlist.argtypes = [
                     ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                     ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
                 ]
-                lib.spectre_jwt_verify_wordlist.restype = ctypes.c_int
-                if hasattr(lib, "spectre_jwt_verify_wordlist_bin"):
-                    lib.spectre_jwt_verify_wordlist_bin.argtypes = [
+                lib.deadhand_jwt_verify_wordlist.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_jwt_verify_wordlist_bin"):
+                    lib.deadhand_jwt_verify_wordlist_bin.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                         ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    lib.spectre_jwt_verify_wordlist_bin.restype = ctypes.c_int
-                lib.spectre_epoll_tcp_probe.argtypes = [
+                    lib.deadhand_jwt_verify_wordlist_bin.restype = ctypes.c_int
+                lib.deadhand_epoll_tcp_probe.argtypes = [
                     ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
                     ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t,
                 ]
-                lib.spectre_epoll_tcp_probe.restype = ctypes.c_int
-                if hasattr(lib, "spectre_epoll_multi_host_probe"):
-                    lib.spectre_epoll_multi_host_probe.argtypes = [
+                lib.deadhand_epoll_tcp_probe.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_epoll_multi_host_probe"):
+                    lib.deadhand_epoll_multi_host_probe.argtypes = [
                         ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
                         ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    lib.spectre_epoll_multi_host_probe.restype = ctypes.c_int
-                if hasattr(lib, "spectre_udp_service_probe"):
-                    lib.spectre_udp_service_probe.argtypes = [
+                    lib.deadhand_epoll_multi_host_probe.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_udp_service_probe"):
+                    lib.deadhand_udp_service_probe.argtypes = [
                         ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
                         ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    lib.spectre_udp_service_probe.restype = ctypes.c_int
-                if hasattr(lib, "spectre_js_token_mask"):
-                    lib.spectre_js_token_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                    lib.spectre_js_token_mask.restype = ctypes.c_uint32
-                if hasattr(lib, "spectre_hamming64"):
-                    lib.spectre_hamming64.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
-                    lib.spectre_hamming64.restype = ctypes.c_int
-                if hasattr(lib, "spectre_structural_hash"):
-                    lib.spectre_structural_hash.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                    lib.spectre_structural_hash.restype = ctypes.c_uint64
-                if hasattr(lib, "spectre_soft200_is_clone"):
-                    lib.spectre_soft200_is_clone.argtypes = [
+                    lib.deadhand_udp_service_probe.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_js_token_mask"):
+                    lib.deadhand_js_token_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                    lib.deadhand_js_token_mask.restype = ctypes.c_uint32
+                if hasattr(lib, "deadhand_hamming64"):
+                    lib.deadhand_hamming64.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+                    lib.deadhand_hamming64.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_structural_hash"):
+                    lib.deadhand_structural_hash.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                    lib.deadhand_structural_hash.restype = ctypes.c_uint64
+                if hasattr(lib, "deadhand_soft200_is_clone"):
+                    lib.deadhand_soft200_is_clone.argtypes = [
                         ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_uint64,
                         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int,
                     ]
-                    lib.spectre_soft200_is_clone.restype = ctypes.c_int
-                if hasattr(lib, "spectre_secret_prefilter_mask"):
-                    lib.spectre_secret_prefilter_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                    lib.spectre_secret_prefilter_mask.restype = ctypes.c_uint32
-                if not hasattr(lib, "spectre_cpp_abi_version"):
+                    lib.deadhand_soft200_is_clone.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_secret_prefilter_mask"):
+                    lib.deadhand_secret_prefilter_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                    lib.deadhand_secret_prefilter_mask.restype = ctypes.c_uint32
+                if not hasattr(lib, "deadhand_cpp_abi_version"):
                     return None
-                lib.spectre_cpp_abi_version.argtypes = []
-                lib.spectre_cpp_abi_version.restype = ctypes.c_uint32
-                if int(lib.spectre_cpp_abi_version()) != EXPECTED_NATIVE_ABI:
+                lib.deadhand_cpp_abi_version.argtypes = []
+                lib.deadhand_cpp_abi_version.restype = ctypes.c_uint32
+                if int(lib.deadhand_cpp_abi_version()) != EXPECTED_NATIVE_ABI:
                     return None
-                if hasattr(lib, "spectre_dual_baseline_threshold"):
-                    lib.spectre_dual_baseline_threshold.argtypes = [ctypes.c_int, ctypes.c_int]
-                    lib.spectre_dual_baseline_threshold.restype = ctypes.c_int
-                if hasattr(lib, "spectre_nvt_body_sig_mask"):
-                    lib.spectre_nvt_body_sig_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                    lib.spectre_nvt_body_sig_mask.restype = ctypes.c_uint32
-                if hasattr(lib, "spectre_fnv1a64_ci"):
-                    lib.spectre_fnv1a64_ci.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                    lib.spectre_fnv1a64_ci.restype = ctypes.c_uint64
-                if hasattr(lib, "spectre_cpp_nvt_rodata_count"):
-                    lib.spectre_cpp_nvt_rodata_count.argtypes = []
-                    lib.spectre_cpp_nvt_rodata_count.restype = ctypes.c_uint32
-                if hasattr(lib, "spectre_cpp_lookup_nvt_json"):
-                    lib.spectre_cpp_lookup_nvt_json.argtypes = [
+                if hasattr(lib, "deadhand_dual_baseline_threshold"):
+                    lib.deadhand_dual_baseline_threshold.argtypes = [ctypes.c_int, ctypes.c_int]
+                    lib.deadhand_dual_baseline_threshold.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_nvt_body_sig_mask"):
+                    lib.deadhand_nvt_body_sig_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                    lib.deadhand_nvt_body_sig_mask.restype = ctypes.c_uint32
+                if hasattr(lib, "deadhand_fnv1a64_ci"):
+                    lib.deadhand_fnv1a64_ci.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                    lib.deadhand_fnv1a64_ci.restype = ctypes.c_uint64
+                if hasattr(lib, "deadhand_cpp_nvt_rodata_count"):
+                    lib.deadhand_cpp_nvt_rodata_count.argtypes = []
+                    lib.deadhand_cpp_nvt_rodata_count.restype = ctypes.c_uint32
+                if hasattr(lib, "deadhand_cpp_lookup_nvt_json"):
+                    lib.deadhand_cpp_lookup_nvt_json.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    lib.spectre_cpp_lookup_nvt_json.restype = ctypes.c_int
-                if hasattr(lib, "spectre_cpp_lookup_favicon_mmh3"):
-                    lib.spectre_cpp_lookup_favicon_mmh3.argtypes = [ctypes.c_int32, ctypes.c_char_p, ctypes.c_size_t]
-                    lib.spectre_cpp_lookup_favicon_mmh3.restype = ctypes.c_int
-                if hasattr(lib, "spectre_cpp_mad_latency_us"):
-                    lib.spectre_cpp_mad_latency_us.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t]
-                    lib.spectre_cpp_mad_latency_us.restype = ctypes.c_double
-                if hasattr(lib, "spectre_cpp_idempotency_drift_score"):
-                    lib.spectre_cpp_idempotency_drift_score.argtypes = [
+                    lib.deadhand_cpp_lookup_nvt_json.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_cpp_lookup_favicon_mmh3"):
+                    lib.deadhand_cpp_lookup_favicon_mmh3.argtypes = [ctypes.c_int32, ctypes.c_char_p, ctypes.c_size_t]
+                    lib.deadhand_cpp_lookup_favicon_mmh3.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_cpp_mad_latency_us"):
+                    lib.deadhand_cpp_mad_latency_us.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t]
+                    lib.deadhand_cpp_mad_latency_us.restype = ctypes.c_double
+                if hasattr(lib, "deadhand_cpp_idempotency_drift_score"):
+                    lib.deadhand_cpp_idempotency_drift_score.argtypes = [
                         ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
                     ]
-                    lib.spectre_cpp_idempotency_drift_score.restype = ctypes.c_int
-                if hasattr(lib, "spectre_cpp_barrier_selftest"):
-                    lib.spectre_cpp_barrier_selftest.argtypes = [
+                    lib.deadhand_cpp_idempotency_drift_score.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_cpp_barrier_selftest"):
+                    lib.deadhand_cpp_barrier_selftest.argtypes = [
                         ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int64),
                     ]
-                    lib.spectre_cpp_barrier_selftest.restype = ctypes.c_int
-                if hasattr(lib, "spectre_cpp_chronos_jitter_zscore"):
-                    lib.spectre_cpp_chronos_jitter_zscore.argtypes = [
+                    lib.deadhand_cpp_barrier_selftest.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_cpp_chronos_jitter_zscore"):
+                    lib.deadhand_cpp_chronos_jitter_zscore.argtypes = [
                         ctypes.POINTER(ctypes.c_int64), ctypes.c_size_t, ctypes.c_int64,
                     ]
-                    lib.spectre_cpp_chronos_jitter_zscore.restype = ctypes.c_double
-                if hasattr(lib, "spectre_cpp_concurrency_variance_gate"):
-                    lib.spectre_cpp_concurrency_variance_gate.argtypes = [
+                    lib.deadhand_cpp_chronos_jitter_zscore.restype = ctypes.c_double
+                if hasattr(lib, "deadhand_cpp_concurrency_variance_gate"):
+                    lib.deadhand_cpp_concurrency_variance_gate.argtypes = [
                         ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int),
                         ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
                     ]
-                    lib.spectre_cpp_concurrency_variance_gate.restype = ctypes.c_int
-                if hasattr(lib, "spectre_cpp_boreas_alive_probe"):
-                    lib.spectre_cpp_boreas_alive_probe.argtypes = [
+                    lib.deadhand_cpp_concurrency_variance_gate.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_cpp_boreas_alive_probe"):
+                    lib.deadhand_cpp_boreas_alive_probe.argtypes = [
                         ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
                         ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    lib.spectre_cpp_boreas_alive_probe.restype = ctypes.c_int
-                if hasattr(lib, "spectre_cpp_boreas_alive_probe_ex"):
-                    lib.spectre_cpp_boreas_alive_probe_ex.argtypes = [
+                    lib.deadhand_cpp_boreas_alive_probe.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_cpp_boreas_alive_probe_ex"):
+                    lib.deadhand_cpp_boreas_alive_probe_ex.argtypes = [
                         ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
                         ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    lib.spectre_cpp_boreas_alive_probe_ex.restype = ctypes.c_int
-                if hasattr(lib, "spectre_cpp_boreas_raw_cap_status"):
-                    lib.spectre_cpp_boreas_raw_cap_status.argtypes = [ctypes.c_char_p]
-                    lib.spectre_cpp_boreas_raw_cap_status.restype = ctypes.c_int
-                if hasattr(lib, "spectre_cpp_boreas_arp_ndp_lookup"):
-                    lib.spectre_cpp_boreas_arp_ndp_lookup.argtypes = [
+                    lib.deadhand_cpp_boreas_alive_probe_ex.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_cpp_boreas_raw_cap_status"):
+                    lib.deadhand_cpp_boreas_raw_cap_status.argtypes = [ctypes.c_char_p]
+                    lib.deadhand_cpp_boreas_raw_cap_status.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_cpp_boreas_arp_ndp_lookup"):
+                    lib.deadhand_cpp_boreas_arp_ndp_lookup.argtypes = [
                         ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    lib.spectre_cpp_boreas_arp_ndp_lookup.restype = ctypes.c_int
-                if hasattr(lib, "spectre_cpp_boreas_hybrid_port_scan"):
-                    lib.spectre_cpp_boreas_hybrid_port_scan.argtypes = [
+                    lib.deadhand_cpp_boreas_arp_ndp_lookup.restype = ctypes.c_int
+                if hasattr(lib, "deadhand_cpp_boreas_hybrid_port_scan"):
+                    lib.deadhand_cpp_boreas_hybrid_port_scan.argtypes = [
                         ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_size_t,
                         ctypes.c_int, ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    lib.spectre_cpp_boreas_hybrid_port_scan.restype = ctypes.c_int
+                    lib.deadhand_cpp_boreas_hybrid_port_scan.restype = ctypes.c_int
                 _LIB = lib
         except Exception:
             _LIB = None
@@ -545,7 +545,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                 cargo_bin = _resolve_cargo_bin()
                 rustc_bin = _resolve_rustc_bin()
                 if need_build and RUST_SRC.exists() and (cargo_bin or rustc_bin) and os.access(NATIVE_DIR, os.W_OK):
-                    tmp_rs = NATIVE_DIR / ".libspectre_rust_core.tmp.stage"
+                    tmp_rs = NATIVE_DIR / ".libdeadhand_rust_core.tmp.stage"
                     if tmp_rs.is_symlink():
                         raise RuntimeError("Refusing symlinked Rust stage artifact")
                     built_via_cargo = False
@@ -553,7 +553,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                         try:
                             root_dir = NATIVE_DIR.parent.parent
                             ws_dir = root_dir / "workspaces"
-                            target_dir = (ws_dir / "cargo_target") if os.access(ws_dir, os.W_OK) else (Path(tempfile.gettempdir()) / "spectre_cargo_target")
+                            target_dir = (ws_dir / "cargo_target") if os.access(ws_dir, os.W_OK) else (Path(tempfile.gettempdir()) / "deadhand_cargo_target")
                             vendor_dir = ws_dir / "cargo_vendor"
                             c_cmd = [
                                 cargo_bin, "build", "--release",
@@ -598,127 +598,127 @@ def get_rust_lib() -> ctypes.CDLL | None:
                                 raise
             if RUST_SO_PATH.exists():
                 rlib = ctypes.CDLL(str(RUST_SO_PATH))
-                rlib.spectre_rust_abi_version.argtypes = []
-                rlib.spectre_rust_abi_version.restype = ctypes.c_uint32
-                if int(rlib.spectre_rust_abi_version()) != EXPECTED_NATIVE_ABI:
+                rlib.deadhand_rust_abi_version.argtypes = []
+                rlib.deadhand_rust_abi_version.restype = ctypes.c_uint32
+                if int(rlib.deadhand_rust_abi_version()) != EXPECTED_NATIVE_ABI:
                     return None
-                rlib.spectre_rust_compare_distro_versions.argtypes = [
+                rlib.deadhand_rust_compare_distro_versions.argtypes = [
                     ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                 ]
-                rlib.spectre_rust_compare_distro_versions.restype = ctypes.c_int32
-                rlib.spectre_rust_topological_waves.argtypes = [
+                rlib.deadhand_rust_compare_distro_versions.restype = ctypes.c_int32
+                rlib.deadhand_rust_topological_waves.argtypes = [
                     ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                 ]
-                rlib.spectre_rust_topological_waves.restype = ctypes.c_int32
-                rlib.spectre_rust_sast_prefilter_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                rlib.spectre_rust_sast_prefilter_mask.restype = ctypes.c_uint32
-                rlib.spectre_rust_cvss31_score.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                rlib.spectre_rust_cvss31_score.restype = ctypes.c_double
-                if hasattr(rlib, "spectre_rust_tech_fingerprint_mask"):
-                    rlib.spectre_rust_tech_fingerprint_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                    rlib.spectre_rust_tech_fingerprint_mask.restype = ctypes.c_uint32
-                if hasattr(rlib, "spectre_rust_is_valid_dns_label"):
-                    rlib.spectre_rust_is_valid_dns_label.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                    rlib.spectre_rust_is_valid_dns_label.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_kev_cve_count"):
-                    rlib.spectre_rust_kev_cve_count.argtypes = []
-                    rlib.spectre_rust_kev_cve_count.restype = ctypes.c_uint32
-                if hasattr(rlib, "spectre_rust_cpe_count"):
-                    rlib.spectre_rust_cpe_count.argtypes = []
-                    rlib.spectre_rust_cpe_count.restype = ctypes.c_uint32
-                if hasattr(rlib, "spectre_rust_lookup_cve_json"):
-                    rlib.spectre_rust_lookup_cve_json.argtypes = [
+                rlib.deadhand_rust_topological_waves.restype = ctypes.c_int32
+                rlib.deadhand_rust_sast_prefilter_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                rlib.deadhand_rust_sast_prefilter_mask.restype = ctypes.c_uint32
+                rlib.deadhand_rust_cvss31_score.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                rlib.deadhand_rust_cvss31_score.restype = ctypes.c_double
+                if hasattr(rlib, "deadhand_rust_tech_fingerprint_mask"):
+                    rlib.deadhand_rust_tech_fingerprint_mask.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                    rlib.deadhand_rust_tech_fingerprint_mask.restype = ctypes.c_uint32
+                if hasattr(rlib, "deadhand_rust_is_valid_dns_label"):
+                    rlib.deadhand_rust_is_valid_dns_label.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                    rlib.deadhand_rust_is_valid_dns_label.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_kev_cve_count"):
+                    rlib.deadhand_rust_kev_cve_count.argtypes = []
+                    rlib.deadhand_rust_kev_cve_count.restype = ctypes.c_uint32
+                if hasattr(rlib, "deadhand_rust_cpe_count"):
+                    rlib.deadhand_rust_cpe_count.argtypes = []
+                    rlib.deadhand_rust_cpe_count.restype = ctypes.c_uint32
+                if hasattr(rlib, "deadhand_rust_lookup_cve_json"):
+                    rlib.deadhand_rust_lookup_cve_json.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    rlib.spectre_rust_lookup_cve_json.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_consolidate_cpe_json"):
-                    rlib.spectre_rust_consolidate_cpe_json.argtypes = [
+                    rlib.deadhand_rust_lookup_cve_json.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_consolidate_cpe_json"):
+                    rlib.deadhand_rust_consolidate_cpe_json.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    rlib.spectre_rust_consolidate_cpe_json.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_strip_comments"):
-                    rlib.spectre_rust_strip_comments.argtypes = [
+                    rlib.deadhand_rust_consolidate_cpe_json.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_strip_comments"):
+                    rlib.deadhand_rust_strip_comments.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    rlib.spectre_rust_strip_comments.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_lexical_metrics"):
-                    rlib.spectre_rust_lexical_metrics.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-                    rlib.spectre_rust_lexical_metrics.restype = ctypes.c_uint64
-                if hasattr(rlib, "spectre_rust_strip_comments_lang"):
-                    rlib.spectre_rust_strip_comments_lang.argtypes = [
+                    rlib.deadhand_rust_strip_comments.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_lexical_metrics"):
+                    rlib.deadhand_rust_lexical_metrics.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+                    rlib.deadhand_rust_lexical_metrics.restype = ctypes.c_uint64
+                if hasattr(rlib, "deadhand_rust_strip_comments_lang"):
+                    rlib.deadhand_rust_strip_comments_lang.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                         ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    rlib.spectre_rust_strip_comments_lang.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_triage_brocards_score"):
-                    rlib.spectre_rust_triage_brocards_score.argtypes = [
+                    rlib.deadhand_rust_strip_comments_lang.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_triage_brocards_score"):
+                    rlib.deadhand_rust_triage_brocards_score.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int32,
                     ]
-                    rlib.spectre_rust_triage_brocards_score.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_verify_access_diff"):
-                    rlib.spectre_rust_verify_access_diff.argtypes = [
+                    rlib.deadhand_rust_triage_brocards_score.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_verify_access_diff"):
+                    rlib.deadhand_rust_verify_access_diff.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t,
                         ctypes.c_char_p, ctypes.c_size_t,
                         ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    rlib.spectre_rust_verify_access_diff.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_kernel_selftest"):
-                    rlib.spectre_rust_kernel_selftest.argtypes = []
-                    rlib.spectre_rust_kernel_selftest.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_distro_pkg_comparable"):
-                    rlib.spectre_rust_distro_pkg_comparable.argtypes = [
+                    rlib.deadhand_rust_verify_access_diff.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_kernel_selftest"):
+                    rlib.deadhand_rust_kernel_selftest.argtypes = []
+                    rlib.deadhand_rust_kernel_selftest.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_distro_pkg_comparable"):
+                    rlib.deadhand_rust_distro_pkg_comparable.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    rlib.spectre_rust_distro_pkg_comparable.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_threat_bt_score"):
-                    rlib.spectre_rust_threat_bt_score.argtypes = [
+                    rlib.deadhand_rust_distro_pkg_comparable.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_threat_bt_score"):
+                    rlib.deadhand_rust_threat_bt_score.argtypes = [
                         ctypes.c_double, ctypes.c_int32, ctypes.c_double, ctypes.c_int32, ctypes.c_int32,
                     ]
-                    rlib.spectre_rust_threat_bt_score.restype = ctypes.c_double
-                if hasattr(rlib, "spectre_rust_is_authentic_secret"):
-                    rlib.spectre_rust_is_authentic_secret.argtypes = [
+                    rlib.deadhand_rust_threat_bt_score.restype = ctypes.c_double
+                if hasattr(rlib, "deadhand_rust_is_authentic_secret"):
+                    rlib.deadhand_rust_is_authentic_secret.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    rlib.spectre_rust_is_authentic_secret.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_is_exempt_cookie"):
-                    rlib.spectre_rust_is_exempt_cookie.argtypes = [
+                    rlib.deadhand_rust_is_authentic_secret.restype = ctypes.c_int32
+                if hasattr(rlib, "deadhand_rust_is_exempt_cookie"):
+                    rlib.deadhand_rust_is_exempt_cookie.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    rlib.spectre_rust_is_exempt_cookie.restype = ctypes.c_int32
+                    rlib.deadhand_rust_is_exempt_cookie.restype = ctypes.c_int32
                 for r_json_sym in (
-                    "spectre_rust_score_attack_graph",
-                    "spectre_rust_refute_triage_7gate",
-                    "spectre_rust_audit_k8s_posture",
-                    "spectre_rust_parse_sourcemap_json",
-                    "spectre_rust_verify_authz_ownership_json",
-                    "spectre_rust_audit_jwt_and_oidc_json",
-                    "spectre_rust_verify_sca_reachability_json",
-                    "spectre_rust_verify_token_checksum_json",
-                    "spectre_rust_compute_chokepoint_remediations_json",
-                    "spectre_rust_audit_http_posture_json",
-                    "spectre_rust_audit_open_ports_json",
-                    "spectre_rust_consolidate_js_surface_json",
-                    "spectre_rust_canonicalize_finding_json",
-                    "spectre_rust_analyze_sast_polyglot_json",
-                    "spectre_rust_audit_iac_and_cicd_json",
-                    "spectre_rust_extract_html_surface_json",
-                    "spectre_rust_correlate_and_build_chains_json",
-                    "spectre_rust_analyze_cross_file_sast_json",
-                    "spectre_rust_expand_changed_dependents_json",
-                    "spectre_rust_parse_lockfiles_json",
-                    "spectre_rust_match_distro_lsc_batch_json",
-                    "spectre_rust_evaluate_windows_lsc_json",
-                    "spectre_rust_audit_netos_config_json",
-                    "spectre_rust_score_cis_benchmark_json",
-                    "spectre_rust_plan_nvt_v3_dag_json",
-                    "spectre_rust_resolve_asset_identity_json",
-                    "spectre_rust_evaluate_declarative_benchmarks_json",
-                    "spectre_rust_analyze_ast_cfg_ssa_json",
-                    "spectre_rust_eval_declarative_sast_rules_json",
-                    "spectre_rust_evaluate_installed_software_cpe_json",
-                    "spectre_rust_fingerprint_os_and_device_json",
-                    "spectre_rust_evaluate_cloud_cspm_graph_json",
-                    "spectre_rust_compute_cvss40_json",
+                    "deadhand_rust_score_attack_graph",
+                    "deadhand_rust_refute_triage_7gate",
+                    "deadhand_rust_audit_k8s_posture",
+                    "deadhand_rust_parse_sourcemap_json",
+                    "deadhand_rust_verify_authz_ownership_json",
+                    "deadhand_rust_audit_jwt_and_oidc_json",
+                    "deadhand_rust_verify_sca_reachability_json",
+                    "deadhand_rust_verify_token_checksum_json",
+                    "deadhand_rust_compute_chokepoint_remediations_json",
+                    "deadhand_rust_audit_http_posture_json",
+                    "deadhand_rust_audit_open_ports_json",
+                    "deadhand_rust_consolidate_js_surface_json",
+                    "deadhand_rust_canonicalize_finding_json",
+                    "deadhand_rust_analyze_sast_polyglot_json",
+                    "deadhand_rust_audit_iac_and_cicd_json",
+                    "deadhand_rust_extract_html_surface_json",
+                    "deadhand_rust_correlate_and_build_chains_json",
+                    "deadhand_rust_analyze_cross_file_sast_json",
+                    "deadhand_rust_expand_changed_dependents_json",
+                    "deadhand_rust_parse_lockfiles_json",
+                    "deadhand_rust_match_distro_lsc_batch_json",
+                    "deadhand_rust_evaluate_windows_lsc_json",
+                    "deadhand_rust_audit_netos_config_json",
+                    "deadhand_rust_score_cis_benchmark_json",
+                    "deadhand_rust_plan_nvt_v3_dag_json",
+                    "deadhand_rust_resolve_asset_identity_json",
+                    "deadhand_rust_evaluate_declarative_benchmarks_json",
+                    "deadhand_rust_analyze_ast_cfg_ssa_json",
+                    "deadhand_rust_eval_declarative_sast_rules_json",
+                    "deadhand_rust_evaluate_installed_software_cpe_json",
+                    "deadhand_rust_fingerprint_os_and_device_json",
+                    "deadhand_rust_evaluate_cloud_cspm_graph_json",
+                    "deadhand_rust_compute_cvss40_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -727,9 +727,9 @@ def get_rust_lib() -> ctypes.CDLL | None:
                         ]
                         fn_obj.restype = ctypes.c_int32
                 for r_dual_sym in (
-                    "spectre_rust_taint_flow_v2",
-                    "spectre_rust_extract_js_surface_json",
-                    "spectre_rust_scan_secrets_verified_json",
+                    "deadhand_rust_taint_flow_v2",
+                    "deadhand_rust_extract_js_surface_json",
+                    "deadhand_rust_scan_secrets_verified_json",
                 ):
                     if hasattr(rlib, r_dual_sym):
                         fn_dual = getattr(rlib, r_dual_sym)
@@ -738,14 +738,14 @@ def get_rust_lib() -> ctypes.CDLL | None:
                             ctypes.c_char_p, ctypes.c_size_t,
                         ]
                         fn_dual.restype = ctypes.c_int32
-                if hasattr(rlib, "spectre_rust_verify_reflection_context_json"):
-                    rlib.spectre_rust_verify_reflection_context_json.argtypes = [
+                if hasattr(rlib, "deadhand_rust_verify_reflection_context_json"):
+                    rlib.deadhand_rust_verify_reflection_context_json.argtypes = [
                         ctypes.c_char_p, ctypes.c_size_t,
                         ctypes.c_char_p, ctypes.c_size_t,
                         ctypes.c_char_p, ctypes.c_size_t,
                         ctypes.c_char_p, ctypes.c_size_t,
                     ]
-                    rlib.spectre_rust_verify_reflection_context_json.restype = ctypes.c_int32
+                    rlib.deadhand_rust_verify_reflection_context_json.restype = ctypes.c_int32
                 _RUST_LIB = rlib
         except Exception:
             _RUST_LIB = None
@@ -815,7 +815,7 @@ def fast_mmh3_signed(data: bytes | bytearray | memoryview, seed: int = 0) -> int
     b = _as_bytes(data)
     lib = get_native_lib()
     if lib is not None:
-        h = int(lib.spectre_mmh3_32(b, len(b), seed & 0xFFFFFFFF))
+        h = int(lib.deadhand_mmh3_32(b, len(b), seed & 0xFFFFFFFF))
         return h - 0x100000000 if h >= 0x80000000 else h
     return _py_mmh3_32(b, seed)
 
@@ -826,7 +826,7 @@ def fast_shannon_entropy(text_or_bytes: str | bytes | bytearray | memoryview) ->
         return 0.0
     lib = get_native_lib()
     if lib is not None:
-        return float(lib.spectre_shannon_entropy(b, len(b)))
+        return float(lib.deadhand_shannon_entropy(b, len(b)))
     counts: dict[int, int] = {}
     for ch in b:
         counts[ch] = counts.get(ch, 0) + 1
@@ -840,7 +840,7 @@ def fast_simhash64(text_or_bytes: str | bytes | bytearray | memoryview) -> int:
         return 0
     lib = get_native_lib()
     if lib is not None:
-        return int(lib.spectre_simhash64(b, len(b)))
+        return int(lib.deadhand_simhash64(b, len(b)))
     return _py_simhash64(b)
 
 
@@ -863,9 +863,9 @@ def fast_jwt_hmac_audit(
             out_cap = max(256, max(len(c) for c in enc_cands) + 16)
             out_buf = ctypes.create_string_buffer(out_cap)
             try:
-                if hasattr(lib, "spectre_jwt_verify_wordlist_bin") and all(b"\x00" not in c for c in enc_cands):
+                if hasattr(lib, "deadhand_jwt_verify_wordlist_bin") and all(b"\x00" not in c for c in enc_cands):
                     joined_bin = b"\x00".join(enc_cands) + b"\x00"
-                    found = int(lib.spectre_jwt_verify_wordlist_bin(
+                    found = int(lib.deadhand_jwt_verify_wordlist_bin(
                         sig_in_b, len(sig_in_b), raw_sig_b, len(raw_sig_b), bits, joined_bin, len(joined_bin), out_buf, out_cap
                     ))
                     if found == 1:
@@ -898,7 +898,7 @@ def fast_epoll_tcp_probe(ip_addr: str, ports: list[int], timeout_ms: int = 900) 
         c_ports = arr_t(*chunk)
         out_cap = max(4096, len(chunk) * 300)
         out_buf = ctypes.create_string_buffer(out_cap)
-        lib.spectre_epoll_tcp_probe(ip_b, c_ports, len(chunk), _clamp_i32(timeout_ms, 900), out_buf, out_cap)
+        lib.deadhand_epoll_tcp_probe(ip_b, c_ports, len(chunk), _clamp_i32(timeout_ms, 900), out_buf, out_cap)
         for ln in out_buf.value.decode("ascii", errors="ignore").splitlines():
             if ":" in ln:
                 p_s, hx_s = ln.split(":", 1)
@@ -926,7 +926,7 @@ def fast_epoll_multi_host_probe(
     t_ms = _clamp_i32(timeout_ms, 750)
     max_c = _clamp_i32(max_concurrency, 256)
     lib = get_native_lib()
-    if lib is None or not hasattr(lib, "spectre_epoll_multi_host_probe"):
+    if lib is None or not hasattr(lib, "deadhand_epoll_multi_host_probe"):
         out_fallback: dict[str, dict[int, bytes]] = {}
         for ip_s in clean_ips:
             res = fast_epoll_tcp_probe(ip_s, valid_ports, timeout_ms=t_ms)
@@ -943,7 +943,7 @@ def fast_epoll_multi_host_probe(
             ips_b = ("\n".join(ip_chunk) + "\n").encode("ascii", errors="ignore")
             out_cap = max(32768, len(ip_chunk) * len(p_chunk) * 320)
             out_buf = ctypes.create_string_buffer(out_cap)
-            lib.spectre_epoll_multi_host_probe(
+            lib.deadhand_epoll_multi_host_probe(
                 ips_b, c_ports, len(p_chunk), t_ms, max_c, out_buf, out_cap,
             )
             raw_out = out_buf.value.decode("ascii", errors="ignore")
@@ -975,7 +975,7 @@ def fast_udp_service_probe(
     if not valid_ports:
         return {}
     lib = get_native_lib()
-    if lib is None or not hasattr(lib, "spectre_udp_service_probe"):
+    if lib is None or not hasattr(lib, "deadhand_udp_service_probe"):
         return {}
     t_ms = _clamp_i32(timeout_ms, 450)
     ip_b = ip_addr.encode("ascii", errors="ignore")
@@ -986,7 +986,7 @@ def fast_udp_service_probe(
         c_ports = arr_t(*p_chunk)
         out_cap = max(4096, len(p_chunk) * 300)
         out_buf = ctypes.create_string_buffer(out_cap)
-        lib.spectre_udp_service_probe(ip_b, c_ports, len(p_chunk), t_ms, out_buf, out_cap)
+        lib.deadhand_udp_service_probe(ip_b, c_ports, len(p_chunk), t_ms, out_buf, out_cap)
         for ln in out_buf.value.decode("ascii", errors="ignore").splitlines():
             if ":" in ln:
                 p_s, hx_s = ln.split(":", 1)
@@ -1003,8 +1003,8 @@ def fast_js_token_mask(text_or_bytes: str | bytes | bytearray | memoryview) -> i
     if not b:
         return 0
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_js_token_mask"):
-        return int(lib.spectre_js_token_mask(b, len(b)))
+    if lib is not None and hasattr(lib, "deadhand_js_token_mask"):
+        return int(lib.deadhand_js_token_mask(b, len(b)))
     low = b.lower()
     mask = 0
     if any(t in low for t in (b"/api/", b"/v1/", b"/v2/", b"/v3/", b"/graphql", b"/auth/", b"/admin/", b"/internal/", b"/live/", b"/stream/", b"/news/", b"/tv/", b"/radio/", b"/channels/", b"http://", b"https://", b"ws://", b"wss://", b".get", b".post", b".put", b".delete", b".patch")):
@@ -1024,8 +1024,8 @@ def fast_hamming64(a: int, b: int) -> int:
     ua = int(a) & 0xFFFFFFFFFFFFFFFF
     ub = int(b) & 0xFFFFFFFFFFFFFFFF
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_hamming64"):
-        return int(lib.spectre_hamming64(ua, ub))
+    if lib is not None and hasattr(lib, "deadhand_hamming64"):
+        return int(lib.deadhand_hamming64(ua, ub))
     return (ua ^ ub).bit_count()
 
 
@@ -1144,8 +1144,8 @@ def fast_structural_hash(text_or_bytes: str | bytes | bytearray | memoryview) ->
     if not b:
         return 0
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_structural_hash"):
-        return int(lib.spectre_structural_hash(b, len(b)))
+    if lib is not None and hasattr(lib, "deadhand_structural_hash"):
+        return int(lib.deadhand_structural_hash(b, len(b)))
     return _pure_python_structural_hash(b)
 
 
@@ -1154,8 +1154,8 @@ def fast_secret_prefilter_mask(text_or_bytes: str | bytes | bytearray | memoryvi
     if len(b) < 4:
         return 0
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_secret_prefilter_mask"):
-        return int(lib.spectre_secret_prefilter_mask(b, len(b)))
+    if lib is not None and hasattr(lib, "deadhand_secret_prefilter_mask"):
+        return int(lib.deadhand_secret_prefilter_mask(b, len(b)))
     mask = 0
     if any(t in b for t in (b"AKIA", b"ASIA", b"AIza")):
         mask |= SEC_MASK_CLOUD_IAM
@@ -1174,8 +1174,8 @@ def fast_dual_baseline_threshold(base_len: int, base_jitter: int) -> int:
     bl = _clamp_i32(base_len, 0)
     bj = _clamp_i32(base_jitter, 0)
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_dual_baseline_threshold"):
-        return int(lib.spectre_dual_baseline_threshold(bl, bj))
+    if lib is not None and hasattr(lib, "deadhand_dual_baseline_threshold"):
+        return int(lib.deadhand_dual_baseline_threshold(bl, bj))
     return min(_I32_MAX, max(500, max(0, bj) * 4, int(max(0, bl) * 0.12)))
 
 
@@ -1184,8 +1184,8 @@ def fast_nvt_body_sig_mask(text_or_bytes: str | bytes | bytearray | memoryview) 
     if len(b) < 4:
         return 0
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_nvt_body_sig_mask"):
-        return int(lib.spectre_nvt_body_sig_mask(b, len(b)))
+    if lib is not None and hasattr(lib, "deadhand_nvt_body_sig_mask"):
+        return int(lib.deadhand_nvt_body_sig_mask(b, len(b)))
     low = b.lower()
     mask = 0
     if any(t in low for t in (b'"beans"', b'"propertysources"', b"process_cpu_seconds_total", b"# help ")):
@@ -1207,7 +1207,7 @@ def fast_compare_distro_versions(v1: str, v2: str) -> int | None:
         return None
     b1 = (v1 or "").encode("utf-8", errors="ignore")
     b2 = (v2 or "").encode("utf-8", errors="ignore")
-    return int(rlib.spectre_rust_compare_distro_versions(b1, len(b1), b2, len(b2)))
+    return int(rlib.deadhand_rust_compare_distro_versions(b1, len(b1), b2, len(b2)))
 
 
 def fast_topological_waves(task_specs: list[tuple[str, list[str]]]) -> list[list[str]] | None:
@@ -1220,7 +1220,7 @@ def fast_topological_waves(task_specs: list[tuple[str, list[str]]]) -> list[list
     payload = ("\n".join(lines) + "\n").encode("utf-8", errors="ignore")
     out_cap = max(4096, len(payload) * 2 + 256)
     out_buf = ctypes.create_string_buffer(out_cap)
-    rc = int(rlib.spectre_rust_topological_waves(payload, len(payload), out_buf, out_cap))
+    rc = int(rlib.deadhand_rust_topological_waves(payload, len(payload), out_buf, out_cap))
     if rc == -1:
         cyc_str = out_buf.value.decode("utf-8", errors="ignore")
         raise ValueError(f"Cyclic plugin dependency detected: {cyc_str}")
@@ -1238,7 +1238,7 @@ def fast_sast_prefilter_mask(text_or_bytes: str | bytes | bytearray | memoryview
         return 0
     rlib = get_rust_lib()
     if rlib is not None:
-        return int(rlib.spectre_rust_sast_prefilter_mask(b, len(b)))
+        return int(rlib.deadhand_rust_sast_prefilter_mask(b, len(b)))
     return SAST_MASK_SHARP_EDGES | SAST_MASK_ENTRY_POINT | SAST_MASK_TOCTOU | SAST_MASK_FAIL_OPEN
 
 
@@ -1249,7 +1249,7 @@ def fast_cvss31_score(vector: str) -> float | None:
     b = (vector or "").encode("utf-8", errors="ignore")
     if not b:
         return 0.0
-    return float(rlib.spectre_rust_cvss31_score(b, len(b)))
+    return float(rlib.deadhand_rust_cvss31_score(b, len(b)))
 
 def _resolve_go_bin() -> str | None:
     found = shutil.which("go")
@@ -1274,7 +1274,7 @@ def get_go_indexer_bin() -> Path | None:
                 need_build = (not GO_BIN_PATH.is_file()) or any(p.stat().st_mtime > GO_BIN_PATH.stat().st_mtime for p in go_files)
                 go_bin = _resolve_go_bin()
                 if need_build and go_files and go_bin and os.access(NATIVE_DIR, os.W_OK):
-                    tmp_go = NATIVE_DIR / ".spectre-intel-indexer.tmp.stage"
+                    tmp_go = NATIVE_DIR / ".deadhand-intel-indexer.tmp.stage"
                     if tmp_go.is_symlink():
                         raise RuntimeError("Refusing symlinked Go stage artifact")
                     try:
@@ -1303,8 +1303,8 @@ def fast_fnv1a64_ci(text_or_bytes: str | bytes | bytearray | memoryview) -> int:
     if not b:
         return 0
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_fnv1a64_ci"):
-        return int(lib.spectre_fnv1a64_ci(b, len(b)))
+    if lib is not None and hasattr(lib, "deadhand_fnv1a64_ci"):
+        return int(lib.deadhand_fnv1a64_ci(b, len(b)))
     h = 14695981039346656037
     for ch in b.lower():
         h = ((h ^ ch) * 1099511628211) & 0xFFFFFFFFFFFFFFFF
@@ -1316,8 +1316,8 @@ def fast_tech_fingerprint_mask(text_or_bytes: str | bytes | bytearray | memoryvi
     if len(b) < 4:
         return 0
     rlib = get_rust_lib()
-    if rlib is not None and hasattr(rlib, "spectre_rust_tech_fingerprint_mask"):
-        return int(rlib.spectre_rust_tech_fingerprint_mask(b, len(b)))
+    if rlib is not None and hasattr(rlib, "deadhand_rust_tech_fingerprint_mask"):
+        return int(rlib.deadhand_rust_tech_fingerprint_mask(b, len(b)))
     return 0x1FF
 
 
@@ -1326,8 +1326,8 @@ def fast_is_valid_dns_label(label: str) -> bool:
     if not b or len(b) > 63:
         return False
     rlib = get_rust_lib()
-    if rlib is not None and hasattr(rlib, "spectre_rust_is_valid_dns_label"):
-        return int(rlib.spectre_rust_is_valid_dns_label(b, len(b))) == 1
+    if rlib is not None and hasattr(rlib, "deadhand_rust_is_valid_dns_label"):
+        return int(rlib.deadhand_rust_is_valid_dns_label(b, len(b))) == 1
     return bool(b[0] != 45 and b[-1] != 45 and all((97 <= (c | 32) <= 122) or (48 <= c <= 57) or c == 45 for c in b))
 
 def fast_rust_lookup_cve(cve_id: str) -> dict | None:
@@ -1336,11 +1336,11 @@ def fast_rust_lookup_cve(cve_id: str) -> dict | None:
     if not b:
         return None
     rlib = get_rust_lib()
-    if rlib is None or not hasattr(rlib, "spectre_rust_lookup_cve_json"):
+    if rlib is None or not hasattr(rlib, "deadhand_rust_lookup_cve_json"):
         return None
     for out_cap in (2048, 16384):
         out_buf = ctypes.create_string_buffer(out_cap)
-        rc = int(rlib.spectre_rust_lookup_cve_json(b, len(b), out_buf, out_cap))
+        rc = int(rlib.deadhand_rust_lookup_cve_json(b, len(b), out_buf, out_cap))
         if rc == 1:
             try:
                 return _json.loads(out_buf.value.decode("utf-8", errors="ignore"))
@@ -1357,11 +1357,11 @@ def fast_cpp_lookup_nvt(nvt_id: str) -> dict | None:
     if not b:
         return None
     lib = get_native_lib()
-    if lib is None or not hasattr(lib, "spectre_cpp_lookup_nvt_json"):
+    if lib is None or not hasattr(lib, "deadhand_cpp_lookup_nvt_json"):
         return None
     for out_cap in (2048, 16384):
         out_buf = ctypes.create_string_buffer(out_cap)
-        rc = int(lib.spectre_cpp_lookup_nvt_json(b, len(b), out_buf, out_cap))
+        rc = int(lib.deadhand_cpp_lookup_nvt_json(b, len(b), out_buf, out_cap))
         if rc == 1:
             try:
                 return _json.loads(out_buf.value.decode("utf-8", errors="ignore"))
@@ -1389,11 +1389,11 @@ def fast_cpp_lookup_favicon_mmh3(hash_val: int) -> str:
     if hv > _I32_MAX:
         hv -= 0x100000000
     lib = get_native_lib()
-    if lib is None or not hasattr(lib, "spectre_cpp_lookup_favicon_mmh3"):
+    if lib is None or not hasattr(lib, "deadhand_cpp_lookup_favicon_mmh3"):
         return ""
     for out_cap in (128, 512, 2048):
         out_buf = ctypes.create_string_buffer(out_cap)
-        rc = int(lib.spectre_cpp_lookup_favicon_mmh3(hv, out_buf, out_cap))
+        rc = int(lib.deadhand_cpp_lookup_favicon_mmh3(hv, out_buf, out_cap))
         if rc == 1:
             return out_buf.value.decode("utf-8", errors="ignore")
         if rc != -2:
@@ -1669,11 +1669,11 @@ def fast_rust_consolidate_cpe(observations: str) -> list[dict]:
     if not b:
         return []
     rlib = get_rust_lib()
-    if rlib is None or not hasattr(rlib, "spectre_rust_consolidate_cpe_json"):
+    if rlib is None or not hasattr(rlib, "deadhand_rust_consolidate_cpe_json"):
         return []
     for out_cap in (max(8192, len(b) * 4), 131072, 524288):
         out_buf = ctypes.create_string_buffer(out_cap)
-        rc = int(rlib.spectre_rust_consolidate_cpe_json(b, len(b), out_buf, out_cap))
+        rc = int(rlib.deadhand_rust_consolidate_cpe_json(b, len(b), out_buf, out_cap))
         if rc == 1:
             try:
                 parsed = _json.loads(out_buf.value.decode("utf-8", errors="ignore"))
@@ -1694,11 +1694,11 @@ def fast_rust_strip_comments(code_or_bytes: str | bytes | bytearray | memoryview
         return b.decode("utf-8", errors="ignore")
     out_cap = len(b) + 16
     out_buf = ctypes.create_string_buffer(out_cap)
-    if lang and hasattr(rlib, "spectre_rust_strip_comments_lang"):
+    if lang and hasattr(rlib, "deadhand_rust_strip_comments_lang"):
         lb = lang.encode("ascii", errors="ignore")
-        rc = int(rlib.spectre_rust_strip_comments_lang(b, len(b), lb, len(lb), out_buf, out_cap))
-    elif hasattr(rlib, "spectre_rust_strip_comments"):
-        rc = int(rlib.spectre_rust_strip_comments(b, len(b), out_buf, out_cap))
+        rc = int(rlib.deadhand_rust_strip_comments_lang(b, len(b), lb, len(lb), out_buf, out_cap))
+    elif hasattr(rlib, "deadhand_rust_strip_comments"):
+        rc = int(rlib.deadhand_rust_strip_comments(b, len(b), out_buf, out_cap))
     else:
         return b.decode("utf-8", errors="ignore")
     if rc >= 0:
@@ -1720,9 +1720,9 @@ def fast_cpp_barrier_selftest(worker_count: int = 8, timeout_ms: int = 1000) -> 
     if wc < 1:
         return 0, 0
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_cpp_barrier_selftest"):
+    if lib is not None and hasattr(lib, "deadhand_cpp_barrier_selftest"):
         spread = ctypes.c_int64(0)
-        ok_n = int(lib.spectre_cpp_barrier_selftest(wc, tms, ctypes.byref(spread)))
+        ok_n = int(lib.deadhand_cpp_barrier_selftest(wc, tms, ctypes.byref(spread)))
         return ok_n, int(spread.value)
     return min(32, wc), 0
 
@@ -1732,8 +1732,8 @@ def fast_rust_triage_brocards_score(
 ) -> int:
     rlib = get_rust_lib()
     payload = f"{severity}\t{cwe}\t{asset}\t{evidence}\t{remediation}".encode("utf-8", errors="ignore")
-    if rlib is not None and hasattr(rlib, "spectre_rust_triage_brocards_score"):
-        return int(rlib.spectre_rust_triage_brocards_score(payload, len(payload), _clamp_i32(qod, 80)))
+    if rlib is not None and hasattr(rlib, "deadhand_rust_triage_brocards_score"):
+        return int(rlib.deadhand_rust_triage_brocards_score(payload, len(payload), _clamp_i32(qod, 80)))
     return 0 if (severity or "").lower() in ("info", "informational", "") else 80
 
 
@@ -1742,10 +1742,10 @@ def fast_cpp_mad_latency_us(samples_us: list[int]) -> float:
         return 0.0
     capped = [_clamp_i64(x, 0) for x in samples_us[:4096]]
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_cpp_mad_latency_us"):
+    if lib is not None and hasattr(lib, "deadhand_cpp_mad_latency_us"):
         arr_t = ctypes.c_int64 * len(capped)
         c_arr = arr_t(*capped)
-        return float(lib.spectre_cpp_mad_latency_us(c_arr, len(capped)))
+        return float(lib.deadhand_cpp_mad_latency_us(c_arr, len(capped)))
     s = sorted(float(max(0, x)) for x in capped)
     m = _even_median_f64(s)
     d = sorted(abs(x - m) for x in s)
@@ -1785,8 +1785,8 @@ def fast_rust_verify_access_diff(url_path: str, body_a: str, body_b: str) -> boo
     if not pb or len(ab) < 16 or len(bb) < 16:
         return False
     rlib = get_rust_lib()
-    if rlib is not None and hasattr(rlib, "spectre_rust_verify_access_diff"):
-        return int(rlib.spectre_rust_verify_access_diff(pb, len(pb), ab, len(ab), bb, len(bb))) == 1
+    if rlib is not None and hasattr(rlib, "deadhand_rust_verify_access_diff"):
+        return int(rlib.deadhand_rust_verify_access_diff(pb, len(pb), ab, len(ab), bb, len(bb))) == 1
     segs = [s for s in (url_path or "").split("?")[0].split("/") if s]
     has_obj = any(
         s == "{param}"
@@ -1804,10 +1804,10 @@ def fast_cpp_chronos_jitter_zscore(baseline_us: list[int], candidate_us: int) ->
         return 0.0
     capped = [_clamp_i64(x, 0) for x in baseline_us[:1024]]
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_cpp_chronos_jitter_zscore"):
+    if lib is not None and hasattr(lib, "deadhand_cpp_chronos_jitter_zscore"):
         arr_t = ctypes.c_int64 * len(capped)
         c_arr = arr_t(*capped)
-        return float(lib.spectre_cpp_chronos_jitter_zscore(c_arr, len(capped), cand))
+        return float(lib.deadhand_cpp_chronos_jitter_zscore(c_arr, len(capped), cand))
     s = sorted(float(max(0, x)) for x in capped)
     med = _even_median_f64(s)
     iqr_scale = (s[(len(s) * 3) // 4] - s[len(s) // 4]) * 0.7413
@@ -1827,11 +1827,11 @@ def fast_cpp_concurrency_variance(
     s_cap = [_clamp_i32(x, 0) for x in status_codes[:n]]
     b_cap = [_clamp_i32(x, 0) for x in body_lengths[:n]]
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_cpp_concurrency_variance_gate"):
+    if lib is not None and hasattr(lib, "deadhand_cpp_concurrency_variance_gate"):
         u_arr = (ctypes.c_int64 * n)(*u_cap)
         s_arr = (ctypes.c_int * n)(*s_cap)
         b_arr = (ctypes.c_int * n)(*b_cap)
-        return int(lib.spectre_cpp_concurrency_variance_gate(u_arr, s_arr, b_arr, n))
+        return int(lib.deadhand_cpp_concurrency_variance_gate(u_arr, s_arr, b_arr, n))
     ok_2xx = sum(1 for sc in s_cap if 200 <= sc < 300)
     conflict_4xx = sum(1 for sc in s_cap if sc in (400, 409, 422, 429))
     server_5xx = sum(1 for sc in s_cap if 500 <= sc < 600)
@@ -1899,7 +1899,7 @@ def _call_rust_dual_json_fn(sym_name: str, b1: bytes, b2: bytes, default_empty: 
 
 
 def fast_rust_score_attack_graph(tsv_nodes: str) -> list[dict]:
-    res = _call_rust_json_fn("spectre_rust_score_attack_graph", _as_bytes(tsv_nodes))
+    res = _call_rust_json_fn("deadhand_rust_score_attack_graph", _as_bytes(tsv_nodes))
     return res if isinstance(res, list) else []
 
 
@@ -1908,7 +1908,7 @@ def fast_rust_refute_triage_7gate(
 ) -> dict:
     clean = lambda s: str(s or "").replace("\t", " ").replace("\n", " ").replace("\r", " ")
     raw = f"{clean(severity)}\t{clean(cwe)}\t{clean(asset)}\t{clean(evidence)}\t{clean(remediation)}\t{int(qod)}\t{clean(distro)}"
-    res = _call_rust_json_fn("spectre_rust_refute_triage_7gate", raw.encode("utf-8", errors="ignore"))
+    res = _call_rust_json_fn("deadhand_rust_refute_triage_7gate", raw.encode("utf-8", errors="ignore"))
     if isinstance(res, dict) and "verdict" in res:
         return res
     return {"verdict": "VERIFIED", "adjusted_qod": int(qod), "gates_passed": 7, "reason": "FALLBACK"}
@@ -1919,12 +1919,12 @@ def fast_rust_taint_flow_v2(code_or_bytes: str | bytes, lang: str = "") -> list[
     if not b:
         return []
     lb = (lang or "").encode("ascii", errors="ignore")
-    parsed = _call_rust_dual_json_fn("spectre_rust_taint_flow_v2", b, lb, "[]")
+    parsed = _call_rust_dual_json_fn("deadhand_rust_taint_flow_v2", b, lb, "[]")
     return parsed if isinstance(parsed, list) else []
 
 
 def fast_rust_audit_k8s_posture(yaml_text: str) -> list[dict]:
-    res = _call_rust_json_fn("spectre_rust_audit_k8s_posture", _as_bytes(yaml_text))
+    res = _call_rust_json_fn("deadhand_rust_audit_k8s_posture", _as_bytes(yaml_text))
     return res if isinstance(res, list) else []
 
 
@@ -1971,7 +1971,7 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
 
 
 def _is_go_daemon_disabled() -> bool:
-    raw = os.environ.get("SPECTRE_DISABLE_DAEMON", "").strip().lower()
+    raw = os.environ.get("DEADHAND_DISABLE_DAEMON", "").strip().lower()
     return raw in ("1", "true", "yes", "on")
 
 
@@ -2006,7 +2006,7 @@ def _exchange_uds_rpc_frame(
     return parsed if isinstance(parsed, dict) else {"ok": False, "error": "non-dict response"}
 
 
-class SpectreNativeDaemonClient:
+class DeadHandNativeDaemonClient:
     """Persistent Linux Abstract Namespace AF_UNIX + SO_PEERCRED Go engine client."""
 
     def __init__(self) -> None:
@@ -2092,12 +2092,12 @@ class SpectreNativeDaemonClient:
                 self._token = ""
 
             uid = os.getuid() if hasattr(os, "getuid") else 0
-            raw_name = f"spectre_engine_{uid}_{cur_pid}_{os.urandom(6).hex()}"
+            raw_name = f"deadhand_engine_{uid}_{cur_pid}_{os.urandom(6).hex()}"
             if sys.platform.startswith("linux") and hasattr(socket, "AF_UNIX"):
                 cli_addr = f"@{raw_name}"
                 uds_addr = f"\x00{raw_name}"
             elif hasattr(socket, "AF_UNIX") and not sys.platform.startswith("win"):
-                rt_sock_dir = Path(tempfile.gettempdir()) / f"spectre_rt_{uid}"
+                rt_sock_dir = Path(tempfile.gettempdir()) / f"deadhand_rt_{uid}"
                 sock_dir_safe = False
                 try:
                     rt_sock_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -2128,10 +2128,10 @@ class SpectreNativeDaemonClient:
             tok = os.urandom(32).hex()
             allow_upper = {x.upper() for x in self._ALLOW_DAEMON_ENV}
             child_env = {k: v for k, v in os.environ.items() if k.upper() in allow_upper}
-            child_env["SPECTRE_DAEMON_TOKEN"] = tok
+            child_env["DEADHAND_DAEMON_TOKEN"] = tok
 
             proc = subprocess.Popen(
-                [str(gobin), "-engine-daemon", cli_addr, "-daemon-token-env", "SPECTRE_DAEMON_TOKEN"],
+                [str(gobin), "-engine-daemon", cli_addr, "-daemon-token-env", "DEADHAND_DAEMON_TOKEN"],
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -2290,10 +2290,10 @@ class SpectreNativeDaemonClient:
         return False, None
 
 
-_GO_DAEMON_CLIENT = SpectreNativeDaemonClient()
+_GO_DAEMON_CLIENT = DeadHandNativeDaemonClient()
 
 
-def get_go_daemon_client() -> SpectreNativeDaemonClient:
+def get_go_daemon_client() -> DeadHandNativeDaemonClient:
     return _GO_DAEMON_CLIENT
 
 
@@ -2760,7 +2760,7 @@ def fast_rust_extract_html_surface(html_body: str | bytes) -> dict:
         b = s_dec[:80000].encode("utf-8", errors="ignore")
     if not b:
         return empty
-    res = _call_rust_json_fn("spectre_rust_extract_html_surface_json", b)
+    res = _call_rust_json_fn("deadhand_rust_extract_html_surface_json", b)
     return res if isinstance(res, dict) and "anchors" in res else empty
 
 
@@ -2918,7 +2918,7 @@ def persist_go_web_posture_report(db: object, project_id: int, report: dict) -> 
             if isinstance(t_lg, dict) and t_lg.get("tool"):
                 db.log_task(
                     project_id,
-                    str(t_lg.get("agent") or "SPECTRE-Intel"),
+                    str(t_lg.get("agent") or "DEADHAND-Intel"),
                     str(t_lg["tool"]),
                     str(t_lg.get("status") or "COMPLETED"),
                     str(t_lg.get("command") or ""),
@@ -2937,7 +2937,7 @@ def persist_go_web_posture_report(db: object, project_id: int, report: dict) -> 
             )
             db.upsert_finding(
                 project_id,
-                str(f.get("agent") or "SPECTRE-Web"),
+                str(f.get("agent") or "DEADHAND-Web"),
                 str(f["title"]),
                 str(f.get("category") or "Security Misconfiguration"),
                 str(f.get("severity") or "Medium"),
@@ -2971,9 +2971,9 @@ def fast_soft200_is_clone(
     if not b or bl <= 0:
         return False
     lib = get_native_lib()
-    if lib is not None and hasattr(lib, "spectre_soft200_is_clone"):
+    if lib is not None and hasattr(lib, "deadhand_soft200_is_clone"):
         return int(
-            lib.spectre_soft200_is_clone(
+            lib.deadhand_soft200_is_clone(
                 bl,
                 bj,
                 int(base_struct_hash) & 0xFFFFFFFFFFFFFFFF,
@@ -3008,7 +3008,7 @@ def fast_rust_extract_js_surface(
             "next_actions": [], "trpc_procedures": {}, "grpc_web_routes": [],
         }
     ub = (js_url or "").encode("utf-8", errors="ignore")
-    parsed = _call_rust_dual_json_fn("spectre_rust_extract_js_surface_json", b, ub, "{}")
+    parsed = _call_rust_dual_json_fn("deadhand_rust_extract_js_surface_json", b, ub, "{}")
     if isinstance(parsed, dict):
         parsed.setdefault("next_actions", [])
         parsed.setdefault("trpc_procedures", {})
@@ -3020,7 +3020,7 @@ def fast_rust_extract_js_surface(
 def fast_rust_parse_sourcemap(
     map_or_bytes: str | bytes | bytearray | memoryview,
 ) -> dict | None:
-    res = _call_rust_json_fn("spectre_rust_parse_sourcemap_json", _as_bytes(map_or_bytes))
+    res = _call_rust_json_fn("deadhand_rust_parse_sourcemap_json", _as_bytes(map_or_bytes))
     if isinstance(res, dict):
         if res.get("valid"):
             res.setdefault("next_actions", [])
@@ -3042,13 +3042,13 @@ def fast_rust_verify_reflection_context(
     if not b or not mb:
         return {"executable": False, "in_exec_script": False, "verdict": "NONE", "qod": 0, "detail": ""}
     rlib = get_rust_lib()
-    if rlib is not None and hasattr(rlib, "spectre_rust_verify_reflection_context_json"):
+    if rlib is not None and hasattr(rlib, "deadhand_rust_verify_reflection_context_json"):
         max_cap = 1048576
         cap = 8192
         while True:
             buf = ctypes.create_string_buffer(cap)
             rc = int(
-                rlib.spectre_rust_verify_reflection_context_json(
+                rlib.deadhand_rust_verify_reflection_context_json(
                     b, len(b), cb, len(cb), mb, len(mb), buf, cap
                 )
             )
@@ -3092,7 +3092,7 @@ def fast_go_run_active_dast(req_payload: dict, timeout_s: float = 28.0) -> dict:
         ev_det = f"Rust HTML5/JS Context={verdict} ({ctx.get('context', '')}) | {ctx.get('detail', '')} on {cand.get('url', '')}"
         if method != "GET":
             findings.append({
-                "agent": "SPECTRE-Web",
+                "agent": "DEADHAND-Web",
                 "title": f"[CONFIRMED] Unencoded HTML Output Reflection via {method} '{p_name}' Parameter",
                 "category": "Output Encoding / XSS Verification",
                 "severity": "High", "cvss": 7.2,
@@ -3106,7 +3106,7 @@ def fast_go_run_active_dast(req_payload: dict, timeout_s: float = 28.0) -> dict:
             })
         elif verdict.startswith("JS_"):
             findings.append({
-                "agent": "SPECTRE-Web",
+                "agent": "DEADHAND-Web",
                 "title": f"[CONFIRMED] Parameter Reflection Inside Inline Script ({host_k}: '{p_name}')",
                 "category": "Script Context Reflection",
                 "severity": "Medium", "cvss": 6.1,
@@ -3120,7 +3120,7 @@ def fast_go_run_active_dast(req_payload: dict, timeout_s: float = 28.0) -> dict:
             })
         else:
             findings.append({
-                "agent": "SPECTRE-Web",
+                "agent": "DEADHAND-Web",
                 "title": f"[CONFIRMED] Unencoded HTML Output Reflection via '{p_name}' Parameter ({host_k})",
                 "category": "Output Encoding / XSS Verification",
                 "severity": "High", "cvss": 7.2,
@@ -3143,8 +3143,8 @@ def fast_distro_pkg_comparable(installed_ver: str, fixed_ver: str) -> bool:
     if not inst_b or not fix_b:
         return False
     rlib = get_rust_lib()
-    if rlib is not None and hasattr(rlib, "spectre_rust_distro_pkg_comparable"):
-        return int(rlib.spectre_rust_distro_pkg_comparable(inst_b, len(inst_b), fix_b, len(fix_b))) == 1
+    if rlib is not None and hasattr(rlib, "deadhand_rust_distro_pkg_comparable"):
+        return int(rlib.deadhand_rust_distro_pkg_comparable(inst_b, len(inst_b), fix_b, len(fix_b))) == 1
     il = installed_ver.strip().lower()
     fl = fixed_ver.strip().lower()
     if ("@" in il or "@" in fl) and il.partition("@")[2] != fl.partition("@")[2]:
@@ -3178,9 +3178,9 @@ def fast_threat_bt_score(
     qod_i = _clamp_i32(qod, 85)
     acr_i = _clamp_i32(acr, 5)
     rlib = get_rust_lib()
-    if rlib is not None and hasattr(rlib, "spectre_rust_threat_bt_score"):
+    if rlib is not None and hasattr(rlib, "deadhand_rust_threat_bt_score"):
         return float(
-            rlib.spectre_rust_threat_bt_score(
+            rlib.deadhand_rust_threat_bt_score(
                 cvss_f, 1 if is_kev else 0, epss_f, qod_i, acr_i
             )
         )
@@ -3237,8 +3237,8 @@ def fast_is_authentic_secret(raw_secret: str | bytes) -> bool:
     if len(b) < 8:
         return False
     rlib = get_rust_lib()
-    if rlib is not None and hasattr(rlib, "spectre_rust_is_authentic_secret"):
-        return int(rlib.spectre_rust_is_authentic_secret(b, len(b))) == 1
+    if rlib is not None and hasattr(rlib, "deadhand_rust_is_authentic_secret"):
+        return int(rlib.deadhand_rust_is_authentic_secret(b, len(b))) == 1
     s = b.decode("utf-8", errors="ignore").strip().strip("\"'`")
     if _is_code_identifier_fp_py(s):
         return False
@@ -3253,8 +3253,8 @@ def fast_rust_is_exempt_cookie(cookie_name: str) -> bool:
     if not b:
         return False
     rlib = get_rust_lib()
-    if rlib is not None and hasattr(rlib, "spectre_rust_is_exempt_cookie"):
-        return int(rlib.spectre_rust_is_exempt_cookie(b, len(b))) == 1
+    if rlib is not None and hasattr(rlib, "deadhand_rust_is_exempt_cookie"):
+        return int(rlib.deadhand_rust_is_exempt_cookie(b, len(b))) == 1
     cl = (cookie_name or "").strip().lower()
     return cl.startswith(("_ym_", "_ga", "_gid", "cf_", "__cf_", "_cf", "__ddg", "_ddg")) or any(
         t in cl for t in ("xsrf-token", "csrftoken", "_csrf", "csrf_token", "csrf-token", "antiforgery")
@@ -3278,11 +3278,11 @@ def fast_rust_canonicalize_finding(
         clean(agent), clean(title), clean(category), clean(severity), f"{float(cvss_score or 0.0):.1f}",
         clean(cwe), clean(asset), clean(evidence), clean(root_cause), clean(confidence),
     ])
-    res = _call_rust_json_fn("spectre_rust_canonicalize_finding_json", tsv.encode("utf-8", errors="ignore"))
+    res = _call_rust_json_fn("deadhand_rust_canonicalize_finding_json", tsv.encode("utf-8", errors="ignore"))
     if isinstance(res, dict) and "verdict" in res:
         return res
     return {
-        "verdict": "KEEP", "agent": clean(agent) or "SPECTRE-Web", "title": clean(title),
+        "verdict": "KEEP", "agent": clean(agent) or "DEADHAND-Web", "title": clean(title),
         "severity": clean(severity), "cvss_score": float(cvss_score or 0.0), "evidence": clean(evidence),
         "root_cause": clean(root_cause), "confidence": clean(confidence) or "High (QoD: 90%)",
         "qod_score": 90, "rule_id": "", "canonical_host": "",
@@ -3325,7 +3325,7 @@ def fast_rust_verify_authz_ownership(candidates: list[dict]) -> list[dict]:
         )
     if not lines:
         return []
-    res = _call_rust_json_fn("spectre_rust_verify_authz_ownership_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    res = _call_rust_json_fn("deadhand_rust_verify_authz_ownership_json", ("\n".join(lines) + "\n").encode("utf-8"))
     return res if isinstance(res, list) else []
 
 
@@ -3345,7 +3345,7 @@ def fast_rust_audit_jwt_and_oidc(items: list[dict]) -> list[dict]:
         lines.append(f"{kind}\t{asset}\t{enc_v}")
     if not lines:
         return []
-    res = _call_rust_json_fn("spectre_rust_audit_jwt_and_oidc_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    res = _call_rust_json_fn("deadhand_rust_audit_jwt_and_oidc_json", ("\n".join(lines) + "\n").encode("utf-8"))
     return res if isinstance(res, list) else []
 
 
@@ -3355,7 +3355,7 @@ def _format_rust_authz_hit(hit: dict, full_url: str) -> dict | None:
     qod = int(hit.get("qod") or 95)
     if cls == "HORIZONTAL_BOLA":
         return {
-            "agent": "SPECTRE-Schema",
+            "agent": "DEADHAND-Schema",
             "title": f"[CONFIRMED] Cross-Role BOLA / IDOR Data Exposure ({full_url})",
             "category": "Broken Object Level Authorization (BOLA)",
             "severity": "High", "cvss": 8.6,
@@ -3368,7 +3368,7 @@ def _format_rust_authz_hit(hit: dict, full_url: str) -> dict | None:
         }
     if cls == "VERTICAL_BFLA":
         return {
-            "agent": "SPECTRE-Schema",
+            "agent": "DEADHAND-Schema",
             "title": f"[CONFIRMED] Vertical Privilege Escalation / BFLA ({full_url})",
             "category": "Broken Function Level Authorization (BFLA)",
             "severity": "High", "cvss": 8.5,
@@ -3382,7 +3382,7 @@ def _format_rust_authz_hit(hit: dict, full_url: str) -> dict | None:
     if cls == "UNAUTHENTICATED_PRIVILEGED_BYPASS":
         sev = str(hit.get("severity") or "High")
         return {
-            "agent": "SPECTRE-Schema",
+            "agent": "DEADHAND-Schema",
             "title": f"[CONFIRMED] Unauthenticated Access to Sensitive API Route ({full_url})",
             "category": "Missing Function-Level Access Control",
             "severity": sev, "cvss": 9.1 if sev == "Critical" else 8.2,
@@ -3411,7 +3411,7 @@ def _format_rust_jwt_oidc_hit(hit: dict) -> dict | None:
     )
     if rule.startswith("OIDC_"):
         return {
-            "agent": "SPECTRE-Schema (IAM-Mapper)",
+            "agent": "DEADHAND-Schema (IAM-Mapper)",
             "title": f"[CONFIRMED] OIDC / OAuth2 Discovery Posture Weakness ({rule})",
             "category": "IAM & SSO Architecture",
             "severity": sev, "cvss": cvss_map.get(sev, 5.8),
@@ -3424,7 +3424,7 @@ def _format_rust_jwt_oidc_hit(hit: dict) -> dict | None:
         }
     if rule:
         return {
-            "agent": "SPECTRE-Schema",
+            "agent": "DEADHAND-Schema",
             "title": f"[CONFIRMED] JWT Cryptographic / Header Posture Issue ({rule})",
             "category": "JWT & Token Security",
             "severity": sev, "cvss": cvss_map.get(sev, 7.8),
@@ -3530,7 +3530,7 @@ def fast_rust_verify_sca_reachability(
         raw_s = src.decode("utf-8", errors="ignore") if isinstance(src, (bytes, bytearray, memoryview)) else str(src or "")
         if raw_s:
             lines.append(f"SRC\t{ext_s}\t{_b64u_col(raw_s)}")
-    res = _call_rust_json_fn("spectre_rust_verify_sca_reachability_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    res = _call_rust_json_fn("deadhand_rust_verify_sca_reachability_json", ("\n".join(lines) + "\n").encode("utf-8"))
     return res if isinstance(res, list) else []
 
 
@@ -3539,7 +3539,7 @@ def fast_rust_verify_token_checksum(tokens: list[str] | tuple[str, ...] | str) -
     clean_lines = [str(t or "").strip() for t in tok_list if str(t or "").strip()]
     if not clean_lines:
         return []
-    res = _call_rust_json_fn("spectre_rust_verify_token_checksum_json", ("\n".join(clean_lines) + "\n").encode("utf-8"))
+    res = _call_rust_json_fn("deadhand_rust_verify_token_checksum_json", ("\n".join(clean_lines) + "\n").encode("utf-8"))
     return res if isinstance(res, list) else []
 
 
@@ -3574,7 +3574,7 @@ def fast_rust_compute_chokepoints(
     if not lines:
         return []
     res = _call_rust_json_fn(
-        "spectre_rust_compute_chokepoint_remediations_json",
+        "deadhand_rust_compute_chokepoint_remediations_json",
         ("\n".join(lines) + "\n").encode("utf-8"),
     )
     return res if isinstance(res, list) else []
@@ -3610,7 +3610,7 @@ def fast_rust_audit_http_posture(http_services: list[dict], mode: str = "HTTP") 
         )
     if not lines:
         return {"findings": [], "jwt_cookies": []}
-    res = _call_rust_json_fn("spectre_rust_audit_http_posture_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    res = _call_rust_json_fn("deadhand_rust_audit_http_posture_json", ("\n".join(lines) + "\n").encode("utf-8"))
     return res if isinstance(res, dict) else {"findings": [], "jwt_cookies": []}
 
 
@@ -3643,7 +3643,7 @@ def fast_rust_audit_open_ports(
             lines.append(f"SNVT\t{hk}\t{p_val}")
 
     for ex_f in existing_findings or []:
-        if isinstance(ex_f, dict) and str(ex_f.get("agent") or "") in ("SPECTRE-Socket-NVT", "Agent-2 (Socket-NVT)"):
+        if isinstance(ex_f, dict) and str(ex_f.get("agent") or "") in ("DEADHAND-Socket-NVT", "Agent-2 (Socket-NVT)"):
             a_raw = str(ex_f.get("asset") or "").strip()
             ev_s = str(ex_f.get("evidence") or "")
             tit_l = str(ex_f.get("title") or "").lower()
@@ -3695,7 +3695,7 @@ def fast_rust_audit_open_ports(
                 _b64u_col(pt.get("banner") or ""),
             ])
         )
-    res = _call_rust_json_fn("spectre_rust_audit_open_ports_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    res = _call_rust_json_fn("deadhand_rust_audit_open_ports_json", ("\n".join(lines) + "\n").encode("utf-8"))
     return res if isinstance(res, list) else []
 
 
@@ -3726,7 +3726,7 @@ def fast_rust_consolidate_js_surface(
             )
     if not lines:
         return []
-    res = _call_rust_json_fn("spectre_rust_consolidate_js_surface_json", ("\n".join(lines) + "\n").encode("utf-8"))
+    res = _call_rust_json_fn("deadhand_rust_consolidate_js_surface_json", ("\n".join(lines) + "\n").encode("utf-8"))
     return res if isinstance(res, list) else []
 
 
@@ -3736,7 +3736,7 @@ def fast_rust_sast_polyglot(mode: str, target_name_or_ext: str, src_text: str) -
     m_clean = str(mode or "").strip().upper()
     t_clean = str(target_name_or_ext or "").replace("\t", "").replace("\n", "").strip()
     payload = f"{m_clean}\t{t_clean}\n{src_text}".encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_analyze_sast_polyglot_json", payload)
+    res = _call_rust_json_fn("deadhand_rust_analyze_sast_polyglot_json", payload)
     if m_clean == "TAINT":
         return res if isinstance(res, dict) else {"findings": [], "safe_lines": []}
     return res if isinstance(res, list) else []
@@ -3748,7 +3748,7 @@ def fast_rust_audit_iac_and_cicd(mode: str, filename: str, body_text: str) -> li
     m_clean = str(mode or "").strip().upper()
     f_clean = str(filename or "").replace("\t", "").replace("\n", "").strip()
     payload = f"{m_clean}\t{f_clean}\n{body_text}".encode("utf-8", errors="ignore")
-    return _call_rust_json_fn("spectre_rust_audit_iac_and_cicd_json", payload)
+    return _call_rust_json_fn("deadhand_rust_audit_iac_and_cicd_json", payload)
 
 
 def fast_rust_correlate_and_build_chains(bundle: dict) -> dict:
@@ -3767,7 +3767,7 @@ def fast_rust_correlate_and_build_chains(bundle: dict) -> dict:
         "findings": bundle.get("findings") or [],
     }
     raw = _json.dumps(payload_obj, ensure_ascii=False).encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_correlate_and_build_chains_json", raw)
+    res = _call_rust_json_fn("deadhand_rust_correlate_and_build_chains_json", raw)
     if isinstance(res, dict) and "chains" in res:
         return res
     return empty
@@ -3789,7 +3789,7 @@ def fast_rust_analyze_cross_file_sast(files_payload: list[dict[str, str]]) -> li
     if len(cleaned) < 2:
         return []
     raw = _json.dumps(cleaned, ensure_ascii=False).encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_analyze_cross_file_sast_json", raw)
+    res = _call_rust_json_fn("deadhand_rust_analyze_cross_file_sast_json", raw)
     return res if isinstance(res, list) else []
 
 
@@ -3807,7 +3807,7 @@ def fast_rust_analyze_ast_cfg_ssa(files_payload: list[dict[str, str]]) -> dict[s
     if not cleaned:
         return empty
     raw = _json.dumps(cleaned, ensure_ascii=False).encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_analyze_ast_cfg_ssa_json", raw)
+    res = _call_rust_json_fn("deadhand_rust_analyze_ast_cfg_ssa_json", raw)
     return res if isinstance(res, dict) else empty
 
 
@@ -3837,7 +3837,7 @@ def fast_rust_expand_changed_dependents(
         return empty
     envelope = {"changed_files": clean_changed, "files": cleaned_files}
     raw = json.dumps(envelope, ensure_ascii=False).encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_expand_changed_dependents_json", raw)
+    res = _call_rust_json_fn("deadhand_rust_expand_changed_dependents_json", raw)
     return res if (isinstance(res, dict) and "active_closure" in res) else empty
 
 
@@ -3852,7 +3852,7 @@ def fast_rust_parse_lockfiles(filename: str, content: str) -> dict[str, Any]:
     if not f_clean or not content:
         return empty
     payload = f"LOCKFILE\t{f_clean}\n{content}".encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_parse_lockfiles_json", payload)
+    res = _call_rust_json_fn("deadhand_rust_parse_lockfiles_json", payload)
     if isinstance(res, dict) and "dependencies" in res:
         return res
     return empty
@@ -3919,7 +3919,7 @@ def fast_rust_match_distro_lsc_batch(
     if not isinstance(pkgs, list) or not pkgs:
         return []
     raw_b = json.dumps(envelope, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_match_distro_lsc_batch_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_match_distro_lsc_batch_json", raw_b)
     if isinstance(res, dict) and isinstance(res.get("matches"), list):
         return res["matches"]
     return []
@@ -3933,7 +3933,7 @@ def fast_rust_scan_secrets_verified(
     asset_b = _as_bytes(asset_label)
     probe_b = src_b if src_b else b"\n"
     res = _call_rust_dual_json_fn(
-        "spectre_rust_scan_secrets_verified_json",
+        "deadhand_rust_scan_secrets_verified_json",
         probe_b,
         asset_b,
         default_empty="{}",
@@ -3949,7 +3949,7 @@ def fast_rust_evaluate_windows_lsc(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {"abi": 1000, "ok": False, "missing_patches": [], "cis_findings": []}
     raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_evaluate_windows_lsc_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_evaluate_windows_lsc_json", raw_b)
     if isinstance(res, dict) and "missing_patches" in res:
         return res
     return {"abi": 1000, "ok": False, "missing_patches": [], "cis_findings": []}
@@ -3959,7 +3959,7 @@ def fast_rust_audit_netos_config(payload: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload, dict):
         return {"abi": 1000, "ok": False, "psirt_findings": [], "cis_findings": []}
     raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_audit_netos_config_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_audit_netos_config_json", raw_b)
     if isinstance(res, dict) and "psirt_findings" in res:
         return res
     return {"abi": 1000, "ok": False, "psirt_findings": [], "cis_findings": []}
@@ -3972,7 +3972,7 @@ def fast_rust_score_cis_benchmark(payload: dict[str, Any]) -> dict[str, Any]:
             "passed_controls": 0, "failed_controls": 0, "pass_pct": 0.0, "grade": "F", "controls": [],
         }
     raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_score_cis_benchmark_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_score_cis_benchmark_json", raw_b)
     if isinstance(res, dict) and "controls" in res:
         return res
     return {
@@ -3985,7 +3985,7 @@ def fast_rust_evaluate_installed_software_cpe(payload: dict[str, Any]) -> dict[s
     if not isinstance(payload, dict):
         return {"abi": 1000, "resolved_count": 0, "finding_count": 0, "resolved_cpe_inventory": [], "findings": []}
     raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="ignore")
-    res = _call_rust_json_fn("spectre_rust_evaluate_installed_software_cpe_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_evaluate_installed_software_cpe_json", raw_b)
     if isinstance(res, dict) and "findings" in res:
         return res
     return {"abi": 1000, "resolved_count": 0, "finding_count": 0, "resolved_cpe_inventory": [], "findings": []}
@@ -4064,69 +4064,69 @@ def fast_go_collect_netos_posture(
 
 
 CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
-    "spectre_rust_abi_version",
-    "spectre_rust_compare_distro_versions",
-    "spectre_rust_topological_waves",
-    "spectre_rust_sast_prefilter_mask",
-    "spectre_rust_cvss31_score",
-    "spectre_rust_is_valid_dns_label",
-    "spectre_rust_tech_fingerprint_mask",
-    "spectre_rust_kev_cve_count",
-    "spectre_rust_cpe_count",
-    "spectre_rust_lookup_cve_json",
-    "spectre_rust_consolidate_cpe_json",
-    "spectre_rust_strip_comments",
-    "spectre_rust_lexical_metrics",
-    "spectre_rust_strip_comments_lang",
-    "spectre_rust_triage_brocards_score",
-    "spectre_rust_verify_access_diff",
-    "spectre_rust_score_attack_graph",
-    "spectre_rust_refute_triage_7gate",
-    "spectre_rust_taint_flow_v2",
-    "spectre_rust_audit_k8s_posture",
-    "spectre_rust_extract_js_surface_json",
-    "spectre_rust_parse_sourcemap_json",
-    "spectre_rust_distro_pkg_comparable",
-    "spectre_rust_threat_bt_score",
-    "spectre_rust_is_authentic_secret",
-    "spectre_rust_kernel_selftest",
-    "spectre_rust_verify_reflection_context_json",
-    "spectre_rust_verify_authz_ownership_json",
-    "spectre_rust_audit_jwt_and_oidc_json",
-    "spectre_rust_verify_sca_reachability_json",
-    "spectre_rust_verify_token_checksum_json",
-    "spectre_rust_compute_chokepoint_remediations_json",
-    "spectre_rust_audit_http_posture_json",
-    "spectre_rust_audit_open_ports_json",
-    "spectre_rust_consolidate_js_surface_json",
-    "spectre_rust_is_exempt_cookie",
-    "spectre_rust_canonicalize_finding_json",
-    "spectre_rust_analyze_sast_polyglot_json",
-    "spectre_rust_audit_iac_and_cicd_json",
-    "spectre_rust_extract_html_surface_json",
-    "spectre_rust_correlate_and_build_chains_json",
-    "spectre_rust_analyze_cross_file_sast_json",
-    "spectre_rust_parse_lockfiles_json",
-    "spectre_rust_match_distro_lsc_batch_json",
-    "spectre_rust_scan_secrets_verified_json",
-    "spectre_rust_expand_changed_dependents_json",
-    "spectre_rust_evaluate_windows_lsc_json",
-    "spectre_rust_audit_netos_config_json",
-    "spectre_rust_score_cis_benchmark_json",
-    "spectre_rust_plan_nvt_v3_dag_json",
-    "spectre_rust_resolve_asset_identity_json",
-    "spectre_rust_evaluate_declarative_benchmarks_json",
-    "spectre_rust_analyze_ast_cfg_ssa_json",
-    "spectre_rust_eval_declarative_sast_rules_json",
-    "spectre_rust_evaluate_installed_software_cpe_json",
-    "spectre_rust_fingerprint_os_and_device_json",
-    "spectre_rust_evaluate_cloud_cspm_graph_json",
-    "spectre_rust_compute_cvss40_json",
+    "deadhand_rust_abi_version",
+    "deadhand_rust_compare_distro_versions",
+    "deadhand_rust_topological_waves",
+    "deadhand_rust_sast_prefilter_mask",
+    "deadhand_rust_cvss31_score",
+    "deadhand_rust_is_valid_dns_label",
+    "deadhand_rust_tech_fingerprint_mask",
+    "deadhand_rust_kev_cve_count",
+    "deadhand_rust_cpe_count",
+    "deadhand_rust_lookup_cve_json",
+    "deadhand_rust_consolidate_cpe_json",
+    "deadhand_rust_strip_comments",
+    "deadhand_rust_lexical_metrics",
+    "deadhand_rust_strip_comments_lang",
+    "deadhand_rust_triage_brocards_score",
+    "deadhand_rust_verify_access_diff",
+    "deadhand_rust_score_attack_graph",
+    "deadhand_rust_refute_triage_7gate",
+    "deadhand_rust_taint_flow_v2",
+    "deadhand_rust_audit_k8s_posture",
+    "deadhand_rust_extract_js_surface_json",
+    "deadhand_rust_parse_sourcemap_json",
+    "deadhand_rust_distro_pkg_comparable",
+    "deadhand_rust_threat_bt_score",
+    "deadhand_rust_is_authentic_secret",
+    "deadhand_rust_kernel_selftest",
+    "deadhand_rust_verify_reflection_context_json",
+    "deadhand_rust_verify_authz_ownership_json",
+    "deadhand_rust_audit_jwt_and_oidc_json",
+    "deadhand_rust_verify_sca_reachability_json",
+    "deadhand_rust_verify_token_checksum_json",
+    "deadhand_rust_compute_chokepoint_remediations_json",
+    "deadhand_rust_audit_http_posture_json",
+    "deadhand_rust_audit_open_ports_json",
+    "deadhand_rust_consolidate_js_surface_json",
+    "deadhand_rust_is_exempt_cookie",
+    "deadhand_rust_canonicalize_finding_json",
+    "deadhand_rust_analyze_sast_polyglot_json",
+    "deadhand_rust_audit_iac_and_cicd_json",
+    "deadhand_rust_extract_html_surface_json",
+    "deadhand_rust_correlate_and_build_chains_json",
+    "deadhand_rust_analyze_cross_file_sast_json",
+    "deadhand_rust_parse_lockfiles_json",
+    "deadhand_rust_match_distro_lsc_batch_json",
+    "deadhand_rust_scan_secrets_verified_json",
+    "deadhand_rust_expand_changed_dependents_json",
+    "deadhand_rust_evaluate_windows_lsc_json",
+    "deadhand_rust_audit_netos_config_json",
+    "deadhand_rust_score_cis_benchmark_json",
+    "deadhand_rust_plan_nvt_v3_dag_json",
+    "deadhand_rust_resolve_asset_identity_json",
+    "deadhand_rust_evaluate_declarative_benchmarks_json",
+    "deadhand_rust_analyze_ast_cfg_ssa_json",
+    "deadhand_rust_eval_declarative_sast_rules_json",
+    "deadhand_rust_evaluate_installed_software_cpe_json",
+    "deadhand_rust_fingerprint_os_and_device_json",
+    "deadhand_rust_evaluate_cloud_cspm_graph_json",
+    "deadhand_rust_compute_cvss40_json",
 )
 
 
 def count_verified_rust_ffi_exports() -> tuple[int, int]:
-    """Verifies exported C-ABI symbols on loaded `libspectre_rust_core.so` via `dlsym` (`PATH=""` safe)."""
+    """Verifies exported C-ABI symbols on loaded `libdeadhand_rust_core.so` via `dlsym` (`PATH=""` safe)."""
     rlib = get_rust_lib()
     expected = list(CANONICAL_RUST_FFI_EXPORTS)
     if rlib is None:
@@ -4152,10 +4152,10 @@ def fast_go_selftest_sockets(timeout_s: float = 20.0) -> dict[str, Any]:
 
 
 def get_fleet_agent_bin() -> Path | None:
-    """Resolves (and auto-builds on clean clone if Go toolchain is present) `spectre-agent` + Windows PE32+ sensor."""
-    lnx_pf = NATIVE_DIR / "spectre-agent"
-    win_pf = NATIVE_DIR / "spectre-agent-windows-amd64.exe"
-    cmd_dir = NATIVE_DIR / "cmd" / "spectre-agent"
+    """Resolves (and auto-builds on clean clone if Go toolchain is present) `deadhand-agent` + Windows PE32+ sensor."""
+    lnx_pf = NATIVE_DIR / "deadhand-agent"
+    win_pf = NATIVE_DIR / "deadhand-agent-windows-amd64.exe"
+    cmd_dir = NATIVE_DIR / "cmd" / "deadhand-agent"
     ag_sources = sorted(cmd_dir.glob("*.go")) if cmd_dir.is_dir() else []
     need_lnx = (not lnx_pf.is_file()) or any(p.stat().st_mtime > lnx_pf.stat().st_mtime for p in ag_sources)
     need_win = (not win_pf.is_file()) or any(p.stat().st_mtime > win_pf.stat().st_mtime for p in ag_sources)
@@ -4174,10 +4174,10 @@ def get_fleet_agent_bin() -> Path | None:
                     base_env["CGO_ENABLED"] = "0"
                     if need_lnx:
                         env_l = {**base_env, "GOOS": "linux", "GOARCH": "amd64"}
-                        tmp_l = NATIVE_DIR / f".spectre-agent.tmp.{os.getpid()}.{threading.get_ident()}"
+                        tmp_l = NATIVE_DIR / f".deadhand-agent.tmp.{os.getpid()}.{threading.get_ident()}"
                         with contextlib.suppress(Exception):
                             _run_isolated_subproc(
-                                [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_l), "./cmd/spectre-agent"],
+                                [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_l), "./cmd/deadhand-agent"],
                                 cwd=str(NATIVE_DIR),
                                 env=env_l,
                                 timeout=60.0,
@@ -4186,10 +4186,10 @@ def get_fleet_agent_bin() -> Path | None:
                             os.replace(tmp_l, lnx_pf)
                     if need_win:
                         env_w = {**base_env, "GOOS": "windows", "GOARCH": "amd64"}
-                        tmp_w = NATIVE_DIR / f".spectre-agent-win.tmp.{os.getpid()}.{threading.get_ident()}.exe"
+                        tmp_w = NATIVE_DIR / f".deadhand-agent-win.tmp.{os.getpid()}.{threading.get_ident()}.exe"
                         with contextlib.suppress(Exception):
                             _run_isolated_subproc(
-                                [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_w), "./cmd/spectre-agent"],
+                                [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_w), "./cmd/deadhand-agent"],
                                 cwd=str(NATIVE_DIR),
                                 env=env_w,
                                 timeout=60.0,
@@ -4199,8 +4199,8 @@ def get_fleet_agent_bin() -> Path | None:
     if lnx_pf.is_file() and not lnx_pf.is_symlink():
         return lnx_pf
     for cand_opt in (
-        Path("/opt/spectre/core/native/spectre-agent"),
-        Path("/opt/spectre/agents/spectre-agent"),
+        Path("/opt/deadhand/core/native/deadhand-agent"),
+        Path("/opt/deadhand/agents/deadhand-agent"),
     ):
         if cand_opt.is_file() and not cand_opt.is_symlink():
             return cand_opt
@@ -4583,7 +4583,7 @@ def fast_rust_plan_nvt_v3_dag(host_kb: dict[str, Any], rules: list[dict[str, Any
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
-    res = _call_rust_json_fn("spectre_rust_plan_nvt_v3_dag_json", raw)
+    res = _call_rust_json_fn("deadhand_rust_plan_nvt_v3_dag_json", raw)
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "waves": []}
 
 
@@ -4632,7 +4632,7 @@ def fast_cpp_boreas_alive_probe(
     if not clean_tgts:
         return []
     lib = get_native_lib()
-    if lib is None or not hasattr(lib, "spectre_cpp_boreas_alive_probe"):
+    if lib is None or not hasattr(lib, "deadhand_cpp_boreas_alive_probe"):
         return []
     ports = list(dict.fromkeys(
         int(p) for p in (tcp_ports or [443, 80, 22, 445, 3389, 5985, 8443]) if 1 <= int(p) <= 65535
@@ -4647,7 +4647,7 @@ def fast_cpp_boreas_alive_probe(
         cap = max(16384, len(chunk) * 192)
         buf = ctypes.create_string_buffer(cap)
         rc = int(
-            lib.spectre_cpp_boreas_alive_probe(
+            lib.deadhand_cpp_boreas_alive_probe(
                 csv_b, c_ports, len(ports), t_ms, max_c, buf, cap
             )
         )
@@ -4710,7 +4710,7 @@ def fast_rust_resolve_asset_identity(
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
-    res = _call_rust_json_fn("spectre_rust_resolve_asset_identity_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_resolve_asset_identity_json", raw_b)
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "resolved_assets": []}
 
 
@@ -4738,7 +4738,7 @@ def fast_rust_evaluate_declarative_benchmarks(
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
-    res = _call_rust_json_fn("spectre_rust_evaluate_declarative_benchmarks_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_evaluate_declarative_benchmarks_json", raw_b)
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "failed_items": []}
 
 
@@ -4748,7 +4748,7 @@ def fast_go_bundle_intel_db(
     intel_db_path: str = "",
     timeout_s: float = 180.0,
 ) -> dict[str, Any]:
-    """Streams `spectre_intel.db` into a SHA-256-manifested `.sqlite.gz` release bundle via pure-Go `CGO=0`."""
+    """Streams `deadhand_intel.db` into a SHA-256-manifested `.sqlite.gz` release bundle via pure-Go `CGO=0`."""
     gobin = get_go_indexer_bin()
     if gobin is None:
         return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_indexer_missing"}
@@ -4777,7 +4777,7 @@ def fast_go_sync_intel_db(
     allow_loopback: bool = False,
     timeout_s: float = 240.0,
 ) -> dict[str, Any]:
-    """Downloads, SHA-256 verifies, B-Tree validates, and atomically installs `spectre-intel-db.sqlite.gz`."""
+    """Downloads, SHA-256 verifies, B-Tree validates, and atomically installs `deadhand-intel-db.sqlite.gz`."""
     gobin = get_go_indexer_bin()
     if gobin is None:
         return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_indexer_missing"}
@@ -4827,7 +4827,7 @@ def fast_rust_eval_declarative_sast_rules(
         ensure_ascii=False,
         separators=(",", ":"),
     ).encode("utf-8")
-    res = _call_rust_json_fn("spectre_rust_eval_declarative_sast_rules_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_eval_declarative_sast_rules_json", raw_b)
     return (
         res
         if isinstance(res, dict)
@@ -4841,9 +4841,9 @@ def fast_cpp_boreas_raw_cap_status(proxy_url: str = "") -> int:
     if px_s:
         return 0
     clib = get_native_lib()
-    if clib is None or not hasattr(clib, "spectre_cpp_boreas_raw_cap_status"):
+    if clib is None or not hasattr(clib, "deadhand_cpp_boreas_raw_cap_status"):
         return 0
-    return int(clib.spectre_cpp_boreas_raw_cap_status(px_s.encode("utf-8")))
+    return int(clib.deadhand_cpp_boreas_raw_cap_status(px_s.encode("utf-8")))
 
 
 def fast_cpp_boreas_arp_ndp_lookup(
@@ -4856,18 +4856,18 @@ def fast_cpp_boreas_arp_ndp_lookup(
     if px_s or not ips:
         return []
     clib = get_native_lib()
-    if clib is None or not hasattr(clib, "spectre_cpp_boreas_arp_ndp_lookup"):
+    if clib is None or not hasattr(clib, "deadhand_cpp_boreas_arp_ndp_lookup"):
         return []
     csv_b = ",".join(str(x).strip() for x in ips if str(x).strip()).encode("utf-8")
     if not csv_b:
         return []
     cap = max(4096, min(262144, len(ips) * 96))
     buf = ctypes.create_string_buffer(cap)
-    rc = int(clib.spectre_cpp_boreas_arp_ndp_lookup(csv_b, px_s.encode("utf-8"), buf, cap))
+    rc = int(clib.deadhand_cpp_boreas_arp_ndp_lookup(csv_b, px_s.encode("utf-8"), buf, cap))
     if rc == -2:
         cap *= 4
         buf = ctypes.create_string_buffer(cap)
-        rc = int(clib.spectre_cpp_boreas_arp_ndp_lookup(csv_b, px_s.encode("utf-8"), buf, cap))
+        rc = int(clib.deadhand_cpp_boreas_arp_ndp_lookup(csv_b, px_s.encode("utf-8"), buf, cap))
     if rc <= 0:
         return []
     out: list[dict[str, str]] = []
@@ -4891,7 +4891,7 @@ def fast_cpp_boreas_hybrid_port_scan(
     max_pps: int = 2500,
     proxy_url: str = "",
 ) -> dict[str, Any]:
-    """Runs C++17 Boreas v2 Dual-Mode 65,535-port token-bucket SYN/SpectrePoller scan (fail-closed when `proxy_url` is set)."""
+    """Runs C++17 Boreas v2 Dual-Mode 65,535-port token-bucket SYN/DeadHandPoller scan (fail-closed when `proxy_url` is set)."""
     px_s = str(proxy_url or "").strip()
     if px_s:
         return {
@@ -4906,14 +4906,14 @@ def fast_cpp_boreas_hybrid_port_scan(
     if not clean_ip or not clean_ports:
         return {"abi": EXPECTED_NATIVE_ABI, "ok": True, "open_ports": []}
     clib = get_native_lib()
-    if clib is None or not hasattr(clib, "spectre_cpp_boreas_hybrid_port_scan"):
+    if clib is None or not hasattr(clib, "deadhand_cpp_boreas_hybrid_port_scan"):
         return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "cpp_kernel_missing", "open_ports": []}
     arr_t = ctypes.c_int * len(clean_ports)
     c_ports = arr_t(*clean_ports)
     cap = max(8192, min(4194304, len(clean_ports) * 64))
     buf = ctypes.create_string_buffer(cap)
     rc = int(
-        clib.spectre_cpp_boreas_hybrid_port_scan(
+        clib.deadhand_cpp_boreas_hybrid_port_scan(
             clean_ip.encode("utf-8"),
             c_ports,
             len(clean_ports),
@@ -4928,7 +4928,7 @@ def fast_cpp_boreas_hybrid_port_scan(
         cap = min(8388608, cap * 4)
         buf = ctypes.create_string_buffer(cap)
         rc = int(
-            clib.spectre_cpp_boreas_hybrid_port_scan(
+            clib.deadhand_cpp_boreas_hybrid_port_scan(
                 clean_ip.encode("utf-8"),
                 c_ports,
                 len(clean_ports),
@@ -4971,7 +4971,7 @@ def fast_rust_fingerprint_os_and_device(
     if not payload:
         return {"abi": EXPECTED_NATIVE_ABI, "count": 0, "results": []}
     raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    res = _call_rust_json_fn("spectre_rust_fingerprint_os_and_device_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_fingerprint_os_and_device_json", raw_b)
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "count": 0, "results": []}
 
 
@@ -4980,7 +4980,7 @@ def fast_rust_evaluate_cloud_cspm_graph(
 ) -> dict[str, Any]:
     """Evaluates 24 Transitive Cloud IAM Privilege-Escalation paths + 128 CIS AWS/GCP/Azure/Cloudflare controls via Rust FFI."""
     raw_b = json.dumps(payload or {"provider": "aws", "principals": [], "resource_facts": []}, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    res = _call_rust_json_fn("spectre_rust_evaluate_cloud_cspm_graph_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_evaluate_cloud_cspm_graph_json", raw_b)
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "escalation_paths": [], "cis_findings": []}
 
 
@@ -5034,7 +5034,7 @@ def fast_rust_compute_cvss40(
         raw_b = str(vector_or_payload or "").strip().encode("utf-8")
     if not raw_b:
         return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "missing_cvss_vector"}
-    res = _call_rust_json_fn("spectre_rust_compute_cvss40_json", raw_b)
+    res = _call_rust_json_fn("deadhand_rust_compute_cvss40_json", raw_b)
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "rust_cvss40_unavailable"}
 
 

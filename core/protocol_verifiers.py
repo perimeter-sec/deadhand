@@ -1,4 +1,4 @@
-"""SPECTRE Active Non-Destructive Socket & Protocol NVT Verifiers (Go Kernel Bridge)."""
+"""DEADHAND Active Non-Destructive Socket & Protocol NVT Verifiers (Go Kernel Bridge)."""
 from __future__ import annotations
 
 import contextlib, ipaddress, re, socket, ssl, struct
@@ -121,7 +121,7 @@ def _store_go_socket_items(
             ev_txt = _format_socket_evidence(str(item.get("evidence") or bnr), target_ip, (aliases_map or {}).get(p_num) or [])
             conf_qod = QoD.ACTIVE_VERIFIED if int(item.get("confidence") or 99) >= 99 else QoD.PROTOCOL_VERIFIED
             db.upsert_finding(
-                project_id, "SPECTRE-Socket-NVT", str(item.get("title") or f"[CONFIRMED] Socket Service Exposure ({_fmt_url_host(disp_host)}:{p_num}{sfx})"),
+                project_id, "DEADHAND-Socket-NVT", str(item.get("title") or f"[CONFIRMED] Socket Service Exposure ({_fmt_url_host(disp_host)}:{p_num}{sfx})"),
                 str(item.get("category") or "Protocol Exposure"), str(item.get("severity") or "High"), float(item.get("cvss") or 7.5),
                 str(item.get("vector") or ""), str(item.get("cwe") or "CWE-306"), str(item.get("owasp") or "A05:2021 - Security Misconfiguration"),
                 str(item.get("asset") or f"{_fmt_url_host(disp_host)}:{p_num}{sfx}"), ev_txt, str(item.get("description") or ""), str(item.get("remediation") or ""), confidence=conf_qod,

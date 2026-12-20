@@ -1,4 +1,4 @@
-// SPECTRE Native Rust Kernel Self-Test & Differential Invariant Verifier (ABI v1000)
+// DEADHAND Native Rust Kernel Self-Test & Differential Invariant Verifier (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Validates multi-branch SemVer/CVE range boundaries, Debian/RPM epoch-backport ordering,
 // 6-language SAST lexer keyword-regex/CRLF preservation, strict FIRST.org CVSS v3.1 vector
@@ -21,8 +21,8 @@ use crate::rust_supply_chain_vex::{
     verify_sca_reachability_tsv_json, verify_token_checksum_tsv_json,
 };
 use crate::{
-    spectre_rust_compare_distro_versions, spectre_rust_cvss31_score, spectre_rust_is_valid_dns_label,
-    spectre_rust_sast_prefilter_mask, spectre_rust_topological_waves, spectre_rust_verify_access_diff,
+    deadhand_rust_compare_distro_versions, deadhand_rust_cvss31_score, deadhand_rust_is_valid_dns_label,
+    deadhand_rust_sast_prefilter_mask, deadhand_rust_topological_waves, deadhand_rust_verify_access_diff,
 };
 
 fn verify_multibranch_cve_invariants() -> bool {
@@ -71,7 +71,7 @@ fn verify_distro_lsc_comparators() -> bool {
         (b"2:1.20.1-1", b"1:1.99.9-9", 1),
     ];
     for &(v1, v2, expected) in cases {
-        let got = spectre_rust_compare_distro_versions(v1.as_ptr(), v1.len(), v2.as_ptr(), v2.len());
+        let got = deadhand_rust_compare_distro_versions(v1.as_ptr(), v1.len(), v2.as_ptr(), v2.len());
         if got != expected {
             return false;
         }
@@ -101,13 +101,13 @@ fn verify_cvss31_strict_vectors() -> bool {
     let invalid_tok = b"CVSS:3.1/AV:NetworkGarbage/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H";
     let invalid_key = b"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/XX:Y";
 
-    let s_crit = spectre_rust_cvss31_score(valid_crit.as_ptr(), valid_crit.len());
-    let s_med = spectre_rust_cvss31_score(valid_med.as_ptr(), valid_med.len());
-    let s_zero = spectre_rust_cvss31_score(valid_zero.as_ptr(), valid_zero.len());
-    let s_v2 = spectre_rust_cvss31_score(invalid_v2.as_ptr(), invalid_v2.len());
-    let s_v4 = spectre_rust_cvss31_score(invalid_v4.as_ptr(), invalid_v4.len());
-    let s_tok = spectre_rust_cvss31_score(invalid_tok.as_ptr(), invalid_tok.len());
-    let s_key = spectre_rust_cvss31_score(invalid_key.as_ptr(), invalid_key.len());
+    let s_crit = deadhand_rust_cvss31_score(valid_crit.as_ptr(), valid_crit.len());
+    let s_med = deadhand_rust_cvss31_score(valid_med.as_ptr(), valid_med.len());
+    let s_zero = deadhand_rust_cvss31_score(valid_zero.as_ptr(), valid_zero.len());
+    let s_v2 = deadhand_rust_cvss31_score(invalid_v2.as_ptr(), invalid_v2.len());
+    let s_v4 = deadhand_rust_cvss31_score(invalid_v4.as_ptr(), invalid_v4.len());
+    let s_tok = deadhand_rust_cvss31_score(invalid_tok.as_ptr(), invalid_tok.len());
+    let s_key = deadhand_rust_cvss31_score(invalid_key.as_ptr(), invalid_key.len());
 
     (s_crit - 10.0).abs() < 1e-6
         && (s_med - 7.4).abs() < 1e-6
@@ -177,9 +177,9 @@ fn verify_polyglot_sast_lexer_invariants() -> bool {
     }
 
     let (_, _, lex_fp) = lexical_scope_metrics(js_regex_src.as_bytes());
-    let mask_clean = spectre_rust_sast_prefilter_mask(b"fn add(a: i32, b: i32) -> i32 { a + b }".as_ptr(), 39);
+    let mask_clean = deadhand_rust_sast_prefilter_mask(b"fn add(a: i32, b: i32) -> i32 { a + b }".as_ptr(), 39);
     let sharp_sample = b"cipher = AES.new(key, AES.MODE_ECB)";
-    let mask_sharp = spectre_rust_sast_prefilter_mask(sharp_sample.as_ptr(), sharp_sample.len());
+    let mask_sharp = deadhand_rust_sast_prefilter_mask(sharp_sample.as_ptr(), sharp_sample.len());
     lex_fp != 0 && mask_clean == 0 && mask_sharp != 0
 }
 
@@ -194,27 +194,27 @@ fn verify_access_matrix_and_brocards() -> bool {
     let role_b_same_ord = br#"{"order_id":1042,"owner_id":101,"total":9500,"currency":"USD"}"#;
     let role_b_diff_ord = br#"{"order_id":2088,"owner_id":202,"total":1200,"currency":"USD"}"#;
 
-    let fp_versioned = spectre_rust_verify_access_diff(
+    let fp_versioned = deadhand_rust_verify_access_diff(
         p_ver.as_ptr(), p_ver.len(),
         role_a_prof.as_ptr(), role_a_prof.len(),
         role_a_prof.as_ptr(), role_a_prof.len(),
     );
-    let fp_diff_owner = spectre_rust_verify_access_diff(
+    let fp_diff_owner = deadhand_rust_verify_access_diff(
         p_obj.as_ptr(), p_obj.len(),
         role_a_ord.as_ptr(), role_a_ord.len(),
         role_b_diff_ord.as_ptr(), role_b_diff_ord.len(),
     );
-    let tp_same_id = spectre_rust_verify_access_diff(
+    let tp_same_id = deadhand_rust_verify_access_diff(
         p_obj.as_ptr(), p_obj.len(),
         role_a_ord.as_ptr(), role_a_ord.len(),
         role_b_same_ord.as_ptr(), role_b_same_ord.len(),
     );
-    let tp_uuid = spectre_rust_verify_access_diff(
+    let tp_uuid = deadhand_rust_verify_access_diff(
         p_uuid.as_ptr(), p_uuid.len(),
         br#"{"uuid":"550e8400-e29b-41d4-a716-446655440000","balance":500}"#.as_ptr(), 61,
         br#"{"uuid":"550e8400-e29b-41d4-a716-446655440000","balance":500}"#.as_ptr(), 61,
     );
-    let fp_diff_prof_on_obj = spectre_rust_verify_access_diff(
+    let fp_diff_prof_on_obj = deadhand_rust_verify_access_diff(
         p_obj.as_ptr(), p_obj.len(),
         role_a_prof.as_ptr(), role_a_prof.len(),
         role_b_prof.as_ptr(), role_b_prof.len(),
@@ -239,9 +239,9 @@ fn verify_access_matrix_and_brocards() -> bool {
 fn verify_wave_dag_and_dns_validators() -> bool {
     let dag_ok = b"c\tb\na\t\nb\ta,external_dep\n";
     let mut out = [0u8; 256];
-    let rc_ok = spectre_rust_topological_waves(dag_ok.as_ptr(), dag_ok.len(), out.as_mut_ptr(), out.len());
+    let rc_ok = deadhand_rust_topological_waves(dag_ok.as_ptr(), dag_ok.len(), out.as_mut_ptr(), out.len());
     let dag_cyc = b"p1\tp2\np2\tp1\n";
-    let rc_cyc = spectre_rust_topological_waves(dag_cyc.as_ptr(), dag_cyc.len(), out.as_mut_ptr(), out.len());
+    let rc_cyc = deadhand_rust_topological_waves(dag_cyc.as_ptr(), dag_cyc.len(), out.as_mut_ptr(), out.len());
 
     let dns_good = b"api-gateway-01";
     let dns_bad1 = b"-leading-hyphen";
@@ -249,9 +249,9 @@ fn verify_wave_dag_and_dns_validators() -> bool {
 
     rc_ok == 3
         && rc_cyc == -1
-        && spectre_rust_is_valid_dns_label(dns_good.as_ptr(), dns_good.len()) == 1
-        && spectre_rust_is_valid_dns_label(dns_bad1.as_ptr(), dns_bad1.len()) == 0
-        && spectre_rust_is_valid_dns_label(dns_bad2.as_ptr(), dns_bad2.len()) == 0
+        && deadhand_rust_is_valid_dns_label(dns_good.as_ptr(), dns_good.len()) == 1
+        && deadhand_rust_is_valid_dns_label(dns_bad1.as_ptr(), dns_bad1.len()) == 0
+        && deadhand_rust_is_valid_dns_label(dns_bad2.as_ptr(), dns_bad2.len()) == 0
 }
 
 fn verify_attack_graph_scorer() -> bool {

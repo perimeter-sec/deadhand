@@ -1,4 +1,4 @@
-// SPECTRE Standalone Pure-Go Linux CIS, File-Permission, Docker-Socket & dpkg/apk LSC Collector
+// DEADHAND Standalone Pure-Go Linux CIS, File-Permission, Docker-Socket & dpkg/apk LSC Collector
 // SPDX-License-Identifier: MIT
 package main
 

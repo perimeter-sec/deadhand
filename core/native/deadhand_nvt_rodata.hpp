@@ -1,10 +1,10 @@
 //go:build ignore
-// SPECTRE C++17 ABI v1000 Static .rodata NVT & Favicon Header
+// DEADHAND C++17 ABI v1000 Static .rodata NVT & Favicon Header
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstddef>
 #include <cstdint>
-namespace spectre_rodata {
+namespace deadhand_rodata {
 struct FaviconSpec { int32_t mmh3; const char* product; };
 struct NativeNvtSpec {
     const char* id; const char* title; const char* category;
@@ -13,4 +13,4 @@ struct NativeNvtSpec {
 };
 uint32_t nvt_part2_count();
 const NativeNvtSpec* lookup_nvt_part2(const char* nvt_id);
-} // namespace spectre_rodata
+} // namespace deadhand_rodata

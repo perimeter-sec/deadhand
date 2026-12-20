@@ -1,9 +1,9 @@
 //go:build ignore
-// SPECTRE Native C++17 Accelerator Engine (Portable Poller + OpenSSL HMAC + Fast Hashing)
+// DEADHAND Native C++17 Accelerator Engine (Portable Poller + OpenSSL HMAC + Fast Hashing)
 // SPDX-License-Identifier: MIT
-// Compiled with: g++ -O3 -std=c++17 -shared -fPIC spectre_accel.cpp -o libspectre_accel.so -lssl -lcrypto
+// Compiled with: g++ -O3 -std=c++17 -shared -fPIC deadhand_accel.cpp -o libdeadhand_accel.so -lssl -lcrypto
 
-#include "spectre_poller_compat.hpp"
+#include "deadhand_poller_compat.hpp"
 #include <array>
 #include <chrono>
 #include <climits>
@@ -18,7 +18,7 @@
 
 extern "C" {
 
-uint32_t spectre_mmh3_32(const uint8_t* data, size_t len, uint32_t seed) {
+uint32_t deadhand_mmh3_32(const uint8_t* data, size_t len, uint32_t seed) {
     if (!data) len = 0;
     const uint32_t c1 = 0xcc9e2d51U;
     const uint32_t c2 = 0x1b873593U;
@@ -55,7 +55,7 @@ uint32_t spectre_mmh3_32(const uint8_t* data, size_t len, uint32_t seed) {
     return h1;
 }
 
-double spectre_shannon_entropy(const uint8_t* data, size_t len) {
+double deadhand_shannon_entropy(const uint8_t* data, size_t len) {
     if (!data || len == 0) return 0.0;
     uint32_t freq[256] = {0};
     for (size_t i = 0; i < len; ++i) {
@@ -72,7 +72,7 @@ double spectre_shannon_entropy(const uint8_t* data, size_t len) {
     return ent;
 }
 
-uint64_t spectre_simhash64(const uint8_t* data, size_t len) {
+uint64_t deadhand_simhash64(const uint8_t* data, size_t len) {
     if (!data || len == 0) return 0ULL;
     uint64_t ones_cnt[64] = {0};
     uint64_t total_tokens = 0ULL;
@@ -137,7 +137,7 @@ uint64_t spectre_simhash64(const uint8_t* data, size_t len) {
     return out;
 }
 
-int spectre_jwt_verify_wordlist_bin(
+int deadhand_jwt_verify_wordlist_bin(
     const uint8_t* signing_input,
     size_t signing_len,
     const uint8_t* target_sig,
@@ -191,7 +191,7 @@ int spectre_jwt_verify_wordlist_bin(
     return 0;
 }
 
-int spectre_jwt_verify_wordlist(
+int deadhand_jwt_verify_wordlist(
     const uint8_t* signing_input,
     size_t signing_len,
     const uint8_t* target_sig,
@@ -348,7 +348,7 @@ static bool parse_probe_ip_checked(
     return false;
 }
 
-int spectre_epoll_tcp_probe(
+int deadhand_epoll_tcp_probe(
     const char* ip_str,
     const int* ports,
     size_t num_ports,
@@ -386,7 +386,7 @@ int spectre_epoll_tcp_probe(
     for (size_t i = 0; i < num_ports && slots.size() < 512; ++i) {
         if (ports[i] < 1 || ports[i] > 65535) continue;
         int domain = is_v6 ? AF_INET6 : AF_INET;
-        int fd = spectre_socket_nonblock(domain, SOCK_STREAM, 0);
+        int fd = deadhand_socket_nonblock(domain, SOCK_STREAM, 0);
         if (fd < 0) continue;
         int rc = -1;
         if (is_v6) {
@@ -402,8 +402,8 @@ int spectre_epoll_tcp_probe(
             sa.sin_addr = addr4;
             rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa));
         }
-        if (rc < 0 && !spectre_sock_in_progress()) {
-            spectre_close_socket(fd);
+        if (rc < 0 && !deadhand_sock_in_progress()) {
+            deadhand_close_socket(fd);
             continue;
         }
         int idx = static_cast<int>(slots.size());
@@ -411,7 +411,7 @@ int spectre_epoll_tcp_probe(
         ev.events = ((rc == 0) ? 0U : EPOLLOUT) | EPOLLIN | EPOLLET;
         ev.data.u32 = static_cast<uint32_t>(idx);
         if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-            spectre_close_socket(fd);
+            deadhand_close_socket(fd);
             continue;
         }
         slots.push_back({fd, ports[i], rc == 0, false, t_start, ""});
@@ -436,7 +436,7 @@ int spectre_epoll_tcp_probe(
         int wait_slice = left_ms > 35 ? 35 : left_ms;
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), wait_slice);
         if (n < 0) {
-            if (spectre_sock_errno() == EINTR) continue;
+            if (deadhand_sock_errno() == EINTR) continue;
             break;
         }
         auto post_tp = SteadyClock::now();
@@ -448,14 +448,14 @@ int spectre_epoll_tcp_probe(
             uint32_t ev = events[ui].events;
             if (ev & (EPOLLERR | EPOLLHUP)) {
                 int err = 0;
-                spectre_getsockopt_error(s.fd, err);
+                deadhand_getsockopt_error(s.fd, err);
                 if (err != 0 || (!s.connected && !(ev & EPOLLOUT))) {
                     mark_tcp_done(s); continue;
                 }
             }
             if (!s.connected && (ev & EPOLLOUT)) {
                 int err = 0;
-                if (spectre_getsockopt_error(s.fd, err) == 0 && err == 0) {
+                if (deadhand_getsockopt_error(s.fd, err) == 0 && err == 0) {
                     s.connected = true;
                     s.conn_tp = post_tp;
                     struct epoll_event mod_ev{};
@@ -479,7 +479,7 @@ int spectre_epoll_tcp_probe(
                     } else if (r == 0) {
                         mark_tcp_done(s);
                         break;
-                    } else if (spectre_sock_errno() == EINTR) {
+                    } else if (deadhand_sock_errno() == EINTR) {
                         continue;
                     } else {
                         break;
@@ -514,7 +514,7 @@ int spectre_epoll_tcp_probe(
                 }
             }
         }
-        spectre_close_socket(s.fd);
+        deadhand_close_socket(s.fd);
         if (s.connected) {
             open_cnt++;
             std::string line = std::to_string(s.port) + ":" + s.hex_banner + "\n";
@@ -523,7 +523,7 @@ int spectre_epoll_tcp_probe(
             }
         }
     }
-    spectre_close_poller(epfd);
+    deadhand_close_poller(epfd);
     size_t cn = res.size() < (out_cap - 1) ? res.size() : (out_cap - 1);
     std::memcpy(out_buf, res.data(), cn);
     out_buf[cn] = '\0';
@@ -547,7 +547,7 @@ struct MultiProbeResult {
     std::string hex_banner;
 };
 
-int spectre_epoll_multi_host_probe(
+int deadhand_epoll_multi_host_probe(
     const char* ips_nl,
     const int* ports,
     size_t num_ports,
@@ -637,7 +637,7 @@ int spectre_epoll_multi_host_probe(
             TaskItem tk = tasks[next_task++];
             MultiHostSpec& hs = hosts[tk.host_idx];
             int domain = hs.is_v6 ? AF_INET6 : AF_INET;
-            int fd = spectre_socket_nonblock(domain, SOCK_STREAM, 0);
+            int fd = deadhand_socket_nonblock(domain, SOCK_STREAM, 0);
             if (fd < 0) continue;
             int rc = -1;
             if (hs.is_v6) {
@@ -653,15 +653,15 @@ int spectre_epoll_multi_host_probe(
                 sa.sin_addr = hs.addr4;
                 rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa));
             }
-            if (rc < 0 && !spectre_sock_in_progress()) {
-                spectre_close_socket(fd);
+            if (rc < 0 && !deadhand_sock_in_progress()) {
+                deadhand_close_socket(fd);
                 continue;
             }
             struct epoll_event ev{};
             ev.events = ((rc == 0) ? 0U : EPOLLOUT) | EPOLLIN | EPOLLET;
             ev.data.u32 = static_cast<uint32_t>(s_idx);
             if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-                spectre_close_socket(fd);
+                deadhand_close_socket(fd);
                 continue;
             }
             ActiveSlot& sl = slots[s_idx];
@@ -695,7 +695,7 @@ int spectre_epoll_multi_host_probe(
             }
         }
         epoll_ctl(epfd, EPOLL_CTL_DEL, sl.fd, nullptr);
-        spectre_close_socket(sl.fd);
+        deadhand_close_socket(sl.fd);
         sl.fd = -1;
         sl.active = false;
         active_cnt--;
@@ -720,7 +720,7 @@ int spectre_epoll_multi_host_probe(
     while (active_cnt > 0) {
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), 25);
         if (n < 0) {
-            if (spectre_sock_errno() == EINTR) continue;
+            if (deadhand_sock_errno() == EINTR) continue;
             break;
         }
         auto post_tp = SteadyClock::now();
@@ -733,7 +733,7 @@ int spectre_epoll_multi_host_probe(
             uint32_t ev = events[ui].events;
             if (ev & (EPOLLERR | EPOLLHUP)) {
                 int err = 0;
-                spectre_getsockopt_error(sl.fd, err);
+                deadhand_getsockopt_error(sl.fd, err);
                 if (err != 0 || (!sl.connected && !(ev & EPOLLOUT))) {
                     finish_slot(s_idx);
                     launch_into_slot(s_idx, post_tp);
@@ -742,7 +742,7 @@ int spectre_epoll_multi_host_probe(
             }
             if (!sl.connected && (ev & EPOLLOUT)) {
                 int err = 0;
-                if (spectre_getsockopt_error(sl.fd, err) == 0 && err == 0) {
+                if (deadhand_getsockopt_error(sl.fd, err) == 0 && err == 0) {
                     sl.connected = true;
                     sl.conn_tp = post_tp;
                     struct epoll_event mod_ev{};
@@ -769,7 +769,7 @@ int spectre_epoll_multi_host_probe(
                     } else if (r == 0) {
                         got_eof = true;
                         break;
-                    } else if (spectre_sock_errno() == EINTR) {
+                    } else if (deadhand_sock_errno() == EINTR) {
                         continue;
                     } else {
                         break;
@@ -804,7 +804,7 @@ int spectre_epoll_multi_host_probe(
             finish_slot(s_idx);
         }
     }
-    spectre_close_poller(epfd);
+    deadhand_close_poller(epfd);
 
     std::string res;
     int open_cnt = 0;
@@ -898,7 +898,7 @@ static size_t build_udp_probe_payload(int port, uint8_t* dst) {
     return sizeof(def_q);
 }
 
-int spectre_udp_service_probe(
+int deadhand_udp_service_probe(
     const char* ip_str,
     const int* ports,
     size_t num_ports,
@@ -934,7 +934,7 @@ int spectre_udp_service_probe(
         int pt = ports[i];
         if (pt < 1 || pt > 65535) continue;
         int domain = is_v6 ? AF_INET6 : AF_INET;
-        int fd = spectre_socket_nonblock(domain, SOCK_DGRAM, 0);
+        int fd = deadhand_socket_nonblock(domain, SOCK_DGRAM, 0);
         if (fd < 0) continue;
         int rc = -1;
         if (is_v6) {
@@ -951,14 +951,14 @@ int spectre_udp_service_probe(
             rc = connect(fd, reinterpret_cast<struct sockaddr*>(&sa), sizeof(sa));
         }
         if (rc < 0) {
-            spectre_close_socket(fd);
+            deadhand_close_socket(fd);
             continue;
         }
         uint8_t pkt[128];
         size_t pkt_len = build_udp_probe_payload(pt, pkt);
         ssize_t s_rc = send(fd, reinterpret_cast<const char*>(pkt), pkt_len, MSG_DONTWAIT);
-        if (s_rc < 0 && !spectre_sock_would_block()) {
-            spectre_close_socket(fd);
+        if (s_rc < 0 && !deadhand_sock_would_block()) {
+            deadhand_close_socket(fd);
             continue;
         }
         uint32_t idx = static_cast<uint32_t>(slots.size());
@@ -966,7 +966,7 @@ int spectre_udp_service_probe(
         ev.events = EPOLLIN | EPOLLERR | EPOLLET;
         ev.data.u32 = idx;
         if (epoll_ctl(epfd, EPOLL_CTL_ADD, fd, &ev) < 0) {
-            spectre_close_socket(fd);
+            deadhand_close_socket(fd);
             continue;
         }
         slots.push_back({fd, pt, false, ""});
@@ -984,7 +984,7 @@ int spectre_udp_service_probe(
         int wait_slice = left_ms > 30 ? 30 : left_ms;
         int n = epoll_wait(epfd, events.data(), static_cast<int>(events.size()), wait_slice);
         if (n < 0) {
-            if (spectre_sock_errno() == EINTR) continue;
+            if (deadhand_sock_errno() == EINTR) continue;
             break;
         }
         for (int i = 0; i < n; ++i) {
@@ -1004,7 +1004,7 @@ int spectre_udp_service_probe(
                 ssize_t r = -1;
                 do {
                     r = recv(s.fd, reinterpret_cast<char*>(buf), sizeof(buf), MSG_DONTWAIT);
-                } while (r < 0 && spectre_sock_errno() == EINTR);
+                } while (r < 0 && deadhand_sock_errno() == EINTR);
                 if (r > 0) {
                     static const char* hx = "0123456789abcdef";
                     for (ssize_t k = 0; k < r && s.hex_resp.size() < 256; ++k) {
@@ -1022,7 +1022,7 @@ int spectre_udp_service_probe(
     std::string res;
     int open_cnt = 0;
     for (auto& s : slots) {
-        spectre_close_socket(s.fd);
+        deadhand_close_socket(s.fd);
         if (!s.hex_resp.empty()) {
             open_cnt++;
             std::string line = std::to_string(s.port) + ":" + s.hex_resp + "\n";
@@ -1031,7 +1031,7 @@ int spectre_udp_service_probe(
             }
         }
     }
-    spectre_close_poller(epfd);
+    deadhand_close_poller(epfd);
     size_t cn = res.size() < (out_cap - 1) ? res.size() : (out_cap - 1);
     std::memcpy(out_buf, res.data(), cn);
     out_buf[cn] = '\0';
@@ -1053,7 +1053,7 @@ static inline bool match_ci(const uint8_t* p, size_t rem, const char* lit, size_
     return true;
 }
 
-uint32_t spectre_js_token_mask(const uint8_t* data, size_t len) {
+uint32_t deadhand_js_token_mask(const uint8_t* data, size_t len) {
     if (!data || len == 0) return 0U;
     uint32_t mask = 0U;
     for (size_t i = 0; i < len; ++i) {
@@ -1151,11 +1151,11 @@ uint32_t spectre_js_token_mask(const uint8_t* data, size_t len) {
     return mask;
 }
 
-int spectre_hamming64(uint64_t a, uint64_t b) {
+int deadhand_hamming64(uint64_t a, uint64_t b) {
     return __builtin_popcountll(a ^ b);
 }
 
-uint64_t spectre_structural_hash(const uint8_t* data, size_t len) {
+uint64_t deadhand_structural_hash(const uint8_t* data, size_t len) {
     if (!data || len == 0) return 0ULL;
     size_t pos = 0;
     while (pos < len && data[pos] <= 0x20) pos++;
@@ -1302,7 +1302,7 @@ static inline bool match_cs(const uint8_t* p, size_t rem, const char* lit, size_
     return std::memcmp(p, lit, n) == 0;
 }
 
-uint32_t spectre_secret_prefilter_mask(const uint8_t* data, size_t len) {
+uint32_t deadhand_secret_prefilter_mask(const uint8_t* data, size_t len) {
     if (!data || len < 4) return 0U;
     uint32_t mask = 0U;
     for (size_t i = 0; i + 3 < len; ++i) {
@@ -1358,11 +1358,11 @@ uint32_t spectre_secret_prefilter_mask(const uint8_t* data, size_t len) {
     return mask;
 }
 
-uint32_t spectre_cpp_abi_version() {
+uint32_t deadhand_cpp_abi_version() {
     return 1000U;
 }
 
-uint64_t spectre_fnv1a64_ci(const uint8_t* data, size_t len) {
+uint64_t deadhand_fnv1a64_ci(const uint8_t* data, size_t len) {
     if (!data || len == 0) return 0ULL;
     uint64_t h = 14695981039346656037ULL;
     for (size_t i = 0; i < len; ++i) {
@@ -1374,7 +1374,7 @@ uint64_t spectre_fnv1a64_ci(const uint8_t* data, size_t len) {
     return h;
 }
 
-int spectre_dual_baseline_threshold(int base_len, int base_jitter) {
+int deadhand_dual_baseline_threshold(int base_len, int base_jitter) {
     int64_t j4 = base_jitter > 0 ? (static_cast<int64_t>(base_jitter) * 4LL) : 0LL;
     int64_t pct12 = base_len > 0 ? static_cast<int64_t>(static_cast<double>(base_len) * 0.12) : 0LL;
     int64_t thr = 500LL;
@@ -1384,7 +1384,7 @@ int spectre_dual_baseline_threshold(int base_len, int base_jitter) {
     return static_cast<int>(thr);
 }
 
-uint32_t spectre_nvt_body_sig_mask(const uint8_t* data, size_t len) {
+uint32_t deadhand_nvt_body_sig_mask(const uint8_t* data, size_t len) {
     if (!data || len < 4) return 0U;
     static const auto kNvtPair = []() {
         std::array<uint8_t, 65536> t{};
@@ -1522,7 +1522,7 @@ uint32_t spectre_nvt_body_sig_mask(const uint8_t* data, size_t len) {
     return mask;
 }
 
-int spectre_soft200_is_clone(
+int deadhand_soft200_is_clone(
     int base_len,
     int base_jitter,
     uint64_t base_struct_hash,
@@ -1533,11 +1533,11 @@ int spectre_soft200_is_clone(
 ) {
     if (!cand_data || cand_len == 0 || base_len <= 0) return 0;
     int h_lim = (max_hamming >= 0 && max_hamming <= 16) ? max_hamming : 4;
-    int thr = spectre_dual_baseline_threshold(base_len, base_jitter);
+    int thr = deadhand_dual_baseline_threshold(base_len, base_jitter);
     size_t u_base = static_cast<size_t>(base_len);
     size_t u_diff = cand_len >= u_base ? (cand_len - u_base) : (u_base - cand_len);
 
-    uint64_t c_struct = spectre_structural_hash(cand_data, cand_len);
+    uint64_t c_struct = deadhand_structural_hash(cand_data, cand_len);
     if (base_struct_hash != 0ULL && c_struct == base_struct_hash) {
         size_t struct_tol = static_cast<size_t>(thr);
         size_t pct20 = static_cast<size_t>(static_cast<double>(base_len) * 0.20);
@@ -1546,8 +1546,8 @@ int spectre_soft200_is_clone(
     }
 
     if (base_simhash != 0ULL && u_diff <= static_cast<size_t>(thr)) {
-        uint64_t c_sim = spectre_simhash64(cand_data, cand_len);
-        if (c_sim != 0ULL && spectre_hamming64(base_simhash, c_sim) <= h_lim) {
+        uint64_t c_sim = deadhand_simhash64(cand_data, cand_len);
+        if (c_sim != 0ULL && deadhand_hamming64(base_simhash, c_sim) <= h_lim) {
             return 1;
         }
     }

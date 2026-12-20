@@ -1,4 +1,4 @@
-"""SPECTRE Software Composition Analysis (SCA) & Offline/OSV Advisory Engine."""
+"""DEADHAND Software Composition Analysis (SCA) & Offline/OSV Advisory Engine."""
 from __future__ import annotations
 
 import json
@@ -530,7 +530,7 @@ def run_sca_dependency_audit(
                     continue
                 db.upsert_finding(
                     project_id,
-                    "SPECTRE-SCA",
+                    "DEADHAND-SCA",
                     str(rk.get("title") or ""),
                     "Software Supply-Chain Security",
                     str(rk.get("severity") or "Medium"),
@@ -561,7 +561,7 @@ def run_sca_dependency_audit(
             pkg_lbl = "1 package" if len(vuln_deps) == 1 else f"{len(vuln_deps)} packages"
             db.upsert_finding(
                 project_id,
-                "SPECTRE-SCA",
+                "DEADHAND-SCA",
                 f"Vulnerable Open-Source Dependencies in {mf.name} ({pkg_lbl}){reach_tag}",
                 "Software Composition Analysis (SCA)",
                 top_sev,
@@ -649,7 +649,7 @@ def run_sca_dependency_audit(
                 art_pkg_lbl = "1 package" if len(grp_vulns) == 1 else f"{len(grp_vulns)} packages"
                 db.upsert_finding(
                     project_id,
-                    "SPECTRE-SCA",
+                    "DEADHAND-SCA",
                     f"Vulnerable Dependencies in Artifact {grp_lbl} ({art_pkg_lbl})",
                     "Software Composition Analysis (SCA)",
                     top_as,
@@ -678,7 +678,7 @@ def run_sca_dependency_audit(
                 sm_pkg_lbl = "1 package" if len(sm_vulns) == 1 else f"{len(sm_vulns)} packages"
                 db.upsert_finding(
                     project_id,
-                    "SPECTRE-SCA",
+                    "DEADHAND-SCA",
                     f"Vulnerable Open-Source Dependencies in Unpacked SourceMaps ({sm_pkg_lbl}){sm_reach_tag}",
                     "Software Supply Chain (SCA)",
                     top_s,
@@ -717,7 +717,7 @@ def extract_sourcemap_tree_dependencies(sm_root: Path) -> list[tuple[str, str, s
         return []
     found: list[tuple[str, str, str]] = []
     seen: set[tuple[str, str]] = set()
-    meta_f = sm_root / "_spectre_sourcemap_deps.json"
+    meta_f = sm_root / "_deadhand_sourcemap_deps.json"
     if meta_f.is_file() and not meta_f.is_symlink():
         try:
             items = json.loads(meta_f.read_text(encoding="utf-8", errors="ignore") or "[]")
@@ -796,7 +796,7 @@ def run_web_and_js_sca_audit(
             lib_cnt_lbl = "1 library" if len(js_vulns) == 1 else f"{len(js_vulns)} libraries"
             db.upsert_finding(
                 project_id,
-                "SPECTRE-SCA",
+                "DEADHAND-SCA",
                 f"Outdated Client-Side JavaScript Libraries ({lib_cnt_lbl})",
                 "Software Supply Chain (SCA)",
                 top_s,
@@ -845,7 +845,7 @@ def run_web_and_js_sca_audit(
                     ev_m = " | ".join(f"{x['pkg']}@{x['ver']} ({', '.join(x['cves'][:2])})" for x in m_vulns[:8])
                     m_pkg_lbl = "1 package" if len(m_vulns) == 1 else f"{len(m_vulns)} packages"
                     db.upsert_finding(
-                        project_id, "SPECTRE-SCA",
+                        project_id, "DEADHAND-SCA",
                         f"Vulnerable Dependencies in Exposed {raw_mname} ({m_pkg_lbl})",
                         "Software Composition Analysis (SCA)", ts, tc,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L", "CWE-1395",

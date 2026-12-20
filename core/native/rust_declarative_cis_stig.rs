@@ -1,4 +1,4 @@
-// SPECTRE Rust Declarative CIS Level-1/2 & DISA STIG Compliance Benchmark DSL Evaluator (ABI v1000)
+// DEADHAND Rust Declarative CIS Level-1/2 & DISA STIG Compliance Benchmark DSL Evaluator (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Pure-std memory-safe evaluator supporting 8 typed configuration operators (0 .unwrap()/.expect()):
 //   kv_eq, kv_ne, kv_in_set, kv_int_ge, kv_int_le, octal_perm_max, line_present, line_absent

@@ -1,4 +1,4 @@
-// SPECTRE Go Wire Self-Tests #45-#47: Pure-Go SSHv2, WinRM/SMB2 NTLMv2 SPNEGO, SNMPv3 USM & AES-256-GCM Vault
+// DEADHAND Go Wire Self-Tests #45-#47: Pure-Go SSHv2, WinRM/SMB2 NTLMv2 SPNEGO, SNMPv3 USM & AES-256-GCM Vault
 // SPDX-License-Identifier: MIT
 package main
 
@@ -534,7 +534,7 @@ func runNtlmv2SpnegoWinrmAndSmb2PeCheckGo() (bool, string) {
 						body := make([]byte, 88)
 						binary.LittleEndian.PutUint16(body[0:2], 89)
 						binary.LittleEndian.PutUint64(body[48:56], 256)
-						copy(body[64:80], []byte("SPECTRE_RO_FID01"))
+						copy(body[64:80], []byte("DEADHAND_RO_FD01"))
 						sendResp(0, body)
 					case 0x0008: // READ -> return PE block containing VS_FIXEDFILEINFO for 10.0.20348.2655
 						pe := make([]byte, 128)
@@ -591,7 +591,7 @@ func runSnmpv3UsmAndAes256GcmVaultCheckGo() (bool, string) {
 		VaultID:       "cred-core-sw01",
 		Protocol:      "snmpv3",
 		AllowedScope:  "corp.local",
-		MasterSecret:  "Spectre#VaultMasterKey2026!",
+		MasterSecret:  "DeadHand#VaultMasterKey2026!",
 		SecretPayload: map[string]string{"username": "snmp_poller", "auth_pw": "Auth#Sha256Key!", "priv_pw": "Priv#Aes128Key!"},
 	})
 	if !sealed.OK || !strings.HasPrefix(sealed.EnvelopeToken, "spvault1$") {
@@ -601,7 +601,7 @@ func runSnmpv3UsmAndAes256GcmVaultCheckGo() (bool, string) {
 		VaultID:       "cred-core-sw01",
 		Protocol:      "snmpv3",
 		AllowedScope:  "corp.local",
-		MasterSecret:  "Spectre#VaultMasterKey2026!",
+		MasterSecret:  "DeadHand#VaultMasterKey2026!",
 		EnvelopeToken: sealed.EnvelopeToken,
 	})
 	if !unsealed.OK || unsealed.SecretPayload["auth_pw"] != "Auth#Sha256Key!" {
@@ -611,7 +611,7 @@ func runSnmpv3UsmAndAes256GcmVaultCheckGo() (bool, string) {
 		VaultID:       "cred-core-sw01",
 		Protocol:      "snmpv3",
 		AllowedScope:  "evil.local",
-		MasterSecret:  "Spectre#VaultMasterKey2026!",
+		MasterSecret:  "DeadHand#VaultMasterKey2026!",
 		EnvelopeToken: sealed.EnvelopeToken,
 	})
 	if tamperedScope.OK {

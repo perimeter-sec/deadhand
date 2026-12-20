@@ -1,4 +1,4 @@
-// SPECTRE Stateful Modern SPA RPC Authorization Verifiers:
+// DEADHAND Stateful Modern SPA RPC Authorization Verifiers:
 // Next.js Server Actions (RSC Flight), tRPC v10/v11 Envelopes & gRPC-Web Wire Framing (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
@@ -366,7 +366,7 @@ func (r *statefulAuthzRunner) verifyNextServerActionsGo(ep ActiveDastEndpointInp
 					(isSensitiveRpcPayloadGo(ownerData) || isPrivilegedAdminRouteGo(pu.Path, "POST") || ownerSess == r.adminSess)
 				if hasSharedOwnerFieldGo(ownerData, roleBData) || sameSensitiveFlight {
 					r.emitFinding(ActiveDastFinding{
-						Agent:    "SPECTRE-Schema",
+						Agent:    "DEADHAND-Schema",
 						Title:    fmt.Sprintf("[CONFIRMED] Cross-Role Next.js Server Action BOLA (%s #%s)", targetU, shortHexGo(actionID)),
 						Category: "Broken Object Level Authorization (Next.js Server Action)",
 						Severity: "High",
@@ -401,7 +401,7 @@ func (r *statefulAuthzRunner) verifyNextServerActionsGo(ep ActiveDastEndpointInp
 			}
 			if shouldReport {
 				r.emitFinding(ActiveDastFinding{
-					Agent:    "SPECTRE-Schema",
+					Agent:    "DEADHAND-Schema",
 					Title:    fmt.Sprintf("[CONFIRMED] Unauthenticated Next.js Server Action Invocation (%s #%s)", targetU, shortHexGo(actionID)),
 					Category: "Missing Authorization (Next.js Server Action)",
 					Severity: "High",
@@ -434,12 +434,12 @@ func buildTrpcNegativeControlURLGo(pu *url.URL) string {
 	orig := pu.Scheme + "://" + pu.Host
 	pLow := asciiLowerBytesStrGo(pu.Path)
 	if idx := strings.Index(pLow, "/api/trpc/"); idx >= 0 {
-		return orig + pu.Path[:idx+10] + "spectreDiagNonExistent99182"
+		return orig + pu.Path[:idx+10] + "deadhandDiagNonExistent99182"
 	}
 	if idx := strings.Index(pLow, "/trpc/"); idx >= 0 {
-		return orig + pu.Path[:idx+6] + "spectreDiagNonExistent99182"
+		return orig + pu.Path[:idx+6] + "deadhandDiagNonExistent99182"
 	}
-	return orig + "/api/trpc/spectreDiagNonExistent99182"
+	return orig + "/api/trpc/deadhandDiagNonExistent99182"
 }
 
 func extractSingleTrpcItemDataGo(item map[string]any) (string, bool) {
@@ -622,7 +622,7 @@ func (r *statefulAuthzRunner) verifyTrpcProcedureAuthzGo(ep ActiveDastEndpointIn
 				(isSensitiveTrpcTargetGo(pu.Path, ownerData) || isPrivilegedAdminRouteGo(pu.Path, method) || ownerSess == r.adminSess)
 			if hasSharedOwnerFieldGo(ownerData, roleBData) || samePrivTrpc {
 				r.emitFinding(ActiveDastFinding{
-					Agent:    "SPECTRE-Schema",
+					Agent:    "DEADHAND-Schema",
 					Title:    fmt.Sprintf("[CONFIRMED] Cross-Role tRPC Procedure BOLA (%s)", procLabel),
 					Category: "Broken Object Level Authorization (tRPC Procedure)",
 					Severity: "High",
@@ -647,7 +647,7 @@ func (r *statefulAuthzRunner) verifyTrpcProcedureAuthzGo(ep ActiveDastEndpointIn
 	if anonOk && !isPublicCatalogRouteGo(pu.Path) && isSensitiveTrpcTargetGo(pu.Path, anonData) {
 		if !ownerOk || !hasExplicitTenantOrOwnerConflictGo(ownerData, anonData) {
 			r.emitFinding(ActiveDastFinding{
-				Agent:    "SPECTRE-Schema",
+				Agent:    "DEADHAND-Schema",
 				Title:    fmt.Sprintf("[CONFIRMED] Unauthenticated tRPC Procedure Access (%s)", procLabel),
 				Category: "Missing Authorization (tRPC Procedure)",
 				Severity: "High",
@@ -818,7 +818,7 @@ func (r *statefulAuthzRunner) probeGrpcWebNegativeControlGo(orig string) ([]byte
 		"X-Grpc-Web": "1",
 		"Accept":     "application/grpc-web+proto,application/grpc-web-text;q=0.9",
 	}
-	resp, err := r.doRoleRequest("POST", orig+"/spectre.Diag991/Ping", cType, negFrame, nil, hdrs, false)
+	resp, err := r.doRoleRequest("POST", orig+"/deadhand.Diag991/Ping", cType, negFrame, nil, hdrs, false)
 	if err != nil {
 		return nil, false
 	}
@@ -862,7 +862,7 @@ func (r *statefulAuthzRunner) verifyGrpcWebOriginReflectionGo(baseURL string) {
 			return
 		}
 		r.emitFinding(ActiveDastFinding{
-			Agent:       "SPECTRE-Protocol",
+			Agent:       "DEADHAND-Protocol",
 			Title:       fmt.Sprintf("[CONFIRMED] Unauthenticated gRPC-Web ServerReflection Exposed (%s)", reflURL),
 			Category:    "gRPC-Web Schema & Service Reflection Exposure",
 			Severity:    "Medium",
@@ -941,7 +941,7 @@ func (r *statefulAuthzRunner) verifyGrpcWebSurfaceGo(ep ActiveDastEndpointInput)
 		roleBData, _, roleBValid := isValidData(roleBResp)
 		if roleBValid && bytes.Equal(ownerData, roleBData) {
 			r.emitFinding(ActiveDastFinding{
-				Agent:    "SPECTRE-Schema",
+				Agent:    "DEADHAND-Schema",
 				Title:    fmt.Sprintf("[CONFIRMED] Cross-Role gRPC-Web Service BOLA (%s)", pu.Path),
 				Category: "Broken Object Level Authorization (gRPC-Web)",
 				Severity: "High",
@@ -964,7 +964,7 @@ func (r *statefulAuthzRunner) verifyGrpcWebSurfaceGo(ep ActiveDastEndpointInput)
 
 	if anonValid && isPrivilegedGrpcWebPathGo(pu.Path) {
 		r.emitFinding(ActiveDastFinding{
-			Agent:    "SPECTRE-Schema",
+			Agent:    "DEADHAND-Schema",
 			Title:    fmt.Sprintf("[CONFIRMED] Unauthenticated Privileged gRPC-Web Access (%s)", pu.Path),
 			Category: "Missing Authorization (gRPC-Web)",
 			Severity: "High",

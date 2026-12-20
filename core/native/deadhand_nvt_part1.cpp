@@ -1,7 +1,7 @@
 //go:build ignore
-// SPECTRE C++17 ABI v1000 Static .rodata Shard 1
+// DEADHAND C++17 ABI v1000 Static .rodata Shard 1
 // SPDX-License-Identifier: MIT
-#include "spectre_nvt_rodata.hpp"
+#include "deadhand_nvt_rodata.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -9,8 +9,8 @@
 #include <string>
 #include <vector>
 namespace {
-using spectre_rodata::FaviconSpec;
-using spectre_rodata::NativeNvtSpec;
+using deadhand_rodata::FaviconSpec;
+using deadhand_rodata::NativeNvtSpec;
 static const FaviconSpec kFaviconTable[] = {
     {-2031827364, "AdGuard Home"},
     {-1950415971, "Joomla CMS"},
@@ -6598,9 +6598,9 @@ static const NativeNvtSpec kNativeNvtPart1[] = {
 };
 } // namespace
 extern "C" {
-uint32_t spectre_cpp_nvt_rodata_count() {
+uint32_t deadhand_cpp_nvt_rodata_count() {
     const auto c1 = static_cast<uint32_t>(sizeof(kNativeNvtPart1) / sizeof(kNativeNvtPart1[0]));
-    return c1 + spectre_rodata::nvt_part2_count();
+    return c1 + deadhand_rodata::nvt_part2_count();
 }
 static std::string json_esc_nvt(const char* s) {
     if (!s) return "";
@@ -6643,7 +6643,7 @@ static const NativeNvtSpec* bsearch_nvt_part1(const std::string& key) {
     return nullptr;
 }
 
-int spectre_cpp_lookup_nvt_json(const char* id_ptr, size_t id_len, char* out_buf, size_t out_cap) {
+int deadhand_cpp_lookup_nvt_json(const char* id_ptr, size_t id_len, char* out_buf, size_t out_cap) {
     if (!out_buf) return -1;
     if (out_cap > 0) out_buf[0] = '\0';
     if (!id_ptr || id_len == 0 || id_len > 128) return 0;
@@ -6652,7 +6652,7 @@ int spectre_cpp_lookup_nvt_json(const char* id_ptr, size_t id_len, char* out_buf
     try {
         std::string key(id_ptr, id_len);
         const NativeNvtSpec* hit = bsearch_nvt_part1(key);
-        if (!hit) hit = spectre_rodata::lookup_nvt_part2(key.c_str());
+        if (!hit) hit = deadhand_rodata::lookup_nvt_part2(key.c_str());
         if (!hit) return 0;
         char cvss_s[16];
         std::snprintf(cvss_s, sizeof(cvss_s), "%u.%u", hit->cvss_x10 / 10U, hit->cvss_x10 % 10U);
@@ -6674,7 +6674,7 @@ int spectre_cpp_lookup_nvt_json(const char* id_ptr, size_t id_len, char* out_buf
         return -1;
     }
 }
-int spectre_cpp_lookup_favicon_mmh3(int32_t hash_val, char* out_buf, size_t out_cap) {
+int deadhand_cpp_lookup_favicon_mmh3(int32_t hash_val, char* out_buf, size_t out_cap) {
     if (!out_buf) return -1;
     if (out_cap < 2) {
         if (out_cap > 0) out_buf[0] = '\0';

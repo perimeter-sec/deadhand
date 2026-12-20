@@ -1,4 +1,4 @@
-// SPECTRE Bosqich 6: Official FIRST.org CVSS v4.0 MacroVector & Severity-Distance Calculator
+// DEADHAND Bosqich 6: Official FIRST.org CVSS v4.0 MacroVector & Severity-Distance Calculator
 // Implements CVSS:4.0 Base + Threat + Environmental (CVSS-BTE) Equivalence Classes (EQ1..EQ6),
 // official 270-entry FIRST MacroVector lookup table, proportional severity-distance interpolation,
 // and automatic CVSS:3.1 -> CVSS:4.0 canonical vector upgrade (`0` .unwrap()/.expect()).

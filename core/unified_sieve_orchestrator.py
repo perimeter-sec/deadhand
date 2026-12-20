@@ -1,5 +1,5 @@
 """
-SPECTRE Bosqich 5: Unified Full-Spectrum Sieve Orchestrator (`spectre audit`)
+DEADHAND Bosqich 5: Unified Full-Spectrum Sieve Orchestrator (`deadhand audit`)
 =============================================================================
 Single-command declarative & auto-classifying exposure orchestrator executing
 all 6 defensive verification layers sequentially with atomic `(sieve_stage, asset_uid)`
@@ -109,7 +109,7 @@ def load_or_classify_sieve_manifest(
     bola_mode: str = "readonly",
     proxy_url: str = "",
 ) -> dict[str, Any]:
-    """Normalizes a single target string, YAML/JSON `spectre.yaml` manifest, or dict into a 6-layer Sieve plan."""
+    """Normalizes a single target string, YAML/JSON `deadhand.yaml` manifest, or dict into a 6-layer Sieve plan."""
     base_dir: Path | None = None
     if isinstance(target_or_manifest, dict):
         raw_doc = dict(target_or_manifest)
@@ -441,8 +441,8 @@ def run_unified_sieve_audit(
     def _get_recon() -> Any:
         nonlocal recon_engine
         if recon_engine is None:
-            from agents.recon_agent import SpectreReconEngine
-            recon_engine = SpectreReconEngine(db, str(reg_pf))
+            from agents.recon_agent import DeadHandReconEngine
+            recon_engine = DeadHandReconEngine(db, str(reg_pf))
             recon_engine.session.cookies.clear()
             if eff_proxy:
                 recon_engine.session.proxies.update({"http": eff_proxy, "https": eff_proxy})
@@ -471,9 +471,9 @@ def run_unified_sieve_audit(
                 ip_s = str(ah.get("ip") or "")
                 if ip_s:
                     alive_ips.append(ip_s)
-                    db.upsert_domain(pid, ip_s, ip=ip_s, source="spectre_boreas")
+                    db.upsert_domain(pid, ip_s, ip=ip_s, source="deadhand_boreas")
                     for pt in (ah.get("open_ports") or []):
-                        db.upsert_port(pid, ip_s, int(pt), "tcp", service="alive", ip=ip_s, source="spectre_boreas")
+                        db.upsert_port(pid, ip_s, int(pt), "tcp", service="alive", ip=ip_s, source="deadhand_boreas")
             if alive_ips and not eff_proxy:
                 l2_hits = fast_cpp_boreas_arp_ndp_lookup(alive_ips, proxy_url=eff_proxy)
                 if l2_hits:
@@ -493,7 +493,7 @@ def run_unified_sieve_audit(
                         db.upsert_domain(
                             pid, h_ip, ip=h_ip,
                             records={"os_cpe23": os_cpe, "hardware_class": hw_cls, "mac_address": mac_by_ip.get(h_ip, "")},
-                            source="spectre_boreas",
+                            source="deadhand_boreas",
                         )
                         cmdb_obs.append({
                             "ip": h_ip,
@@ -510,7 +510,7 @@ def run_unified_sieve_audit(
             is_http_url = raw_t.lower().startswith(("http://", "https://"))
             host_only = ScopeGuard.extract_host(raw_t) or raw_t
             if host_only:
-                db.upsert_domain(pid, host_only, ip=str(it.get("ip") or ""), cdn_waf=str(it.get("cdn_waf") or ""), source="spectre_sieve")
+                db.upsert_domain(pid, host_only, ip=str(it.get("ip") or ""), cdn_waf=str(it.get("cdn_waf") or ""), source="deadhand_sieve")
             is_ip_host = False
             if host_only:
                 try:
@@ -548,7 +548,7 @@ def run_unified_sieve_audit(
                         pid, host_only, ip=host_only,
                         records={"os_cpe23": os_cpe0, "hardware_class": hw_cls0, "mac_address": mac_s},
                         cdn_waf=str(it.get("cdn_waf") or ""),
-                        source="spectre_boreas",
+                        source="deadhand_boreas",
                     )
                     db.correlate_and_upsert_assets(pid, [{
                         "ip": host_only,
@@ -564,11 +564,11 @@ def run_unified_sieve_audit(
                     db.upsert_port(
                         pid, host_only, int(sv.get("port") or 0), "tcp",
                         service=str(sv.get("protocol") or ""), version=str(sv.get("version") or ""),
-                        banner=str(sv.get("banner") or ""), source="spectre_demux",
+                        banner=str(sv.get("banner") or ""), source="deadhand_demux",
                     )
                 for sf in (demux.get("findings") or []):
                     findings_written += _persist_non_info_finding(
-                        db, pid, agent="SPECTRE-Protocol",
+                        db, pid, agent="DEADHAND-Protocol",
                         title=str(sf.get("title") or ""), category=str(sf.get("category") or "Network Protocol Posture"),
                         severity=str(sf.get("severity") or "High"), cvss=float(sf.get("cvss") or 7.5),
                         cwe=str(sf.get("cwe") or "CWE-306"), owasp="A05:2021",
@@ -604,7 +604,7 @@ def run_unified_sieve_audit(
                     raise
             if it.get("direct_origin_ip") and it.get("cdn_waf"):
                 findings_written += _persist_non_info_finding(
-                    db, pid, agent="SPECTRE-Origin",
+                    db, pid, agent="DEADHAND-Origin",
                     title=f"[CONFIRMED] Direct Origin Server IP Confirmed Behind {it['cdn_waf']} ({it['direct_origin_ip']})",
                     category="Cloud Edge / WAF Bypass Posture", severity="High", cvss=8.4,
                     cwe="CWE-284", owasp="A05:2021", asset=f"https://{host_only}",
@@ -616,9 +616,9 @@ def run_unified_sieve_audit(
         _mark_unit("sieve_1_perimeter", uid)
 
     if perim_ran_live:
-        from agents.vuln_agent import SpectreVulnAuditor
+        from agents.vuln_agent import DeadHandVulnAuditor
         rcn_ref = _get_recon()
-        vuln_aud = SpectreVulnAuditor(db, shared_session=rcn_ref.session)
+        vuln_aud = DeadHandVulnAuditor(db, shared_session=rcn_ref.session)
         try:
             vuln_aud.configure_context(proxy_url=eff_proxy)
             vuln_aud.run_assessment(
@@ -683,7 +683,7 @@ def run_unified_sieve_audit(
                 cve_s = str(hit.get("cve") or hit.get("cve_id") or ", ".join((hit.get("cves") or [])[:3]))
                 cwe_s = str(hit.get("cwe") or "CWE-1395")
                 findings_written += _persist_non_info_finding(
-                    db, pid, agent="SPECTRE-LSC",
+                    db, pid, agent="DEADHAND-LSC",
                     title=f"[CONFIRMED] {distro} Package {pkg_n} < {fix_v} ({cve_s})",
                     category="Authenticated Package Audit (LSC)", severity=str(hit.get("severity") or "High"),
                     cvss=float(hit.get("cvss") or 7.8), cwe=cwe_s, owasp="A06:2021",
@@ -714,7 +714,7 @@ def run_unified_sieve_audit(
                 fix_v = vf.get("fixed_version") or "patched"
                 cve_s = vf.get("cve_id") or ", ".join((vf.get("cves") or [])[:3]) or "CVE"
                 findings_written += _persist_non_info_finding(
-                    db, pid, agent="SPECTRE-LSC",
+                    db, pid, agent="DEADHAND-LSC",
                     title=f"[CONFIRMED] 3rd-Party Software {disp_n} {inst_v} ({cve_s})",
                     category="3rd-Party Software CPE Audit (LSC)", severity=str(vf.get("severity") or "High"),
                     cvss=float(vf.get("cvss") or 8.1), cwe=str(vf.get("cwe") or "CWE-1395"), owasp="A06:2021",
@@ -750,7 +750,7 @@ def run_unified_sieve_audit(
             asset_uri = oci_s if oci_s.startswith("oci://") else f"oci://{clean_ar}"
         if isinstance(oci_rep, dict) and oci_rep.get("runs_as_root"):
             findings_written += _persist_non_info_finding(
-                db, pid, agent="SPECTRE-Container",
+                db, pid, agent="DEADHAND-Container",
                 title=f"[CONFIRMED] Container Image Configured to Run as Root UID 0 ({Path(clean_ar).name})",
                 category="Container Posture", severity="Medium", cvss=6.5,
                 cwe="CWE-250", owasp="A05:2021", asset=asset_uri,
@@ -775,7 +775,7 @@ def run_unified_sieve_audit(
         )
         for kf in (k_rep.get("findings") or []):
             findings_written += _persist_non_info_finding(
-                db, pid, agent="SPECTRE-IaC",
+                db, pid, agent="DEADHAND-IaC",
                 title=str(kf.get("title") or ""), category=str(kf.get("category") or "Kubernetes Runtime Posture"),
                 severity=str(kf.get("severity") or "High"), cvss=float(kf.get("cvss") or 8.2),
                 cwe=str(kf.get("cwe") or "CWE-250"), owasp="A05:2021",
@@ -803,7 +803,7 @@ def run_unified_sieve_audit(
             c_rep = fast_go_collect_cloud_cspm(req_c, evaluate_graph=True)
         for cf in (c_rep.get("findings") or []):
             findings_written += _persist_non_info_finding(
-                db, pid, agent="SPECTRE-Cloud",
+                db, pid, agent="DEADHAND-Cloud",
                 title=str(cf.get("title") or ""), category=str(cf.get("category") or "Cloud CSPM Posture"),
                 severity=str(cf.get("severity") or "High"), cvss=float(cf.get("cvss") or 8.4),
                 cwe=str(cf.get("cwe") or "CWE-284"), owasp="A05:2021",
@@ -817,7 +817,7 @@ def run_unified_sieve_audit(
             rule_lbl = ep.get("rule_id") or ep.get("vector_id") or "IAM-PE"
             princ_lbl = ep.get("principal") or ep.get("source_principal") or f"arn:aws:iam::000000000000:user/{prov}"
             findings_written += _persist_non_info_finding(
-                db, pid, agent="SPECTRE-Cloud",
+                db, pid, agent="DEADHAND-Cloud",
                 title=f"[CONFIRMED] Cloud IAM Privilege Escalation ({rule_lbl}: {princ_lbl})",
                 category="Cloud IAM Privilege Escalation", severity=str(ep.get("severity") or "Critical"),
                 cvss=float(ep.get("cvss") or 9.2), cwe=str(ep.get("cwe") or "CWE-269"), owasp="A01:2021",
@@ -830,7 +830,7 @@ def run_unified_sieve_audit(
         for cis_f in (g_ev.get("cis_findings") or []):
             ctrl_lbl = cis_f.get("rule_id") or cis_f.get("control_id") or "CIS-CLOUD"
             findings_written += _persist_non_info_finding(
-                db, pid, agent="SPECTRE-Cloud",
+                db, pid, agent="DEADHAND-Cloud",
                 title=f"[{ctrl_lbl}] {cis_f.get('title')}",
                 category="Cloud CSPM CIS Foundations", severity=str(cis_f.get("severity") or "High"),
                 cvss=float(cis_f.get("cvss") or 7.8), cwe=str(cis_f.get("cwe") or "CWE-284"), owasp="A05:2021",
@@ -879,14 +879,14 @@ def run_unified_sieve_audit(
         if api_rep.get("base_url") or req_api.get("base_url"):
             bu = str(req_api.get("base_url") or "").rstrip("/")
             if bu.startswith(("http://", "https://")) and bu not in existing_http_urls:
-                db.upsert_http_service(pid, bu, 200, title="API Surface", source="spectre_api_sieve")
+                db.upsert_http_service(pid, bu, 200, title="API Surface", source="deadhand_api_sieve")
                 existing_http_urls.add(bu)
         for af in (api_rep.get("findings") or []):
             ast_u = str(af.get("asset") or req_api.get("base_url") or "")
             if ast_u.startswith(("http://", "https://")):
-                db.upsert_endpoint(pid, ast_u, "GET", category="api_endpoint", source="spectre_api_sieve")
+                db.upsert_endpoint(pid, ast_u, "GET", category="api_endpoint", source="deadhand_api_sieve")
             findings_written += _persist_non_info_finding(
-                db, pid, agent=str(af.get("agent") or "SPECTRE-Schema"),
+                db, pid, agent=str(af.get("agent") or "DEADHAND-Schema"),
                 title=str(af.get("title") or ""), category=str(af.get("category") or "Broken Object Level Authorization (BOLA)"),
                 severity=str(af.get("severity") or "High"), cvss=float(af.get("cvss") or 8.6),
                 cwe=str(af.get("cwe") or "CWE-639"), owasp=str(af.get("owasp") or "API1:2023"),
@@ -915,7 +915,7 @@ def run_unified_sieve_audit(
             if f_it.name.lower() == "dockerfile" or f_it.name.lower().startswith("dockerfile."):
                 for d_title, d_sev, d_cvss, d_cwe, d_rem in audit_dockerfile_text(f_it.read_text(encoding="utf-8", errors="ignore")):
                     findings_written += _persist_non_info_finding(
-                        db, pid, agent="SPECTRE-IaC", title=d_title, category="Container IaC Security",
+                        db, pid, agent="DEADHAND-IaC", title=d_title, category="Container IaC Security",
                         severity=d_sev, cvss=d_cvss, cwe=d_cwe, owasp="A05:2021", asset=str(f_it),
                         evidence=f"Dockerfile: {rel}", root_cause="Dockerfile xavfsizlik mezonini buzadi.",
                         remediation=d_rem, qod=93,
@@ -928,7 +928,7 @@ def run_unified_sieve_audit(
                 rel_f = str(sh.get("file") or "")
                 ln_n = int(sh.get("line") or 1)
                 findings_written += _persist_non_info_finding(
-                    db, pid, agent="SPECTRE-SAST",
+                    db, pid, agent="DEADHAND-SAST",
                     title=str(sh.get("title") or ""), category=str(sh.get("category") or "Injection / Data-Flow (SAST)"),
                     severity=str(sh.get("severity") or "High"), cvss=float(sh.get("cvss") or 8.6),
                     cwe=str(sh.get("cwe") or "CWE-89"), owasp=str(sh.get("owasp") or "A03:2021"),

@@ -1,4 +1,4 @@
-// SPECTRE Native Go Ephemeral Loopback Protocol & MCP JSON-RPC Self-Test Engine
+// DEADHAND Native Go Ephemeral Loopback Protocol & MCP JSON-RPC Self-Test Engine
 // SPDX-License-Identifier: MIT
 package main
 
@@ -52,7 +52,7 @@ func generateEphemeralTlsCertGo() (tls.Certificate, error) {
 	}
 	tmpl := x509.Certificate{
 		SerialNumber: big.NewInt(95001),
-		Subject:      pkix.Name{CommonName: "spectre-selftest.local"},
+		Subject:      pkix.Name{CommonName: "deadhand-selftest.local"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
@@ -243,7 +243,7 @@ func runMcpJsonRpcCheckGo() (bool, string) {
 	payload := strings.Join([]string{
 		"{not-valid-json",
 		`{"jsonrpc":"2.0","method":"notifications/initialized"}`,
-		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"spectre_engine_posture","arguments":{}}}`,
+		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"deadhand_engine_posture","arguments":{}}}`,
 	}, "\n") + "\n"
 	go func() {
 		_, _ = io.WriteString(inW, payload)
@@ -1125,7 +1125,7 @@ func runArtifactBuildInfoScaCatalogerCheckGo() (bool, string) {
 		return false, fmt.Sprintf("Rust .dep-v0 parse mismatch: %+v", rsDeps)
 	}
 
-	stRoot := filepath.Join(os.TempDir(), "spectre_selftest_distroless")
+	stRoot := filepath.Join(os.TempDir(), "deadhand_selftest_distroless")
 	stDir := filepath.Join(stRoot, "var", "lib", "dpkg", "status.d")
 	if err := os.MkdirAll(stDir, 0o755); err != nil {
 		return false, err.Error()
@@ -1157,7 +1157,7 @@ func runAbstractUdsEngineDaemonCheckGo() (bool, string) {
 	_, _ = rand.Read(rawTok[:])
 	_, _ = rand.Read(rawNonce[:])
 	authTok := hex.EncodeToString(rawTok[:])
-	sockAddr := fmt.Sprintf("@spectre_selftest_%d_%s", os.Getpid(), hex.EncodeToString(rawNonce[:]))
+	sockAddr := fmt.Sprintf("@deadhand_selftest_%d_%s", os.Getpid(), hex.EncodeToString(rawNonce[:]))
 	if runtime.GOOS == "windows" {
 		sockAddr = "tcp://127.0.0.1:0"
 	} else if runtime.GOOS != "linux" {
@@ -1217,7 +1217,7 @@ func runAbstractUdsEngineDaemonCheckGo() (bool, string) {
 		return false, "daemon graceful shutdown failed"
 	}
 	srv.Wait()
-	return true, "Abstract UDS @spectre_selftest + SO_PEERCRED + wrong-token reject + HostKB + batch RPC + shutdown OK"
+	return true, "Abstract UDS @deadhand_selftest + SO_PEERCRED + wrong-token reject + HostKB + batch RPC + shutdown OK"
 }
 
 func runRfc6298CongestionAndNonSimultCheckGo() (bool, string) {
@@ -1969,7 +1969,7 @@ func runOciRegistryV2StreamingLscCheckGo() (bool, string) {
 	defer regSrv.Close()
 	regURL = regSrv.URL
 
-	rep := InspectOciRegistryGo(OciRegistryInspectReqGo{
+	rep := InspectOciRegistryGo(OciRegistryIndeadhandqGo{
 		ImageRef:  "oci-registry://" + regSrv.URL + "/org/api:v1.0",
 		TimeoutMs: 3000,
 	})
@@ -1983,7 +1983,7 @@ func runOciRegistryV2StreamingLscCheckGo() (bool, string) {
 		return false, fmt.Sprintf("OCI v2 registry SBOM mismatch: %+v", rep.Dependencies)
 	}
 
-	repBlocked := InspectOciRegistryGo(OciRegistryInspectReqGo{
+	repBlocked := InspectOciRegistryGo(OciRegistryIndeadhandqGo{
 		ImageRef:  "oci-registry://" + regSrv.URL + "/org/api:v1.0",
 		ProxyURL:  "socks5h://127.0.0.1:1",
 		TimeoutMs: 1200,
@@ -2010,7 +2010,7 @@ func buildGitTreeEntryForTestGo(mode string, name string, shaHex string) []byte 
 }
 
 func runPureGoGitObjectDiffWorkspaceCheckGo() (bool, string) {
-	tmpRoot := filepath.Join(os.TempDir(), fmt.Sprintf("spectre_git_selftest_%d", time.Now().UnixNano()))
+	tmpRoot := filepath.Join(os.TempDir(), fmt.Sprintf("deadhand_git_selftest_%d", time.Now().UnixNano()))
 	gitDir := filepath.Join(tmpRoot, ".git")
 	if err := os.MkdirAll(filepath.Join(gitDir, "refs", "heads"), 0700); err != nil {
 		return false, err.Error()
@@ -2501,7 +2501,7 @@ func runOciReferrersCosignAndZstdLayerCheckGo() (bool, string) {
 	}))
 	defer srv.Close()
 
-	rep := InspectOciRegistryGo(OciRegistryInspectReqGo{
+	rep := InspectOciRegistryGo(OciRegistryIndeadhandqGo{
 		ImageRef:  "oci-registry://" + srv.URL + "/sec/app:v2.0",
 		TimeoutMs: 3000,
 	})
@@ -2512,7 +2512,7 @@ func runOciReferrersCosignAndZstdLayerCheckGo() (bool, string) {
 		return false, fmt.Sprintf("OCI zstd unpacked inventory mismatch: %+v", rep)
 	}
 
-	repUnsigned := InspectOciRegistryGo(OciRegistryInspectReqGo{
+	repUnsigned := InspectOciRegistryGo(OciRegistryIndeadhandqGo{
 		ImageRef:  "oci-registry://" + srv.URL + "/sec/app:unsigned",
 		TimeoutMs: 3000,
 	})
@@ -3049,7 +3049,7 @@ func runWebRbac4RoleCsrfAndOidcPkceCheckGo() (bool, string) {
 	st := NewControlPlaneServerStateGo(
 		"selftest-rbac-audit-hmac-secret-v18",
 		"https://sso.corp.local",
-		"spectre-control-plane",
+		"deadhand-control-plane",
 		oidcPub,
 		"",
 	)
@@ -3107,7 +3107,7 @@ func runWebRbac4RoleCsrfAndOidcPkceCheckGo() (bool, string) {
 			req.AddCookie(&http.Cookie{Name: ControlPlaneSessionCookie, Value: sid})
 		}
 		if csrf != "" {
-			req.Header.Set("X-Spectre-Csrf", csrf)
+			req.Header.Set("X-DeadHand-Csrf", csrf)
 		}
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
@@ -3148,7 +3148,7 @@ func runWebRbac4RoleCsrfAndOidcPkceCheckGo() (bool, string) {
 	if callFn("POST", "/api/v1/auth/oidc/authorize", "", "", `{"state":"st0123456789abcdef","code_challenge":"x","code_challenge_method":"plain"}`) != 400 {
 		return false, "OIDC accepted insecure PKCE plain downgrade"
 	}
-	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-spectre2026"
+	verifier := "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk-deadhand2026"
 	chall, _ := ComputePkceS256ChallengeGo(verifier)
 	stateTok := "state_oidc_pkce_0123456789abcdef"
 	if callFn("POST", "/api/v1/auth/oidc/authorize", "", "", fmt.Sprintf(`{"state":%q,"code_challenge":%q,"code_challenge_method":"S256"}`, stateTok, chall)) != 200 {
@@ -3157,9 +3157,9 @@ func runWebRbac4RoleCsrfAndOidcPkceCheckGo() (bool, string) {
 	idTok, _ := SignEdDSAIdTokenGo(oidcPriv, ControlPlaneOidcClaimsGo{
 		Iss:    "https://sso.corp.local",
 		Sub:    "uid-secops-77",
-		Aud:    "spectre-control-plane",
+		Aud:    "deadhand-control-plane",
 		Email:  "secops@corp.local",
-		Groups: []string{"spectre-secops"},
+		Groups: []string{"deadhand-secops"},
 		Iat:    time.Now().UTC().Unix() - 10,
 		Exp:    time.Now().UTC().Add(10 * time.Minute).Unix(),
 	})
@@ -3230,7 +3230,7 @@ func runWebRbac4RoleCsrfAndOidcPkceCheckGo() (bool, string) {
 }
 
 func runTamperEvidentHmacAuditChainAndSignedSiemCheckGo() (bool, string) {
-	auditSecret := "spectre-selftest-44-hmac-audit-key"
+	auditSecret := "deadhand-selftest-44-hmac-audit-key"
 	st := NewControlPlaneServerStateGo(auditSecret, "", "", nil, "")
 	st.AppendAuditEventGo("admin01", RoleOrgAdmin, "PRINCIPAL_CREATED", "secops01")
 	st.AppendAuditEventGo("secops01", RoleSecOpsEngineer, "SCAN_STARTED", "project:12")
@@ -3257,7 +3257,7 @@ func runTamperEvidentHmacAuditChainAndSignedSiemCheckGo() (bool, string) {
 
 	// Signed SIEM/CEF Webhook verification + IMDSv2 / Dead-Proxy Fail-Closed check
 	cefLine := FormatArcSightCefGo("18.0.0", "NVT-1042", "Unauthenticated OPC-UA", 8.2, "10.0.0.5:4840", "CWE-306")
-	if !strings.HasPrefix(cefLine, "CEF:0|SPECTRE|EnterpriseAppSec|18.0.0|") {
+	if !strings.HasPrefix(cefLine, "CEF:0|DEADHAND|EnterpriseAppSec|18.0.0|") {
 		return false, "invalid ArcSight CEF format: " + cefLine
 	}
 
@@ -3265,7 +3265,7 @@ func runTamperEvidentHmacAuditChainAndSignedSiemCheckGo() (bool, string) {
 	var gotSig string
 	var gotBody []byte
 	tsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotSig = r.Header.Get("X-Spectre-Signature-256")
+		gotSig = r.Header.Get("X-DeadHand-Signature-256")
 		gotBody, _ = io.ReadAll(r.Body)
 		w.WriteHeader(200)
 		_, _ = w.Write([]byte(`{"ingested":1}`))

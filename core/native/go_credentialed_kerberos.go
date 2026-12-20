@@ -1,4 +1,4 @@
-// SPECTRE Pure-Go Kerberos v5 (RFC 4120 / RFC 3962 AES256-CTS-HMAC-SHA1-96 / RFC 4121 GSS / RFC 4178 SPNEGO)
+// DEADHAND Pure-Go Kerberos v5 (RFC 4120 / RFC 3962 AES256-CTS-HMAC-SHA1-96 / RFC 4121 GSS / RFC 4178 SPNEGO)
 // Read-Only Enterprise Credentialed Transport Authenticator (ABI=1000, CGO_ENABLED=0)
 // SPDX-License-Identifier: MIT
 package main

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-SPECTRE v0.1.0 Mandatory 6-Benchmark Sequential Industry Gauntlet Runner
+DEADHAND v0.1.0 Mandatory 6-Benchmark Sequential Industry Gauntlet Runner
 ========================================================================
 Executes all 6 canonical external industry benchmarks in strict sequential order
 (Law 39 — mandatory after every new feature, detection-engine edit, or full-audit):
@@ -39,8 +39,8 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agents.triage_chain_agent import SpectreTriageEngine
-from agents.vuln_agent import SpectreVulnAuditor
+from agents.triage_chain_agent import DeadHandTriageEngine
+from agents.vuln_agent import DeadHandVulnAuditor
 from core.database import DatabaseManager
 from core.http_engine import RateLimitedHttpEngine
 from core.models import resolve_writable_runtime_dir
@@ -133,15 +133,15 @@ def run_stage_1_owasp_benchmark(cache_dir: Path, with_semgrep: bool = False) -> 
             check=True,
             timeout=300,
         )
-    out_pf = Path("/tmp/spectre_gauntlet_s1_owasp_benchmark.json")
+    out_pf = Path("/tmp/deadhand_gauntlet_s1_owasp_benchmark.json")
     cmd = [sys.executable, str(ROOT / "benchmarks" / "run_owasp_official_benchmark.py"), "--cache-dir", str(cache_dir), "--out-json", str(out_pf)]
     if not with_semgrep:
         cmd.append("--skip-semgrep")
     cp = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=600)
     assert cp.returncode == 0, f"Stage 1 OWASP Benchmark failed:\n{cp.stdout}\n{cp.stderr}"
     data = json.loads(out_pf.read_text(encoding="utf-8"))
-    j_sc = ((data.get("suites") or {}).get("OWASP_BenchmarkJava_v1.2") or {}).get("spectre_v0_1_0") or {}
-    p_sc = ((data.get("suites") or {}).get("OWASP_BenchmarkPython_v0.1") or {}).get("spectre_v0_1_0") or {}
+    j_sc = ((data.get("suites") or {}).get("OWASP_BenchmarkJava_v1.2") or {}).get("deadhand_v0_1_0") or {}
+    p_sc = ((data.get("suites") or {}).get("OWASP_BenchmarkPython_v0.1") or {}).get("deadhand_v0_1_0") or {}
     print(
         f"  -> Java v1.2  : TPR={j_sc.get('tpr_pct')}% | FPR={j_sc.get('fpr_pct')}% | Prec={j_sc.get('precision_pct')}% | Youden={j_sc.get('youden_index_pct')}% ({j_sc.get('wall_time_ms')} ms)\n"
         f"  -> Python v0.1: TPR={p_sc.get('tpr_pct')}% | FPR={p_sc.get('fpr_pct')}% | Prec={p_sc.get('precision_pct')}% | Youden={p_sc.get('youden_index_pct')}% ({p_sc.get('wall_time_ms')} ms)"
@@ -168,9 +168,9 @@ def run_stage_2_owasp_crapi(cache_dir: Path, skip_docker: bool = False) -> dict[
     db_s = DatabaseManager(":memory:")
     pid_s = db_s.create_project("Gauntlet_crAPI_Static", "127.0.0.1", "127.0.0.1", source_code_path=str(crapi_dir))
     logs_s: list[str] = []
-    va_s = SpectreVulnAuditor(db_s)
+    va_s = DeadHandVulnAuditor(db_s)
     va_s.run_assessment(pid_s, log_fn=logs_s.append, enable_cli=False, active_dast=False, socket_audit=False)
-    tr_s = SpectreTriageEngine(db_s, Path("/tmp"))
+    tr_s = DeadHandTriageEngine(db_s, Path("/tmp"))
     tr_s.run_triage_and_chaining(pid_s, log_fn=logs_s.append)
     static_ms = round((time.perf_counter() - t0_s) * 1000.0, 2)
     b_s = db_s.get_project_bundle(pid_s)
@@ -330,7 +330,7 @@ def run_stage_3_owasp_juice_shop() -> dict[str, Any]:
     juice_img = "bkimminich/juice-shop:v17.1.1"
     juice_sha = _docker_digest(juice_img)
     port = _find_free_port()
-    cname = f"spectre_gauntlet_juiceshop_{os.getpid()}"
+    cname = f"deadhand_gauntlet_juiceshop_{os.getpid()}"
 
     decoy_specs = [
         ("spa_catchall", "text/html", b"<!doctype html><html><head><title>App</title></head><body><div id='app'>Loading...</div><script src='/bundle.js'></script></body></html>"),
@@ -411,10 +411,10 @@ def run_stage_3_owasp_juice_shop() -> dict[str, Any]:
         decoy_fps = len(db_d.get_project_bundle(pid_d)["findings"])
         db_d.close()
 
-        _http_json("POST", f"{base}/api/Users/", {"email": "alice.bola@spectre.local", "password": "PasswordA_91!", "passwordRepeat": "PasswordA_91!", "securityQuestion": {"id": 1, "question": "q"}, "securityAnswer": "ans"})
-        _http_json("POST", f"{base}/api/Users/", {"email": "bob.bola@spectre.local", "password": "PasswordB_92!", "passwordRepeat": "PasswordB_92!", "securityQuestion": {"id": 1, "question": "q"}, "securityAnswer": "ans"})
-        _, _, la = _http_json("POST", f"{base}/rest/user/login", {"email": "alice.bola@spectre.local", "password": "PasswordA_91!"})
-        _, _, lb = _http_json("POST", f"{base}/rest/user/login", {"email": "bob.bola@spectre.local", "password": "PasswordB_92!"})
+        _http_json("POST", f"{base}/api/Users/", {"email": "alice.bola@deadhand.local", "password": "PasswordA_91!", "passwordRepeat": "PasswordA_91!", "securityQuestion": {"id": 1, "question": "q"}, "securityAnswer": "ans"})
+        _http_json("POST", f"{base}/api/Users/", {"email": "bob.bola@deadhand.local", "password": "PasswordB_92!", "passwordRepeat": "PasswordB_92!", "securityQuestion": {"id": 1, "question": "q"}, "securityAnswer": "ans"})
+        _, _, la = _http_json("POST", f"{base}/rest/user/login", {"email": "alice.bola@deadhand.local", "password": "PasswordA_91!"})
+        _, _, lb = _http_json("POST", f"{base}/rest/user/login", {"email": "bob.bola@deadhand.local", "password": "PasswordB_92!"})
         tok_a = str((la.get("authentication") or {}).get("token") or "")
         bid_a = int((la.get("authentication") or {}).get("bid") or 1)
         tok_b = str((lb.get("authentication") or {}).get("token") or "")
@@ -474,7 +474,7 @@ def run_stage_4_owasp_vampi() -> dict[str, Any]:
     vampi_img = "erev0s/vampi:latest"
     vampi_sha = _docker_digest(vampi_img)
     port = _find_free_port()
-    vname = f"spectre_gauntlet_vampi_{os.getpid()}"
+    vname = f"deadhand_gauntlet_vampi_{os.getpid()}"
     subprocess.run(
         ["docker", "run", "-d", "--rm", "--name", vname, "-p", f"127.0.0.1:{port}:5000", vampi_img],
         stdin=subprocess.DEVNULL,
@@ -529,7 +529,7 @@ def run_stage_4_owasp_vampi() -> dict[str, Any]:
         pid = db.create_project("Gauntlet_VAmPI", "127.0.0.1", "127.0.0.1")
         eng = RateLimitedHttpEngine(max_rps_per_host=120.0)
         run_declarative_nvt_catalog(db, eng, pid, [{"url": base, "status_code": 200, "title": "VAmPI", "server": "Werkzeug", "tech_stack": ["Python", "Flask", "OpenAPI"]}], None)
-        va = SpectreVulnAuditor(db)
+        va = DeadHandVulnAuditor(db)
         jwt_rep = va.audit_jwt_token(tok_a, f"{base}/users/v1/login")
         nvt_cnt = len(db.get_project_bundle(pid)["findings"])
         db.close()
@@ -766,7 +766,7 @@ def _extract_cwe_bench_family(raw: Any, text: str = "") -> set[int]:
 def _fetch_raw_cached(url: str, dst: Path) -> bool:
     if dst.is_file() and dst.stat().st_size > 0:
         return True
-    req = urllib.request.Request(url, headers={"User-Agent": "SPECTRE-Benchmark/0.1.0"})
+    req = urllib.request.Request(url, headers={"User-Agent": "DEADHAND-Benchmark/0.1.0"})
     try:
         with urllib.request.urlopen(req, timeout=12.0) as resp:
             if resp.status == 200:
@@ -888,7 +888,7 @@ def run_stage_6_cwe_bench_java(cache_dir: Path) -> dict[str, Any]:
 
 def main() -> int:
     rt_root = resolve_writable_runtime_dir(ROOT)
-    ap = argparse.ArgumentParser(description="Run SPECTRE Mandatory 6-Benchmark Sequential Industry Gauntlet (Law 39)")
+    ap = argparse.ArgumentParser(description="Run DEADHAND Mandatory 6-Benchmark Sequential Industry Gauntlet (Law 39)")
     ap.add_argument("--cache-dir", default=str(rt_root / "workspaces" / "benchmarks_cache"))
     ap.add_argument("--out-json", default=str(rt_root / "workspaces" / "industry_6_gauntlet_report.json"))
     ap.add_argument("--offline-only", action="store_true", help="Run cached static stages (1, 2A, 5, 6) without Docker containers")
@@ -903,7 +903,7 @@ def main() -> int:
 
     t0_all = time.perf_counter()
     report: dict[str, Any] = {
-        "spectre_version": "0.1.0",
+        "deadhand_version": "0.1.0",
         "abi": 1000,
         "gauntlet_order": [
             "1_OWASP_Benchmark",

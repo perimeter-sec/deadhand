@@ -1,4 +1,4 @@
-"""SPECTRE AI/LLM, RAG Vector Database & MCP Security Posture Auditor."""
+"""DEADHAND AI/LLM, RAG Vector Database & MCP Security Posture Auditor."""
 from __future__ import annotations
 
 import base64
@@ -218,15 +218,15 @@ def audit_ai_llm_web_surface(
             return go_hits
 
     def _emit_ai(title: str, cat: str, sev: str, score: float, vec: str, cwe: str, owasp: str, asset: str, ev: str, rc: str, rem: str) -> int:
-        db.upsert_finding(project_id, "SPECTRE-AI-Security", title, cat, sev, score, vec, cwe, owasp, asset, ev, rc, rem, confidence=QoD.ACTIVE_VERIFIED)
+        db.upsert_finding(project_id, "DEADHAND-AI-Security", title, cat, sev, score, vec, cwe, owasp, asset, ev, rc, rem, confidence=QoD.ACTIVE_VERIFIED)
         return 1
 
     def _probe_ai_origin(item: tuple[str, str]) -> int:
         origin, netloc = item
         local_hits = 0
         try:
-            r_base1 = http_engine.request("GET", f"{origin}/spectre_ai_baseline_9918.json", timeout=(2.0, 2.8), allow_redirects=False)
-            r_base2 = http_engine.request("GET", f"{origin}/spectre_ai_baseline_7742.json", timeout=(2.0, 2.8), allow_redirects=False)
+            r_base1 = http_engine.request("GET", f"{origin}/deadhand_ai_baseline_9918.json", timeout=(2.0, 2.8), allow_redirects=False)
+            r_base2 = http_engine.request("GET", f"{origin}/deadhand_ai_baseline_7742.json", timeout=(2.0, 2.8), allow_redirects=False)
             base_json, base_json2 = _safe_json(r_base1), _safe_json(r_base2)
         except Exception:
             return 0
@@ -388,7 +388,7 @@ def audit_ai_code_and_mcp_configs(
                         seen_keys.add(tok)
                         if tok.startswith("AIza"):
                             db.upsert_finding(
-                                project_id, "SPECTRE-AI-Security",
+                                project_id, "DEADHAND-AI-Security",
                                 f"Client-Side Google Browser API Key Restriction Advisory ({tok[:16]}...)",
                                 "API Key Restriction Posture", "Low", 3.7,
                                 "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-284",
@@ -401,7 +401,7 @@ def audit_ai_code_and_mcp_configs(
                         else:
                             masked = f"{tok[:10]}...{tok[-4:]}"
                             db.upsert_finding(
-                                project_id, "SPECTRE-AI-Security", f"Hardcoded {label} in Source/Config ({fp.name})",
+                                project_id, "DEADHAND-AI-Security", f"Hardcoded {label} in Source/Config ({fp.name})",
                                 "AI Credential Exposure", "High", 8.6, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                                 "CWE-798", "LLM06:2025 - Sensitive Information Disclosure", str(fp),
                                 f"Matched {label}: {masked}",
@@ -414,7 +414,7 @@ def audit_ai_code_and_mcp_configs(
             if fp.name in ("settings.json", "settings.local.json") and any(d in rel_parts_l for d in (".claude", ".gemini", ".cursor")):
                 for title, sev, cvss, cwe, rem in audit_agent_workspace_config_text(fp.name, txt):
                     db.upsert_finding(
-                        project_id, "SPECTRE-AI-Security", title,
+                        project_id, "DEADHAND-AI-Security", title,
                         "AI Agentic / MCP Misconfiguration", sev, cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:N",
                         cwe, "LLM08:2025 - Excessive Agency", str(fp),
                         f"Agent Config: {fp.parent.name}/{fp.name}",
@@ -450,7 +450,7 @@ def audit_ai_code_and_mcp_configs(
                                 safe_joined,
                             )
                             db.upsert_finding(
-                                project_id, "SPECTRE-AI-Security", f"Unpinned or Publicly Bound MCP Server Config ({s_name})",
+                                project_id, "DEADHAND-AI-Security", f"Unpinned or Publicly Bound MCP Server Config ({s_name})",
                                 "AI Supply-Chain / MCP Misconfiguration", "High", 7.8, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N",
                                 "CWE-829", "LLM03:2025 - Supply Chain Vulnerabilities", str(fp),
                                 f"mcpServers.{s_name}: {safe_joined[:120]}",
@@ -469,7 +469,7 @@ def audit_ai_code_and_mcp_configs(
                                 and not any(dm in ev_s.lower() for dm in _DUMMY_MARKERS)
                             ):
                                 db.upsert_finding(
-                                    project_id, "SPECTRE-AI-Security", f"Hardcoded Secret in MCP Server Environment ({s_name}:{ek_s})",
+                                    project_id, "DEADHAND-AI-Security", f"Hardcoded Secret in MCP Server Environment ({s_name}:{ek_s})",
                                     "AI Credential Exposure", "High", 8.2, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                                     "CWE-798", "LLM06:2025 - Sensitive Information Disclosure", str(fp),
                                     f"mcpServers.{s_name}.env.{ek_s} contains cleartext credential ({len(ev_s)} chars)",
@@ -480,7 +480,7 @@ def audit_ai_code_and_mcp_configs(
                                 hits += 1
             for b_title, b_sev, b_cvss, b_cwe, b_rem in audit_baas_and_rag_configs(fp.name, txt):
                 db.upsert_finding(
-                    project_id, "SPECTRE-AI-Security", b_title,
+                    project_id, "DEADHAND-AI-Security", b_title,
                     "BaaS & RAG Vector-Store Security", b_sev, b_cvss,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", b_cwe,
                     "LLM06:2025 - Sensitive Information Disclosure", str(fp),

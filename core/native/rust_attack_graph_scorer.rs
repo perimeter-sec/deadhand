@@ -1,4 +1,4 @@
-// SPECTRE Rust Attack Graph Scorer, 7-Gate Refuting Triage & Taint v2 Kernel (ABI v1000)
+// DEADHAND Rust Attack Graph Scorer, 7-Gate Refuting Triage & Taint v2 Kernel (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Clean-room zero-dependency Rust security verification engine providing:
 //   1. Probabilistic Multi-Hop Attack Graph Scorer with MITRE ATT&CK v15 chain synthesis
@@ -849,49 +849,49 @@ pub fn analyze_taint_flow_v2_json(raw_src: &[u8], lang_tag: &[u8]) -> String {
 pub fn normalize_agent_tag_rs(agent: &str, category: &str, asset: &str) -> String {
     let ag = agent.trim();
     if ag.is_empty() {
-        return "SPECTRE-Web".to_string();
+        return "DEADHAND-Web".to_string();
     }
-    if ag.starts_with("SPECTRE-")
-        && !ag.starts_with("SPECTRE-Agent")
-        && !ag.starts_with("SPECTRE-ACT_")
-        && ag != "SPECTRE-ActiveWeb"
-        && ag != "SPECTRE-SchemaIAM"
-        && ag != "SPECTRE-TLS-Audit"
+    if ag.starts_with("DEADHAND-")
+        && !ag.starts_with("DEADHAND-Agent")
+        && !ag.starts_with("DEADHAND-ACT_")
+        && ag != "DEADHAND-ActiveWeb"
+        && ag != "DEADHAND-SchemaIAM"
+        && ag != "DEADHAND-TLS-Audit"
     {
         return ag.to_string();
     }
-    if ag == "SPECTRE-ActiveWeb" {
-        return "SPECTRE-Web".to_string();
+    if ag == "DEADHAND-ActiveWeb" {
+        return "DEADHAND-Web".to_string();
     }
-    if ag == "SPECTRE-SchemaIAM" {
-        return "SPECTRE-Schema".to_string();
+    if ag == "DEADHAND-SchemaIAM" {
+        return "DEADHAND-Schema".to_string();
     }
-    if ag == "SPECTRE-TLS-Audit" {
-        return "SPECTRE-Protocol".to_string();
+    if ag == "DEADHAND-TLS-Audit" {
+        return "DEADHAND-Protocol".to_string();
     }
-    if ag.starts_with("SPECTRE-ACT_") {
+    if ag.starts_with("DEADHAND-ACT_") {
         return if category.contains("r1_") {
-            "SPECTRE-Recon".to_string()
+            "DEADHAND-Recon".to_string()
         } else {
-            "SPECTRE-Web".to_string()
+            "DEADHAND-Web".to_string()
         };
     }
     let ag_u = ag.to_ascii_uppercase();
     let cat_u = category.to_ascii_uppercase();
     if ag_u.contains("CICD") || cat_u.contains("CI/CD") || cat_u.contains("WORKFLOW") {
-        return "SPECTRE-CICD".to_string();
+        return "DEADHAND-CICD".to_string();
     }
     if ag_u.contains("AI-") || ag_u.contains("AI ") || cat_u.contains("AI/") || cat_u.contains("LLM") || cat_u.contains("MCP") {
-        return "SPECTRE-AI-Security".to_string();
+        return "DEADHAND-AI-Security".to_string();
     }
     if ag_u.contains("IAC") || cat_u.contains("IAC") || cat_u.contains("CONTAINER") {
-        return "SPECTRE-IaC".to_string();
+        return "DEADHAND-IaC".to_string();
     }
     if ag_u.contains("SCA") || cat_u.contains("SCA") || cat_u.contains("SUPPLY") {
-        return "SPECTRE-SCA".to_string();
+        return "DEADHAND-SCA".to_string();
     }
     if ag_u.contains("SAST") || cat_u.contains("SAST") {
-        return "SPECTRE-SAST".to_string();
+        return "DEADHAND-SAST".to_string();
     }
     if ag_u.contains("SOCKET")
         || ag_u.contains("NETWORKAUDIT")
@@ -899,21 +899,21 @@ pub fn normalize_agent_tag_rs(agent: &str, category: &str, asset: &str) -> Strin
         || cat_u.contains("DATABASE")
         || asset.contains(":22")
     {
-        return "SPECTRE-Socket-NVT".to_string();
+        return "DEADHAND-Socket-NVT".to_string();
     }
     if ag_u.contains("TLS") || ag_u.contains("CACHE") {
-        return "SPECTRE-Protocol".to_string();
+        return "DEADHAND-Protocol".to_string();
     }
     if ag_u.contains("CORS") {
-        return "SPECTRE-Origin".to_string();
+        return "DEADHAND-Origin".to_string();
     }
     if ag_u.contains("BOLA") || ag_u.contains("AUTHZ") || ag_u.contains("JWT") {
-        return "SPECTRE-Schema".to_string();
+        return "DEADHAND-Schema".to_string();
     }
-    if ag.starts_with("Agent-1") || ag.starts_with("SPECTRE-Agent1") {
-        return "SPECTRE-Recon".to_string();
+    if ag.starts_with("Agent-1") || ag.starts_with("DEADHAND-Agent1") {
+        return "DEADHAND-Recon".to_string();
     }
-    "SPECTRE-Web".to_string()
+    "DEADHAND-Web".to_string()
 }
 
 pub fn normalize_confidence_and_qod_rs(confidence: &str) -> (String, i32) {
@@ -1401,20 +1401,20 @@ mod tests {
 
     #[test]
     fn test_canonicalize_finding_ingest_funnel() {
-        let csrf_ck = "SPECTRE-Web\tInsecure Cookie Flags (csrftoken)\tSession Security\tLow\t3.1\tCWE-614\thttps://app.example.org\tSet-Cookie: csrftoken=abc; Path=/\tMissing flags\tHigh";
+        let csrf_ck = "DEADHAND-Web\tInsecure Cookie Flags (csrftoken)\tSession Security\tLow\t3.1\tCWE-614\thttps://app.example.org\tSet-Cookie: csrftoken=abc; Path=/\tMissing flags\tHigh";
         assert!(canonicalize_finding_tsv_json(csrf_ck).contains("\"verdict\":\"DROP\""));
 
         let httponly_ck = "Agent-2\tInsecure Cookie Flags (sid)\tSession Security\tLow\t3.1\tCWE-614\thttps://app.example.org\tSet-Cookie: sid=xyz; Path=/; HttpOnly\tOld rc\tHigh";
         let res_ck = canonicalize_finding_tsv_json(httponly_ck);
         assert!(res_ck.contains("\"verdict\":\"KEEP\""));
-        assert!(res_ck.contains("\"agent\":\"SPECTRE-Web\""));
+        assert!(res_ck.contains("\"agent\":\"DEADHAND-Web\""));
         assert!(res_ck.contains("HttpOnly mavjud"));
         assert!(res_ck.contains("\"qod_score\":90"));
 
-        let port_403 = "SPECTRE-Recon\tExposed Web Interface on Non-Standard Port (:8443)\tSurface\tLow\t3.7\tCWE-200\thttps://app.example.org:8443\tHTTP 403 | Title: '403 Forbidden'\tRC\tHigh";
+        let port_403 = "DEADHAND-Recon\tExposed Web Interface on Non-Standard Port (:8443)\tSurface\tLow\t3.7\tCWE-200\thttps://app.example.org:8443\tHTTP 403 | Title: '403 Forbidden'\tRC\tHigh";
         assert!(canonicalize_finding_tsv_json(port_403).contains("\"verdict\":\"DROP\""));
 
-        let prom_ok = "SPECTRE-Socket-NVT\tPrometheus Node Exporter Metrics Exposed (:9100)\tTelemetry\tMedium\t5.3\tCWE-200\thttps://node.example.org:9100/metrics\tHELP go_gc_duration_seconds\tRC\tConfirmed-PoC";
+        let prom_ok = "DEADHAND-Socket-NVT\tPrometheus Node Exporter Metrics Exposed (:9100)\tTelemetry\tMedium\t5.3\tCWE-200\thttps://node.example.org:9100/metrics\tHELP go_gc_duration_seconds\tRC\tConfirmed-PoC";
         let res_prom = canonicalize_finding_tsv_json(prom_ok);
         assert!(res_prom.contains("\"rule_id\":\"SEM_NODE_EXPORTER_9100\""));
         assert!(res_prom.contains("\"canonical_host\":\"node.example.org:9100\""));

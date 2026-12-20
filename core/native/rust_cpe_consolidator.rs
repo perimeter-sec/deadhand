@@ -1,4 +1,4 @@
-// SPECTRE Rust Zero-Request CPE 2.3 Consolidator & 7-Gate Evidence Verifier
+// DEADHAND Rust Zero-Request CPE 2.3 Consolidator & 7-Gate Evidence Verifier
 // SPDX-License-Identifier: MIT
 // Normalizes passive/active HTTP headers, socket banners, and tech hints into NIST CPE 2.3
 // URIs and evaluates version boundaries against Clean-Room NVD/OSV ranges with 0 extra packets.

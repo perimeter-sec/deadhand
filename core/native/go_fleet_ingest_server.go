@@ -1,4 +1,4 @@
-// SPECTRE Central Pure-Go mTLS 1.3 + Ed25519 CRL Fleet Ingestion Receiver (ABI=1000)
+// DEADHAND Central Pure-Go mTLS 1.3 + Ed25519 CRL Fleet Ingestion Receiver (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Enforces TLS 1.3 mutual certificate authentication, instant CRL serial/fingerprint revocation,
 // 2-phase SHA-256 delta heartbeat deduplication, and RFC 8878 zstd inventory stream decoding.
@@ -650,7 +650,7 @@ func generateEd25519TestPkiGo() (caPool *x509.CertPool, srvCert tls.Certificate,
 	}
 	caTpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(100),
-		Subject:               pkix.Name{CommonName: "SPECTRE-SelfTest-CA"},
+		Subject:               pkix.Name{CommonName: "DEADHAND-SelfTest-CA"},
 		NotBefore:             now.Add(-time.Hour),
 		NotAfter:              now.Add(24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,

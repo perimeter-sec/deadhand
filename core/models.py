@@ -1,5 +1,5 @@
 """
-SPECTRE — Strict Database Schema Contracts & Typed Models
+DEADHAND — Strict Database Schema Contracts & Typed Models
 =========================================================
 Single source of truth for all SQLite table column names and bundle keys.
 Prevents invalid dictionary keys across reconnaissance and audit modules.
@@ -327,14 +327,14 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
                     pass
                 if not os.access(sub_pf, os.W_OK):
                     return False
-            probe_pf = cand_root / "workspaces" / ".spectre_rw_probe"
+            probe_pf = cand_root / "workspaces" / ".deadhand_rw_probe"
             _atomic_write_nofollow_runtime(probe_pf, b"ok")
             return True
         except OSError:
             return False
 
     xdg_base = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
-    runtime_root = xdg_base / "spectre-recon"
+    runtime_root = xdg_base / "deadhand"
     if not _try_prepare_runtime_root(runtime_root, require_owner_uid=False):
         uid_tag = str(os.getuid()) if hasattr(os, "getuid") else "user"
         rt_env = os.environ.get("XDG_RUNTIME_DIR") or ""
@@ -342,7 +342,7 @@ def resolve_writable_runtime_dir(base_dir: "os.PathLike[str] | str") -> "Path":
         fallback_bases.append(Path(tempfile.gettempdir()))
         selected: Path | None = None
         for fb_base in fallback_bases:
-            cand_fb = fb_base / f"spectre-recon-runtime-{uid_tag}"
+            cand_fb = fb_base / f"deadhand-runtime-{uid_tag}"
             if _try_prepare_runtime_root(cand_fb, require_owner_uid=True):
                 selected = cand_fb
                 break
@@ -397,8 +397,8 @@ def resolve_default_state_db_path(runtime_dir: "os.PathLike[str] | str") -> "Pat
     from pathlib import Path
 
     ws_dir = Path(runtime_dir).resolve() / "workspaces"
-    canonical_db = ws_dir / "spectre_state.db"
-    legacy_db = ws_dir / "apex_state.db"
+    canonical_db = ws_dir / "deadhand_state.db"
+    legacy_db = ws_dir / "deadhand_legacy_state.db"
     if canonical_db.exists() and not canonical_db.is_symlink():
         return canonical_db
     if (

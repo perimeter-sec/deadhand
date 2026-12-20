@@ -1,4 +1,4 @@
-// SPECTRE Native Go Clean-Room Vulnerability Stream Indexer (`--sync-feeds`)
+// DEADHAND Native Go Clean-Room Vulnerability Stream Indexer (`--sync-feeds`)
 // SPDX-License-Identifier: MIT
 // Streams 100% legal OpenSSF/Google OSV (CC-BY-4.0) + CISA KEV (17 U.S.C. 105 Public Domain)
 // advisories on disk with O(1) per-entry memory (< 50 MB RSS) into TSV for SQLite B-Tree load.
@@ -451,7 +451,7 @@ func downloadTempZipFileGo(urlStr string, tempDir string) (*os.File, int64, erro
 	if resp.StatusCode != 200 {
 		return nil, 0, fmt.Errorf("status %d", resp.StatusCode)
 	}
-	tmpF, err := os.CreateTemp(tempDir, ".spectre_osv_*.zip")
+	tmpF, err := os.CreateTemp(tempDir, ".deadhand_osv_*.zip")
 	if err != nil {
 		return nil, 0, err
 	}
@@ -667,7 +667,7 @@ func isSupportedDistroEcoGo(eco string) (bool, bool) {
 
 // ParseEnterpriseDistroOvalOrVuxmlRowsGo parses FreeBSD VuXML (<vuln><affects><package><name>/<range><lt>)
 // and Red Hat / SUSE / Oracle / Amazon / Debian-DLA OVAL (<definition> + <criterion comment="... less than ...">)
-// into canonical 15-column SPECTRE clean-room TSV rows.
+// into canonical 15-column DEADHAND clean-room TSV rows.
 func ParseEnterpriseDistroOvalOrVuxmlRowsGo(eco string, xmlBytes []byte) []string {
 	dec := xml.NewDecoder(strings.NewReader(string(xmlBytes)))
 	var rows []string
@@ -993,7 +993,7 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 	if err := os.MkdirAll(filepath.Dir(outTsvPath), 0o755); err != nil {
 		return nil, err
 	}
-	outF, err := os.CreateTemp(filepath.Dir(outTsvPath), ".spectre_cleanroom_*.tsv.tmp")
+	outF, err := os.CreateTemp(filepath.Dir(outTsvPath), ".deadhand_cleanroom_*.tsv.tmp")
 	if err != nil {
 		return nil, err
 	}
@@ -1013,7 +1013,7 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 		_, _ = fmt.Fprintf(bw, "%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\t%d\tUnknown\t0.65\t%s\t%s\t%s\n",
 			r.ID, r.Vendor, r.Product, r.CPE23, r.MinVer, r.MaxVer, r.CVSS, r.Severity, r.CWE, r.IsKEV,
 			cleanTsvFieldGo(r.Summary, 240), cleanTsvFieldGo(r.Remediation, 200), r.SPDX)
-		ecoCounts["SPECTRE-Cleanroom-Seed"]++
+		ecoCounts["DEADHAND-Cleanroom-Seed"]++
 		total++
 	}
 
@@ -1132,7 +1132,7 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 		return nil, err
 	}
 	shaHex := hex.EncodeToString(hasher.Sum(nil))
-	if mf, mErr := os.CreateTemp(filepath.Dir(manifestPath), ".spectre_manifest_*.sha256.tmp"); mErr == nil {
+	if mf, mErr := os.CreateTemp(filepath.Dir(manifestPath), ".deadhand_manifest_*.sha256.tmp"); mErr == nil {
 		mTmp := mf.Name()
 		_, wErr := mf.WriteString(fmt.Sprintf("%s  %s\n", shaHex, filepath.Base(outTsvPath)))
 		sErr := mf.Sync()

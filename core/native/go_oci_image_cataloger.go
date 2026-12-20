@@ -1,4 +1,4 @@
-// SPECTRE Extraction-Free Pure-Go OCI & Docker Image Archive Layered LSC/SBOM Cataloger (ABI=1000)
+// DEADHAND Extraction-Free Pure-Go OCI & Docker Image Archive Layered LSC/SBOM Cataloger (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -19,12 +19,12 @@ import (
 	"strings"
 )
 
-type OciArchiveInspectReqGo struct {
+type OciArchiveIndeadhandqGo struct {
 	ArchivePath string `json:"archive_path"`
 	MaxBytes    int64  `json:"max_bytes,omitempty"`
 }
 
-type OciArchiveInspectReportGo struct {
+type OciArchiveIndeadhandportGo struct {
 	ABI               int                     `json:"abi"`
 	OK                bool                    `json:"ok"`
 	Error             string                  `json:"error,omitempty"`
@@ -549,8 +549,8 @@ func isRootContainerUserGo(u string) bool {
 	return false
 }
 
-func InspectOciArchiveFromBytesGo(archiveRaw []byte, labelPath string) OciArchiveInspectReportGo {
-	rep := OciArchiveInspectReportGo{
+func InspectOciArchiveFromBytesGo(archiveRaw []byte, labelPath string) OciArchiveIndeadhandportGo {
+	rep := OciArchiveIndeadhandportGo{
 		ABI:         1000,
 		OK:          false,
 		ArchivePath: labelPath,
@@ -702,7 +702,7 @@ func InspectOciArchiveFromBytesGo(archiveRaw []byte, labelPath string) OciArchiv
 	return rep
 }
 
-func finalizeOciVfsInventoryGo(vfs map[string][]byte, rep *OciArchiveInspectReportGo) {
+func finalizeOciVfsInventoryGo(vfs map[string][]byte, rep *OciArchiveIndeadhandportGo) {
 	if rawOs, ok := vfs["etc/os-release"]; ok && len(rawOs) > 0 {
 		rep.OsRelease = string(rawOs)
 	} else if rawUsrOs, uOk := vfs["usr/lib/os-release"]; uOk && len(rawUsrOs) > 0 {
@@ -818,17 +818,17 @@ func expectedDigestForOuterLayerPathGo(lp string) string {
 	return ""
 }
 
-func inspectSeekableTarOciArchiveGo(f *os.File, fileSize int64, labelPath string) (OciArchiveInspectReportGo, bool) {
+func inspectSeekableTarOciArchiveGo(f *os.File, fileSize int64, labelPath string) (OciArchiveIndeadhandportGo, bool) {
 	var magic [4]byte
 	if n, err := f.ReadAt(magic[:], 0); err != nil || n < 4 {
-		return OciArchiveInspectReportGo{}, false
+		return OciArchiveIndeadhandportGo{}, false
 	}
 	if (magic[0] == 0x1f && magic[1] == 0x8b) ||
 		(magic[0] == 0x28 && magic[1] == 0xb5 && magic[2] == 0x2f && magic[3] == 0xfd) {
-		return OciArchiveInspectReportGo{}, false
+		return OciArchiveIndeadhandportGo{}, false
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return OciArchiveInspectReportGo{}, false
+		return OciArchiveIndeadhandportGo{}, false
 	}
 	smallMeta := make(map[string][]byte, 16)
 	tr := tar.NewReader(f)
@@ -841,11 +841,11 @@ func inspectSeekableTarOciArchiveGo(f *os.File, fileSize int64, labelPath string
 			break
 		}
 		if hErr != nil {
-			return OciArchiveInspectReportGo{}, false
+			return OciArchiveIndeadhandportGo{}, false
 		}
 		hdrCnt++
 		if hdrCnt > 8192 {
-			return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: labelPath, Error: "outer_tar_entries_exceeded"}, true
+			return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, ArchivePath: labelPath, Error: "outer_tar_entries_exceeded"}, true
 		}
 		clean := normalizeTarRelPathGo(hdr.Name)
 		if clean == "" || (hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA) {
@@ -895,17 +895,17 @@ func inspectSeekableTarOciArchiveGo(f *os.File, fileSize int64, labelPath string
 		}
 	}
 	if len(layerPaths) == 0 {
-		return OciArchiveInspectReportGo{}, false
+		return OciArchiveIndeadhandportGo{}, false
 	}
 	if len(layerPaths) > 32 {
 		layerPaths = layerPaths[:32]
 	}
-	rep := OciArchiveInspectReportGo{ABI: 1000, ArchivePath: labelPath}
+	rep := OciArchiveIndeadhandportGo{ABI: 1000, ArchivePath: labelPath}
 	vfs := make(map[string][]byte)
 	const maxLayerEntry = 8 * 1024 * 1024
 	for _, lp := range layerPaths {
 		if _, err := f.Seek(0, io.SeekStart); err != nil {
-			return OciArchiveInspectReportGo{}, false
+			return OciArchiveIndeadhandportGo{}, false
 		}
 		trL := tar.NewReader(f)
 		for {
@@ -966,32 +966,32 @@ func inspectSeekableTarOciArchiveGo(f *os.File, fileSize int64, labelPath string
 	return rep, true
 }
 
-func InspectOciArchiveGo(req OciArchiveInspectReqGo) OciArchiveInspectReportGo {
+func InspectOciArchiveGo(req OciArchiveIndeadhandqGo) OciArchiveIndeadhandportGo {
 	cleanPath := strings.TrimSpace(req.ArchivePath)
 	if strings.HasPrefix(strings.ToLower(cleanPath), "oci://") {
 		cleanPath = strings.TrimSpace(cleanPath[6:])
 	}
 	if cleanPath == "" {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, Error: "missing_archive_path", RunsAsRoot: false}
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, Error: "missing_archive_path", RunsAsRoot: false}
 	}
 	fi, err := os.Lstat(cleanPath)
 	if err != nil || !fi.Mode().IsRegular() {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_not_regular_file", RunsAsRoot: false}
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_not_regular_file", RunsAsRoot: false}
 	}
 	maxB := req.MaxBytes
 	if maxB <= 0 || maxB > 2048*1024*1024 {
 		maxB = 1024 * 1024 * 1024
 	}
 	if fi.Size() > maxB {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_exceeds_max_bytes", RunsAsRoot: false}
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_exceeds_max_bytes", RunsAsRoot: false}
 	}
 	f, oErr := os.Open(cleanPath)
 	if oErr != nil {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_open_failed", RunsAsRoot: false}
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_open_failed", RunsAsRoot: false}
 	}
 	defer f.Close()
 	if fSt, sErr := f.Stat(); sErr != nil || !os.SameFile(fi, fSt) || !fSt.Mode().IsRegular() {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_identity_changed", RunsAsRoot: false}
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_identity_changed", RunsAsRoot: false}
 	}
 	if fi.Size() > 2*1024*1024 {
 		if streamedRep, handled := inspectSeekableTarOciArchiveGo(f, fi.Size(), cleanPath); handled {
@@ -1001,7 +1001,7 @@ func InspectOciArchiveGo(req OciArchiveInspectReqGo) OciArchiveInspectReportGo {
 	}
 	const maxInMemArchiveBytes = int64(64 * 1024 * 1024)
 	if fi.Size() > maxInMemArchiveBytes {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "compressed_archive_exceeds_inmem_rss_cap", RunsAsRoot: false}
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "compressed_archive_exceeds_inmem_rss_cap", RunsAsRoot: false}
 	}
 	inMemCap := maxB
 	if inMemCap > maxInMemArchiveBytes {
@@ -1009,26 +1009,26 @@ func InspectOciArchiveGo(req OciArchiveInspectReqGo) OciArchiveInspectReportGo {
 	}
 	raw, rErr := io.ReadAll(io.LimitReader(f, inMemCap+1))
 	if rErr != nil {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_read_failed", RunsAsRoot: false}
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_read_failed", RunsAsRoot: false}
 	}
 	if int64(len(raw)) > inMemCap {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_exceeds_max_bytes", RunsAsRoot: false}
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, ArchivePath: cleanPath, Error: "archive_exceeds_max_bytes", RunsAsRoot: false}
 	}
 	return InspectOciArchiveFromBytesGo(raw, cleanPath)
 }
 
-func InspectOciArchiveFromJsonBytesGo(raw []byte) (OciArchiveInspectReportGo, error) {
-	var req OciArchiveInspectReqGo
+func InspectOciArchiveFromJsonBytesGo(raw []byte) (OciArchiveIndeadhandportGo, error) {
+	var req OciArchiveIndeadhandqGo
 	if err := json.Unmarshal(raw, &req); err != nil {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, Error: "invalid_json"}, err
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, Error: "invalid_json"}, err
 	}
 	return InspectOciArchiveGo(req), nil
 }
 
-func InspectOciArchiveFromFileGo(jsonPath string) (OciArchiveInspectReportGo, error) {
+func InspectOciArchiveFromFileGo(jsonPath string) (OciArchiveIndeadhandportGo, error) {
 	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, Error: "read_failed"}, err
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, Error: "read_failed"}, err
 	}
 	return InspectOciArchiveFromJsonBytesGo(raw)
 }

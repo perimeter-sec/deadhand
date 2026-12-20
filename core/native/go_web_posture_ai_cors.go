@@ -1,4 +1,4 @@
-// SPECTRE Native Go AI/LLM Posture & CORS Header Diagnostics (ABI=1000)
+// DEADHAND Native Go AI/LLM Posture & CORS Header Diagnostics (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -90,11 +90,11 @@ func (e *webPostureBatchEngine) runAiLlmChecksForTargetGo(_ WebPostureTargetGo, 
 	origin := pu.Scheme + "://" + pu.Host
 	netloc := pu.Host
 
-	stB1, hdrB1, bB1 := e.fetchGo(false, "GET", origin+"/spectre_ai_baseline_9918.json", nil, nil, 32768)
+	stB1, hdrB1, bB1 := e.fetchGo(false, "GET", origin+"/deadhand_ai_baseline_9918.json", nil, nil, 32768)
 	if stB1 == 0 {
 		return
 	}
-	stB2, hdrB2, bB2 := e.fetchGo(false, "GET", origin+"/spectre_ai_baseline_7742.json", nil, nil, 32768)
+	stB2, hdrB2, bB2 := e.fetchGo(false, "GET", origin+"/deadhand_ai_baseline_7742.json", nil, nil, 32768)
 	_, normB1 := parseSafeJsonRespGo(stB1, hdrB1, bB1)
 	_, normB2 := parseSafeJsonRespGo(stB2, hdrB2, bB2)
 	isBaseJson := func(norm string) bool {
@@ -102,7 +102,7 @@ func (e *webPostureBatchEngine) runAiLlmChecksForTargetGo(_ WebPostureTargetGo, 
 	}
 	emitAI := func(title, cat, sev string, score float64, vec, cwe, owasp, asset, ev, rc, rem string) {
 		e.addFindingGo(WebPostureFindingGo{
-			Agent:       "SPECTRE-AI-Security",
+			Agent:       "DEADHAND-AI-Security",
 			Title:       title,
 			Category:    cat,
 			Severity:    sev,
@@ -387,7 +387,7 @@ func (e *webPostureBatchEngine) runCorsChecksForTargetGo(baseURL string, hd *Web
 				stC, len(trimB), acao, acac,
 			)
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Origin",
+				Agent:       "DEADHAND-Origin",
 				Title:       fmt.Sprintf("[CONFIRMED] Arbitrary CORS Origin Reflection (%s)", baseURL),
 				Category:    "CORS Origin Reflection",
 				Severity:    sev,

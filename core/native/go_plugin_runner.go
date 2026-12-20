@@ -1,4 +1,4 @@
-// SPECTRE Native Go Request-Clustered Declarative YAML Plugin Runner (plugins/*.yaml)
+// DEADHAND Native Go Request-Clustered Declarative YAML Plugin Runner (plugins/*.yaml)
 // SPDX-License-Identifier: MIT
 // Features: Lexical indentation/quote/block-scalar YAML parser, KB Pre-Flight Gating,
 // Structural-Hash Dual-Baseline Calibration, Regex/Header Matchers, and HTTP Clustering.
@@ -1122,7 +1122,7 @@ func RunClusteredYamlPluginsGo(
 		if rerr != nil {
 			return 0, nil, ""
 		}
-		req.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
+		req.Header.Set("User-Agent", "DEADHAND-Audit/0.1.0")
 		for hk, hv := range extraHdrs {
 			hkTrim := strings.TrimSpace(hk)
 			if hkTrim != "" && !strings.EqualFold(hkTrim, "Proxy-Authorization") {
@@ -1141,7 +1141,7 @@ func RunClusteredYamlPluginsGo(
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 131072))
 		return resp.StatusCode, resp.Header, string(b)
 	}
-	bCode1, _, bBody1 := fetchOnce("GET", "/.spectre-baseline-a91f82", nil)
+	bCode1, _, bBody1 := fetchOnce("GET", "/.deadhand-baseline-a91f82", nil)
 	if bCode1 == 0 {
 		return &YamlPluginRunReport{
 			ABI:              1000,
@@ -1151,7 +1151,7 @@ func RunClusteredYamlPluginsGo(
 			Findings:         findings,
 		}, nil
 	}
-	_, _, bBody2 := fetchOnce("GET", "/.spectre-baseline-b73c41", nil)
+	_, _, bBody2 := fetchOnce("GET", "/.deadhand-baseline-b73c41", nil)
 	bp := buildBaselineProfileGo(bCode1, bBody1, bBody2)
 
 	var mu sync.Mutex
@@ -1748,7 +1748,7 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 			if rerr != nil {
 				return 0, nil, ""
 			}
-			httpReq.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
+			httpReq.Header.Set("User-Agent", "DEADHAND-Audit/0.1.0")
 			for ek, ev := range req.ExtraHeaders {
 				ekTrim := strings.TrimSpace(ek)
 				if ekTrim != "" && ev != "" && !strings.EqualFold(ekTrim, "Proxy-Authorization") {
@@ -1800,11 +1800,11 @@ func RunClusteredNvtBatchGo(req *NvtBatchRequestGo) (*NvtBatchReportGo, error) {
 			b, _ := io.ReadAll(io.LimitReader(resp.Body, 65536))
 			return resp.StatusCode, resp.Header, string(b)
 		}
-		bCode1, _, bBody1 := fetchCluster("GET", "/.spectre-baseline-a91f82", nil)
+		bCode1, _, bBody1 := fetchCluster("GET", "/.deadhand-baseline-a91f82", nil)
 		if bCode1 == 0 {
 			return
 		}
-		_, _, bBody2 := fetchCluster("GET", "/.spectre-baseline-b73c41", nil)
+		_, _, bBody2 := fetchCluster("GET", "/.deadhand-baseline-b73c41", nil)
 		bp := buildBaselineProfileGo(bCode1, bBody1, bBody2)
 
 		var consecErr atomic.Int32

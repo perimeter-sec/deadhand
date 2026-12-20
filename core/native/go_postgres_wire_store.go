@@ -1,4 +1,4 @@
-// SPECTRE Bosqich 6: Pure-Go PostgreSQL v3 Wire Protocol Driver (`CGO_ENABLED=0`)
+// DEADHAND Bosqich 6: Pure-Go PostgreSQL v3 Wire Protocol Driver (`CGO_ENABLED=0`)
 // Implements SSLRequest -> TLS 1.3 upgrade, StartupMessage v3.0 (196608),
 // RFC 5802 / RFC 7677 SCRAM-SHA-256 mutual SASL authentication with server-signature verification,
 // pg_try_advisory_lock / pg_advisory_unlock multi-writer coordination, and Simple Query execution.
@@ -454,7 +454,7 @@ func DialPostgresWireGo(cfg PgDsnConfigGo, insecureSkipVerify bool) (*PgWireConn
 	for _, kv := range [][2]string{
 		{"user", cfg.User},
 		{"database", cfg.Database},
-		{"application_name", "spectre_enterprise_ha"},
+		{"application_name", "deadhand_enterprise_ha"},
 		{"client_encoding", "UTF8"},
 	} {
 		startup.WriteString(kv[0])
@@ -616,8 +616,8 @@ func (p *PgWireConnGo) ReleaseAdvisoryLockGo(lockKey int64) (bool, error) {
 	return false, nil
 }
 
-const spectrePgBootstrapDDLGo = `
-CREATE TABLE IF NOT EXISTS spectre_ha_kv_bundles (
+const deadhandPgBootstrapDDLGo = `
+CREATE TABLE IF NOT EXISTS deadhand_ha_kv_bundles (
     project_id BIGINT PRIMARY KEY,
     project_name TEXT NOT NULL,
     primary_target TEXT NOT NULL,
@@ -625,7 +625,7 @@ CREATE TABLE IF NOT EXISTS spectre_ha_kv_bundles (
     bundle_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS spectre_ha_state_store (
+CREATE TABLE IF NOT EXISTS deadhand_ha_state_store (
     row_key TEXT PRIMARY KEY,
     payload_b64 TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -724,14 +724,14 @@ func RunPostgresWireRpcGo(req PostgresWireRpcReqGo) PostgresWireRpcRespGo {
 
 	switch act {
 	case "ping_and_init":
-		if _, err := pg.SimpleQueryGo(spectrePgBootstrapDDLGo, 6000); err != nil {
+		if _, err := pg.SimpleQueryGo(deadhandPgBootstrapDDLGo, 6000); err != nil {
 			resp.Error = err.Error()
 			return resp
 		}
 		resp.OK = true
 		return resp
 	case "upsert_state_batch":
-		if _, err := pg.SimpleQueryGo(spectrePgBootstrapDDLGo, 6000); err != nil {
+		if _, err := pg.SimpleQueryGo(deadhandPgBootstrapDDLGo, 6000); err != nil {
 			resp.Error = err.Error()
 			return resp
 		}
@@ -770,7 +770,7 @@ func RunPostgresWireRpcGo(req PostgresWireRpcReqGo) PostgresWireRpcRespGo {
 				return resp
 			}
 			sqlBatch.WriteString(fmt.Sprintf(
-				"INSERT INTO spectre_ha_state_store (row_key, payload_b64, updated_at) VALUES ('%s', '%s', '%s') "+
+				"INSERT INTO deadhand_ha_state_store (row_key, payload_b64, updated_at) VALUES ('%s', '%s', '%s') "+
 					"ON CONFLICT (row_key) DO UPDATE SET payload_b64 = EXCLUDED.payload_b64, updated_at = EXCLUDED.updated_at;\n",
 				rk, pb, tsUTC,
 			))
@@ -783,11 +783,11 @@ func RunPostgresWireRpcGo(req PostgresWireRpcReqGo) PostgresWireRpcRespGo {
 		resp.OK = true
 		return resp
 	case "load_all_state":
-		if _, err := pg.SimpleQueryGo(spectrePgBootstrapDDLGo, 6000); err != nil {
+		if _, err := pg.SimpleQueryGo(deadhandPgBootstrapDDLGo, 6000); err != nil {
 			resp.Error = err.Error()
 			return resp
 		}
-		qr, err := pg.SimpleQueryGo("SELECT row_key, payload_b64 FROM spectre_ha_state_store ORDER BY row_key ASC;", 12000)
+		qr, err := pg.SimpleQueryGo("SELECT row_key, payload_b64 FROM deadhand_ha_state_store ORDER BY row_key ASC;", 12000)
 		if err != nil {
 			resp.Error = err.Error()
 			return resp

@@ -1,6 +1,6 @@
-# THIRD-PARTY OPEN DATA & SOFTWARE LICENSES (`SPECTRE v0.1.0+`)
+# THIRD-PARTY OPEN DATA & SOFTWARE LICENSES (`DEADHAND v0.1.0+`)
 
-SPECTRE (`spectre-recon`) strictly enforces clean-room engineering and open-data copyright compliance. Every offline threat-intelligence table, wordlist, domain suffix registry, hardware vendor prefix table, and declarative NVT template distributed with or compiled by SPECTRE originates exclusively from **U.S. Government Public Domain (`17 U.S.C. § 105`)**, **MIT**, **Apache-2.0**, **CC-BY-4.0**, **MPL-2.0**, **Public Standards Registries**, or **100% SPECTRE Clean-Room Original IP**.
+DEADHAND (`deadhand`) strictly enforces clean-room engineering and open-data copyright compliance. Every offline threat-intelligence table, wordlist, domain suffix registry, hardware vendor prefix table, and declarative NVT template distributed with or compiled by DEADHAND originates exclusively from **U.S. Government Public Domain (`17 U.S.C. § 105`)**, **MIT**, **Apache-2.0**, **CC-BY-4.0**, **MPL-2.0**, **Public Standards Registries**, or **100% DEADHAND Clean-Room Original IP**.
 
 Zero (`0`) files or code fragments from GPLv2/GPLv3 `.nasl` feeds, proprietary commercial vulnerability feeds, Nmap Public Source License (`NPSL`) data files (`nmap-service-probes`, `nmap-os-db`), or restricted commercial GeoIP databases are included.
 
@@ -54,7 +54,7 @@ SOFTWARE.
 ## 4. Mozilla Public Suffix List (`public_suffix_list.dat`)
 - **Source:** Mozilla Foundation (`https://publicsuffix.org/list/public_suffix_list.dat`, `/usr/share/publicsuffix/public_suffix_list.dat`)
 - **SPDX Identifier:** `MPL-2.0`
-- **Notice:** This data form is subject to the terms of the Mozilla Public License, v. 2.0. A copy of the MPL v2.0 is available at `https://mozilla.org/MPL/2.0/`. SPECTRE compiles unmodified suffix tokens into `intel/spectre_intel.db` without altering MPL-covered source files.
+- **Notice:** This data form is subject to the terms of the Mozilla Public License, v. 2.0. A copy of the MPL v2.0 is available at `https://mozilla.org/MPL/2.0/`. DEADHAND compiles unmodified suffix tokens into `intel/deadhand_intel.db` without altering MPL-covered source files.
 
 ---
 
@@ -65,9 +65,9 @@ SOFTWARE.
 
 ---
 
-## 6. SPECTRE Clean-Room Declarative NVT Pack & Technology Fingerprint Catalog
-- **Source:** Authored in clean-room declarative JSON/YAML/Python format by SPECTRE R&D (`core/threat_intel_pack.py`, `config/nvt_catalog.json`, `plugins/*.yaml`)
-- **SPDX Identifier:** `SPECTRE-Clean-Room` (`MIT`)
+## 6. DEADHAND Clean-Room Declarative NVT Pack & Technology Fingerprint Catalog
+- **Source:** Authored in clean-room declarative JSON/YAML/Python format by DEADHAND R&D (`core/threat_intel_pack.py`, `config/nvt_catalog.json`, `plugins/*.yaml`)
+- **SPDX Identifier:** `DEADHAND-Clean-Room` (`MIT`)
 - **Notice:** Synthesized strictly from public CVE identifiers, vendor product names, and HTTP RFC specifications with `key=regex` Host Posture KB pre-flight gating and dual-baseline jitter calibration.
 
 ---
@@ -75,7 +75,7 @@ SOFTWARE.
 ## 7. ProjectDiscovery Nuclei Templates (Defensive Read-Only MIT Subset) & Microsoft MSRC CVRF v3.0 / Vendor OASIS CSAF 2.0
 - **Source:** `https://github.com/projectdiscovery/nuclei-templates` (`SPDX: MIT`) and Microsoft Security Response Center CVRF v3.0 / OASIS CSAF 2.0 Public Security Advisories (`api.msrc.microsoft.com`, `US-Gov-Public-Domain` / factual security patch identifiers).
 - **SPDX Identifier:** `MIT` and `US-Gov-Public-Domain`
-- **Notice:** SPECTRE compiles only non-destructive, read-only (`GET`/`HEAD`) posture and CVE verification templates that pass 5-Persona Soft-200 Decoy Verification into `intel/spectre_intel.db` (`defensive_mit_nvts`) with `HostKB` technology pre-gating.
+- **Notice:** DEADHAND compiles only non-destructive, read-only (`GET`/`HEAD`) posture and CVE verification templates that pass 5-Persona Soft-200 Decoy Verification into `intel/deadhand_intel.db` (`defensive_mit_nvts`) with `HostKB` technology pre-gating.
 - **License Text:**
 
 ```text
@@ -114,4 +114,4 @@ SOFTWARE.
 ## 9. Tree-sitter Incremental Parsing Library & Language Grammars
 - **Source:** `https://github.com/tree-sitter/tree-sitter` and official language grammar repositories (`tree-sitter-python`, `tree-sitter-javascript`, `tree-sitter-typescript`, `tree-sitter-go`, `tree-sitter-java`, `tree-sitter-php`, `tree-sitter-c-sharp`)
 - **SPDX Identifier:** `MIT`
-- **Attribution:** Statically compiled into `libspectre_rust_core` under the MIT License (`Copyright (c) 2018-2025 Max Brunsfeld and Tree-sitter Contributors`).
+- **Attribution:** Statically compiled into `libdeadhand_rust_core` under the MIT License (`Copyright (c) 2018-2025 Max Brunsfeld and Tree-sitter Contributors`).

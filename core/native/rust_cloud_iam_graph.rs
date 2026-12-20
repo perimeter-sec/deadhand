@@ -1,4 +1,4 @@
-// SPECTRE Rust Transitive Cloud IAM Privilege-Escalation Graph & 128-Control CIS CSPM Evaluator (ABI v1000)
+// DEADHAND Rust Transitive Cloud IAM Privilege-Escalation Graph & 128-Control CIS CSPM Evaluator (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Evaluates:
 //   1. 24 Transitive Multi-Hop Cloud IAM Privilege Escalation Paths (14 AWS + 6 GCP + 4 Azure) via BFS closure;

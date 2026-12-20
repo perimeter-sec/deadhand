@@ -1,5 +1,5 @@
 """
-SPECTRE — IAM/OIDC Discovery, OpenAPI Schema Synthesis & DOM Clustering
+DEADHAND — IAM/OIDC Discovery, OpenAPI Schema Synthesis & DOM Clustering
 """
 
 from __future__ import annotations
@@ -104,7 +104,7 @@ def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log
                     cwe_o = "CWE-319" if has_cleartext_oidc else "CWE-200"
                     ct_det = f" | {cleartext_hits[0].get('detail', '')}" if cleartext_hits else ""
                     db.upsert_finding(
-                        project_id, "SPECTRE-Schema (IAM-Mapper)",
+                        project_id, "DEADHAND-Schema (IAM-Mapper)",
                         f"Keycloak / OIDC Realm Configuration Weakness ({realm_name})",
                         "IAM & SSO Architecture", sev_o, cvss_o,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", cwe_o, "A07:2021 - Identification and Authentication Failures",
@@ -115,7 +115,7 @@ def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log
                     )
                 else:
                     db.log_task(
-                        project_id, "SPECTRE-Intel", "keycloak_realm", "COMPLETED", oidc_url,
+                        project_id, "DEADHAND-Intel", "keycloak_realm", "COMPLETED", oidc_url,
                         f"Realm '{realm_name}' | Grants: {', '.join(grants[:5])}",
                     )
                 log_fn(f"  [IAM-MAPPER] Realm '{realm_name}' ({oidc_url}) -> Grants: {', '.join(grants[:5])}")
@@ -247,7 +247,7 @@ def resolve_openapi_schema_refs(db, session, project_id: int, base_url: str, log
                 ]
                 if q_keys:
                     db.upsert_finding(
-                        project_id, "SPECTRE-Schema (OpenAPI-Audit)",
+                        project_id, "DEADHAND-Schema (OpenAPI-Audit)",
                         f"OpenAPI Security Scheme Transmits API Key in URL Query ({', '.join(q_keys[:4])})",
                         "API Credential Exposure", "Medium", 5.3,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-598", "A07:2021 - Identification and Authentication Failures",
@@ -263,7 +263,7 @@ def resolve_openapi_schema_refs(db, session, project_id: int, base_url: str, log
             ]
             if priv_srvs:
                 db.upsert_finding(
-                    project_id, "SPECTRE-Schema (OpenAPI-Audit)",
+                    project_id, "DEADHAND-Schema (OpenAPI-Audit)",
                     f"Internal Network Backend Host Leaked in OpenAPI 'servers' ({len(priv_srvs)} URLs)",
                     "Internal Topology Disclosure", "Low", 3.7,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
@@ -274,7 +274,7 @@ def resolve_openapi_schema_refs(db, session, project_id: int, base_url: str, log
                 )
             for sp_title, sp_sev, sp_cvss, sp_cwe, sp_ev, sp_rem in audit_openapi_spectral_rules(spec):
                 db.upsert_finding(
-                    project_id, "SPECTRE-Schema (OpenAPI-Audit)", sp_title,
+                    project_id, "DEADHAND-Schema (OpenAPI-Audit)", sp_title,
                     "API Schema Security Review", sp_sev, sp_cvss,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", sp_cwe,
                     "A04:2021 - Insecure Design", u, sp_ev,
@@ -322,7 +322,7 @@ def resolve_openapi_schema_refs(db, session, project_id: int, base_url: str, log
                     synthesized += 1
             if unauth_mutations:
                 db.upsert_finding(
-                    project_id, "SPECTRE-Schema (OpenAPI-Audit)",
+                    project_id, "DEADHAND-Schema (OpenAPI-Audit)",
                     f"OpenAPI State-Changing Routes Declared Without Security Scheme ({len(unauth_mutations)} routes)",
                     "API Schema Security Review", "Medium", 5.8,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-306", "A01:2021 - Broken Access Control",
@@ -333,7 +333,7 @@ def resolve_openapi_schema_refs(db, session, project_id: int, base_url: str, log
             if synthesized:
                 db.log_task(
                     project_id,
-                    "SPECTRE-Intel",
+                    "DEADHAND-Intel",
                     "openapi_dto_synth",
                     "COMPLETED",
                     u,
@@ -418,7 +418,7 @@ def cluster_subdomains_by_dom_structure(
             summary += f" | Shared Templates: {' ; '.join(cloned_groups[:4])}"
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "dom_clustering",
             "COMPLETED",
             f"project:{project_id}",
@@ -496,7 +496,7 @@ def predict_and_fetch_webpack_chunks(db, session, project_id: int, base_url: str
     if found_chunks:
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "webpack_lazy_chunks",
             "COMPLETED",
             base_url,
@@ -538,7 +538,7 @@ def mine_i18n_translation_dictionaries(db, session, project_id: int, base_url: s
                     with i18n_lock:
                         discovered_keys.update(local_keys)
                     k_list = sorted(local_keys)
-                    db.log_task(project_id, "SPECTRE-Intel", "i18n_capabilities", "COMPLETED", u, f"Privileged i18n Keys ({len(k_list)}): {', '.join(k_list[:15])}")
+                    db.log_task(project_id, "DEADHAND-Intel", "i18n_capabilities", "COMPLETED", u, f"Privileged i18n Keys ({len(k_list)}): {', '.join(k_list[:15])}")
                     log_fn(f"  [i18n-MINER] {u} -> {len(k_list)} ta ichki funksiya/rol kaliti topildi!")
         except Exception:
             pass
@@ -572,7 +572,7 @@ def fingerprint_load_balancer_and_etag(db, session, project_id: int, base_url: s
                 inode_val = int(parts[0], 16)
                 size_val = int(parts[1], 16)
                 db.upsert_finding(
-                    project_id, "SPECTRE-Schema (ETag-Auditor)",
+                    project_id, "DEADHAND-Schema (ETag-Auditor)",
                     f"Filesystem Inode Disclosed in HTTP ETag Header (Inode: {inode_val})",
                     "Information Disclosure", "Low", 3.1,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
@@ -596,7 +596,7 @@ def harvest_cors_preflight_capabilities(db, session, project_id: int, base_url: 
         if ch_list:
             db.log_task(
                 project_id,
-                "SPECTRE-Intel",
+                "DEADHAND-Intel",
                 "cors_preflight_headers",
                 "COMPLETED",
                 base_url,
@@ -639,7 +639,7 @@ def harvest_cors_preflight_capabilities(db, session, project_id: int, base_url: 
         m_list = sorted(allowed_methods)
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "cors_preflight_headers",
             "COMPLETED",
             base_url,
@@ -675,7 +675,7 @@ def discover_related_sister_domains(db, project_id: int, apex_domain: str, log_f
         s_list = sorted(sister_apexes)
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "sister_domains",
             "COMPLETED",
             apex_domain,
@@ -723,7 +723,7 @@ def audit_graphql_batching_and_suggestions(db, session, project_id: int, base_ur
                 arr = r.json()
                 if isinstance(arr, list) and len(arr) == 3 and all(isinstance(x, dict) and "data" in x for x in arr):
                     db.upsert_finding(
-                        project_id, "SPECTRE-Schema (GraphQL-Audit)",
+                        project_id, "DEADHAND-Schema (GraphQL-Audit)",
                         f"[CONFIRMED] GraphQL Array Query Batching Enabled ({urllib.parse.urlparse(gu).netloc})",
                         "GraphQL Rate-Limit / DoS Posture", "Medium", 5.8,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:L", "CWE-770",
@@ -749,7 +749,7 @@ def audit_discovered_jwt_headers_in_bundle(db, project_id: int, base_url: str) -
         for tok in tok_re.findall(blob)[:4]:
             for title, sev, cvss, cwe in audit_jwt_header_posture(tok, asset_url=base_url):
                 db.upsert_finding(
-                    project_id, "SPECTRE-Schema (JWT-Header)", title,
+                    project_id, "DEADHAND-Schema (JWT-Header)", title,
                     "JWT Header Posture", sev, cvss,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", cwe,
                     "A02:2021 - Cryptographic Failures", base_url,
@@ -784,8 +784,8 @@ def run_schema_iam_suite(agent, project_id: int, apex_domain: str, base_url: str
             proj_done.add("sister_domains")
 
     proj_active = (getattr(agent, "_active_ids_by_proj", None) or {}).get(project_id)
-    allow_openapi = (proj_active is None) or ("spectre_openapi_schema" in proj_active)
-    allow_js_intel = (proj_active is None) or ("spectre_js_ast_intel" in proj_active)
+    allow_openapi = (proj_active is None) or ("deadhand_openapi_schema" in proj_active)
+    allow_js_intel = (proj_active is None) or ("deadhand_js_ast_intel" in proj_active)
 
     run_plugin_safely(db, project_id, "si_iam_keycloak", map_iam_and_keycloak_realms, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
     if allow_openapi:
@@ -799,7 +799,7 @@ def run_schema_iam_suite(agent, project_id: int, apex_domain: str, base_url: str
     run_plugin_safely(db, project_id, "si_cors_preflight", harvest_cors_preflight_capabilities, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     if run_sis:
         run_plugin_safely(db, project_id, "si_sister_domains", discover_related_sister_domains, db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
-    db.log_task(project_id, "SPECTRE-Schema", "schema_iam_suite", "COMPLETED", f"schema_suite {base_url}", f"Executed 8 schema/IAM modules on {base_url}")
+    db.log_task(project_id, "DEADHAND-Schema", "schema_iam_suite", "COMPLETED", f"schema_suite {base_url}", f"Executed 8 schema/IAM modules on {base_url}")
 
 
 

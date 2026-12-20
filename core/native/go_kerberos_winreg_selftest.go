@@ -1,4 +1,4 @@
-// SPECTRE Go Wire Self-Tests #57-#58: Pure-Go Kerberos v5 AES256-CTS SPNEGO (SMB2/WinRM/LDAP),
+// DEADHAND Go Wire Self-Tests #57-#58: Pure-Go Kerberos v5 AES256-CTS SPNEGO (SMB2/WinRM/LDAP),
 // Agentless SMB2 IPC$ \pipe\winreg DCE/RPC [MS-RRP] & PostgreSQL/MySQL/ESXi/Proxmox LSC (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
@@ -253,7 +253,7 @@ func runPureGoKerberosV5SpnegoWireCheckGo() (bool, string) {
 	// 2. AES256-CTS-HMAC-SHA1-96 round-trip & tamper rejection across non-block-aligned payload
 	var testKey [32]byte
 	_, _ = io.ReadFull(rand.Reader, testKey[:])
-	samplePlain := []byte("SPECTRE-KRB5-AES256-CTS-VERIFY-37B!!!")
+	samplePlain := []byte("DEADHAND-KRB5-AES256-CTS-VERIFY-37B!!")
 	ct, eEnc := Krb5Aes256CtsEncryptGo(testKey[:], 11, samplePlain)
 	if eEnc != nil {
 		return false, "AES256-CTS encrypt failed: " + eEnc.Error()
@@ -723,7 +723,7 @@ func runSmb2WinregDcerpcAndDbHypervisorLscCheckGo() (bool, string) {
 		}
 		cFirstBare := string(mb1[idxN:])
 		cNonce := strings.TrimPrefix(cFirstBare, "n=,r=")
-		salt := []byte("spectrescram16B!")
+		salt := []byte("deadhandscrm16B!")
 		srvFirst := fmt.Sprintf("r=%sSRVNONCE,s=%s,i=4096", cNonce, base64.StdEncoding.EncodeToString(salt))
 		var sfBuf bytes.Buffer
 		sfBuf.Write([]byte{0, 0, 0, 11})

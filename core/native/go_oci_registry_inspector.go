@@ -1,4 +1,4 @@
-// SPECTRE Pure-Go Streaming OCI Distribution Spec v2 Registry Manifest & Layer LSC/SBOM Inspector (ABI=1000)
+// DEADHAND Pure-Go Streaming OCI Distribution Spec v2 Registry Manifest & Layer LSC/SBOM Inspector (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-type OciRegistryInspectReqGo struct {
+type OciRegistryIndeadhandqGo struct {
 	ImageRef      string            `json:"image_ref"`
 	BearerToken   string            `json:"bearer_token,omitempty"`
 	Username      string            `json:"username,omitempty"`
@@ -763,9 +763,9 @@ func (c *countingOciReaderGo) Read(p []byte) (int, error) {
 	return k, err
 }
 
-func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo {
+func InspectOciRegistryGo(req OciRegistryIndeadhandqGo) OciArchiveIndeadhandportGo {
 	rawRef := strings.TrimSpace(req.ImageRef)
-	rep := OciArchiveInspectReportGo{
+	rep := OciArchiveIndeadhandportGo{
 		ABI:         1000,
 		OK:          false,
 		ArchivePath: rawRef,
@@ -1140,18 +1140,18 @@ func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo
 	return rep
 }
 
-func InspectOciRegistryFromJsonBytesGo(raw []byte) (OciArchiveInspectReportGo, error) {
-	var req OciRegistryInspectReqGo
+func InspectOciRegistryFromJsonBytesGo(raw []byte) (OciArchiveIndeadhandportGo, error) {
+	var req OciRegistryIndeadhandqGo
 	if err := json.Unmarshal(raw, &req); err != nil {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, Error: "invalid_json"}, err
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, Error: "invalid_json"}, err
 	}
 	return InspectOciRegistryGo(req), nil
 }
 
-func InspectOciRegistryFromFileGo(jsonPath string) (OciArchiveInspectReportGo, error) {
+func InspectOciRegistryFromFileGo(jsonPath string) (OciArchiveIndeadhandportGo, error) {
 	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
-		return OciArchiveInspectReportGo{ABI: 1000, OK: false, Error: "read_failed"}, err
+		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, Error: "read_failed"}, err
 	}
 	return InspectOciRegistryFromJsonBytesGo(raw)
 }

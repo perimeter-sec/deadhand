@@ -1,4 +1,4 @@
-"""SPECTRE Intra-Procedural AST Taint-Flow & Sanitizer-Aware SAST Engine."""
+"""DEADHAND Intra-Procedural AST Taint-Flow & Sanitizer-Aware SAST Engine."""
 from __future__ import annotations
 
 import ast

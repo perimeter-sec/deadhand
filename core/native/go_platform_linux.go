@@ -1,6 +1,6 @@
 //go:build linux
 
-// SPECTRE Linux Kernel SO_PEERCRED & File Ownership Guards (ABI=1000)
+// DEADHAND Linux Kernel SO_PEERCRED & File Ownership Guards (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 

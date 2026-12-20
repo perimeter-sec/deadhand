@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 id: YAML-NVT-039
 title: Exposed etcd Cluster Version & Key-Value Endpoint Without Client TLS Auth (/version)
 category: Cloud & Orchestration Posture

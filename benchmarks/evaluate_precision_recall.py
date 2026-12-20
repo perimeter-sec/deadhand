@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-SPECTRE Public Reproducible Precision, Recall, Latency & Memory Benchmark Suite.
+DEADHAND Public Reproducible Precision, Recall, Latency & Memory Benchmark Suite.
 
 Evaluates the compiled Rust, Go, and C++17 native kernels across four labeled
 ground-truth security verification suites without requiring external internet:
@@ -488,7 +488,7 @@ def run_suite_4_zero_extraction_oci_and_backport_lsc() -> SuiteMetrics:
     t0 = time.perf_counter()
     tp = fp = tn = fn = 0
 
-    with tempfile.TemporaryDirectory(prefix="spectre_bench_oci_") as td:
+    with tempfile.TemporaryDirectory(prefix="deadhand_bench_oci_") as td:
         layer_1 = _make_tar_bytes(
             {
                 "etc/os-release": b'NAME="Debian GNU/Linux"\nID=debian\nVERSION_ID="12"\n',
@@ -613,7 +613,7 @@ def evaluate_all_benchmarks() -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Run SPECTRE reproducible precision/recall/RSS benchmarks.")
+    ap = argparse.ArgumentParser(description="Run DEADHAND reproducible precision/recall/RSS benchmarks.")
     ap.add_argument("--json", action="store_true", help="Print machine-readable JSON output.")
     args = ap.parse_args(argv)
 
@@ -634,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
             f"**{agg['precision'] * 100:.1f}%** | **{agg['recall'] * 100:.1f}%** | **{agg['fp_rate'] * 100:.1f}%** | **{agg['elapsed_ms']:.1f}** |"
         )
         print(
-            f"\nSPECTRE_PUBLIC_BENCHMARK_OK={report['ok']} | "
+            f"\nDEADHAND_PUBLIC_BENCHMARK_OK={report['ok']} | "
             f"Precision={agg['precision'] * 100:.1f}% | Recall={agg['recall'] * 100:.1f}% | "
             f"PeakRSS={report['peak_rss_mb']:.2f}MB/<{report['rss_budget_mb']:.0f}MB"
         )

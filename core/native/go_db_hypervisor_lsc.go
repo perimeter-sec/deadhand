@@ -1,4 +1,4 @@
-// SPECTRE Pure-Go Read-Only Enterprise Database (PostgreSQL v3 / MySQL-MariaDB v10)
+// DEADHAND Pure-Go Read-Only Enterprise Database (PostgreSQL v3 / MySQL-MariaDB v10)
 // & Hypervisor (VMware ESXi/vCenter vim25 SOAP & Proxmox VE) Credentialed LSC Collector (ABI=1000, CGO=0)
 // SPDX-License-Identifier: MIT
 package main

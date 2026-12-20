@@ -1,4 +1,4 @@
-// SPECTRE Native Go HostKB Detect->Gate->Verify Multi-Step NVT v3 HTTP & Socket Engine (ABI=1000)
+// DEADHAND Native Go HostKB Detect->Gate->Verify Multi-Step NVT v3 HTTP & Socket Engine (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -144,8 +144,8 @@ func extractHtmlTitleLowV3Go(body string) string {
 
 func calibrateOriginBaselineV3Go(cli *http.Client, baseOrigin string, sentCounter *int) v3OriginBaselineGo {
 	var b v3OriginBaselineGo
-	r1, e1 := http.NewRequest(http.MethodGet, baseOrigin+"/spectre-v3-cal-99182", nil)
-	r2, e2 := http.NewRequest(http.MethodGet, baseOrigin+"/spectre-v3-cal-44821", nil)
+	r1, e1 := http.NewRequest(http.MethodGet, baseOrigin+"/deadhand-v3-cal-99182", nil)
+	r2, e2 := http.NewRequest(http.MethodGet, baseOrigin+"/deadhand-v3-cal-44821", nil)
 	if e1 != nil || e2 != nil {
 		return b
 	}

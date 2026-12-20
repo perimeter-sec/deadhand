@@ -1,6 +1,6 @@
 //go:build darwin
 
-// SPECTRE Pure-Go Direct macOS (`darwin/arm64` & `darwin/amd64`) Fleet Posture & Package Collector
+// DEADHAND Pure-Go Direct macOS (`darwin/arm64` & `darwin/amd64`) Fleet Posture & Package Collector
 // SPDX-License-Identifier: MIT
 // Reads SystemVersion.plist, Homebrew Cellar inventory, and sshd_config with zero subprocesses and zero CGO.
 package main
@@ -63,7 +63,7 @@ func collectPlatformInventoryGo(agentID string, hostname string, rootPrefix stri
 	}
 	inv := FleetAgentInventory{
 		ABI:          1000,
-		AgentVersion: SpectreAgentVersion,
+		AgentVersion: DeadHandAgentVersion,
 		AgentID:      agentID,
 		Hostname:     hostname,
 		OSType:       "darwin",

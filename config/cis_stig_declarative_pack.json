@@ -1,8 +1,8 @@
 {
-  "schema": "spectre.declarative.cis_stig.v1",
+  "schema": "deadhand.declarative.cis_stig.v1",
   "abi": 1000,
   "spdx_license": "MIT",
-  "provenance": "SPECTRE Clean-Room Declarative CIS Benchmark & DISA STIG Control Catalog",
+  "provenance": "DEADHAND Clean-Room Declarative CIS Benchmark & DISA STIG Control Catalog",
   "platforms": [
     "linux_os",
     "windows_server",

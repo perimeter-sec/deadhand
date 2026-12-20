@@ -1,4 +1,4 @@
-// SPECTRE Rust Import-Reachable VEX SCA, Mathematical Token Checksum/AWS-ID
+// DEADHAND Rust Import-Reachable VEX SCA, Mathematical Token Checksum/AWS-ID
 // & Greedy Minimum Hitting-Set Attack-Graph Chokepoint Engine (ABI v1000)
 // SPDX-License-Identifier: MIT
 
@@ -550,7 +550,7 @@ fn extract_lightweight_fn_defs(file_lbl: &str, ext: &str, src: &str) -> (Vec<Vex
             if cur_name.is_empty() && !pending_sig_name.is_empty() && opens > 0 {
                 cur_name = std::mem::take(&mut pending_sig_name);
                 if prev_decorator {
-                    cur_body.push_str("__SPECTRE_ROUTE_ENTRYPOINT__\n");
+                    cur_body.push_str("__DEADHAND_ROUTE_ENTRYPOINT__\n");
                     prev_decorator = false;
                 }
             } else if cur_name.is_empty() && trimmed.contains('(') && !trimmed.ends_with(';') {
@@ -580,7 +580,7 @@ fn extract_lightweight_fn_defs(file_lbl: &str, ext: &str, src: &str) -> (Vec<Vex
                     if opens > 0 {
                         cur_name = cand_name;
                         if prev_decorator || trimmed.starts_with("export ") {
-                            cur_body.push_str("__SPECTRE_ROUTE_ENTRYPOINT__\n");
+                            cur_body.push_str("__DEADHAND_ROUTE_ENTRYPOINT__\n");
                         }
                         prev_decorator = false;
                     } else {
@@ -639,7 +639,7 @@ fn resolve_2hop_call_chain(
         for fd in fns {
             if fd.body.contains(sym_lbl) || fd.body.contains(sym_tok) {
                 if matches!(fd.fn_name.as_str(), "main" | "handler" | "index" | "doGet" | "doPost")
-                    || fd.body.contains("__SPECTRE_ROUTE_ENTRYPOINT__")
+                    || fd.body.contains("__DEADHAND_ROUTE_ENTRYPOINT__")
                 {
                     return (1, format!("{}:{} -> {}", fl, fd.fn_name, sym_lbl), true);
                 }

@@ -1,4 +1,4 @@
-// SPECTRE Clean-Room 2-Phase Port-Agnostic Dynamic Protocol & TLS Demultiplexer (ABI=1000)
+// DEADHAND Clean-Room 2-Phase Port-Agnostic Dynamic Protocol & TLS Demultiplexer (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -291,7 +291,7 @@ func httpDemuxProbeGo(
 	if sni != "" && !strings.EqualFold(sni, cleanHost) {
 		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
-	req.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
+	req.Header.Set("User-Agent", "DEADHAND-Audit/0.1.0")
 	req.Header.Set("Connection", "close")
 	resp, err := cli.Do(req)
 	if err != nil {

@@ -1,21 +1,21 @@
-# SPECTRE Open YAML & NVT v3 Plugin Authoring SDK
+# DEADHAND Open YAML & NVT v3 Plugin Authoring SDK
 
-SPECTRE makes authoring deterministic, zero-false-positive (`0%` Soft-200 FP) vulnerability and posture checks a **3-minute workflow** with full VS Code / JetBrains auto-completion and built-in decoy fuzzing.
+DEADHAND makes authoring deterministic, zero-false-positive (`0%` Soft-200 FP) vulnerability and posture checks a **3-minute workflow** with full VS Code / JetBrains auto-completion and built-in decoy fuzzing.
 
 ## 1. JSON Schemas & IDE Auto-Completion
 
 Point your editor's YAML/JSON language server at the schemas in [`schemas/`](../schemas/):
 
-- `schemas/spectre-plugin-v3.schema.json` — Unified Open YAML Plugin SDK v3 (`http-nvt`, `tcp-udp-wire`, `host-lsc`, `cloud-cspm`, `sast-treesitter`)
-- `schemas/spectre-plugin-v2.schema.json` — Stateful multi-step YAML v2 plugins (`plugins/*.yaml`)
-- `schemas/spectre-sast-rule-v1.schema.json` — Declarative 12-language hybrid (`8` `tree-sitter` + `4` pure-Rust CST) CFG/Phi-SSA SAST rules (`plugins/sast/*.yaml`, `260` rules)
-- `schemas/spectre-nvt-v3.schema.json` — Topological `HostKB` `Detect -> Gate -> Verify` NVT v3 rules (`config/nvt_v3_enterprise_pack.json`)
-- `schemas/spectre-cis-stig.schema.json` — Declarative CIS Level-1/2 & DISA STIG controls (`config/cis_stig_declarative_pack.json`)
+- `schemas/deadhand-plugin-v3.schema.json` — Unified Open YAML Plugin SDK v3 (`http-nvt`, `tcp-udp-wire`, `host-lsc`, `cloud-cspm`, `sast-treesitter`)
+- `schemas/deadhand-plugin-v2.schema.json` — Stateful multi-step YAML v2 plugins (`plugins/*.yaml`)
+- `schemas/deadhand-sast-rule-v1.schema.json` — Declarative 12-language hybrid (`8` `tree-sitter` + `4` pure-Rust CST) CFG/Phi-SSA SAST rules (`plugins/sast/*.yaml`, `260` rules)
+- `schemas/deadhand-nvt-v3.schema.json` — Topological `HostKB` `Detect -> Gate -> Verify` NVT v3 rules (`config/nvt_v3_enterprise_pack.json`)
+- `schemas/deadhand-cis-stig.schema.json` — Declarative CIS Level-1/2 & DISA STIG controls (`config/cis_stig_declarative_pack.json`)
 
 Every scaffolded YAML plugin automatically includes:
 
 ```yaml
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 ```
 
 ## 2. Three-Step Authoring Workflow
@@ -23,7 +23,7 @@ Every scaffolded YAML plugin automatically includes:
 ### Step 1: Scaffold a New Plugin
 
 ```bash
-python3 spectre_cli.py --new-plugin CVE-2026-4100
+python3 deadhand_cli.py --new-plugin CVE-2026-4100
 ```
 
 This creates `plugins/custom_cve_2026_4100_posture.yaml` pre-populated with SPDX metadata, `mandatory_keys` `HostKB` gating, JSON/regex version extraction, SemVer bounds, and remediation fields.
@@ -31,7 +31,7 @@ This creates `plugins/custom_cve_2026_4100_posture.yaml` pre-populated with SPDX
 ### Step 2: Validate Against Schema & 5-Persona Soft-200 Decoy Fuzzer
 
 ```bash
-python3 spectre_cli.py --validate-plugin plugins/custom_cve_2026_4100_posture.yaml
+python3 deadhand_cli.py --validate-plugin plugins/custom_cve_2026_4100_posture.yaml
 ```
 
 `--validate-plugin` enforces:
@@ -43,7 +43,7 @@ python3 spectre_cli.py --validate-plugin plugins/custom_cve_2026_4100_posture.ya
 ### Step 3: Live Wire-Trace Testing
 
 ```bash
-python3 spectre_cli.py --test-plugin plugins/custom_cve_2026_4100_posture.yaml \
+python3 deadhand_cli.py --test-plugin plugins/custom_cve_2026_4100_posture.yaml \
   --target http://127.0.0.1:8080 --debug-wire
 ```
 
@@ -57,10 +57,10 @@ python3 tools/nvt_sdk_generator.py --from-csaf advisory.csaf.json --out-dir /tmp
 
 ## 4. Authoring Open YAML `tree-sitter` SAST Rules (`plugins/sast/*.yaml`)
 
-Drop any `kind: sast-taint-v1` YAML rule into `plugins/sast/` to evaluate custom sinks, sources, and sanitizers over SPECTRE's 12-language hybrid Rust SAST engine (`8` compiled `tree-sitter 0.25` C grammars + `4` pure-Rust compiler CSTs, Basic-Block CFG dominator kills, and `CfgPhiNode` SSA) — **zero Rust recompilation required**:
+Drop any `kind: sast-taint-v1` YAML rule into `plugins/sast/` to evaluate custom sinks, sources, and sanitizers over DEADHAND's 12-language hybrid Rust SAST engine (`8` compiled `tree-sitter 0.25` C grammars + `4` pure-Rust compiler CSTs, Basic-Block CFG dominator kills, and `CfgPhiNode` SSA) — **zero Rust recompilation required**:
 
 ```yaml
-# yaml-language-server: $schema=../../schemas/spectre-sast-rule-v1.schema.json
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
 id: SAST-CUSTOM-GRAPHQL-SQL
 kind: sast-taint-v1
 title: TypeScript GraphQL Resolver Unparameterized SQL Query (CWE-89)
@@ -97,5 +97,5 @@ test_cases:
 Validate all `55` HTTP/NVT v2 plugins and `260` 12-language SAST rules (`315` total open YAML plugins) in one command:
 
 ```bash
-python3 spectre_cli.py --validate-plugin plugins
+python3 deadhand_cli.py --validate-plugin plugins
 ```

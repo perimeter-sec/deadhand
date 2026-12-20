@@ -1,4 +1,4 @@
-// SPECTRE Agentless Multi-Cloud Control-Plane CSPM Collector (AWS SigV4, GCP RS256, Azure ARM, Cloudflare)
+// DEADHAND Agentless Multi-Cloud Control-Plane CSPM Collector (AWS SigV4, GCP RS256, Azure ARM, Cloudflare)
 // SPDX-License-Identifier: MIT
 // Zero-SDK (CGO_ENABLED=0) read-only cloud posture & IAM graph collector with fail-closed --proxy OPSEC.
 package main
@@ -339,7 +339,7 @@ func doAwsSignedQueryGo(
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("User-Agent", "SPECTRE-CSPM-ReadOnly/0.1.0")
+	req.Header.Set("User-Agent", "DEADHAND-CSPM-ReadOnly/0.1.0")
 	SignAwsSigV4RequestGo(req, nil, accessKey, secretKey, sessionToken, region, service, time.Now().UTC())
 	resp, err := cli.Do(req)
 	if err != nil {
@@ -840,7 +840,7 @@ func doBearerJsonReqCloudGo(
 	if len(jsonBody) > 0 {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("User-Agent", "SPECTRE-CSPM-ReadOnly/0.1.0")
+	req.Header.Set("User-Agent", "DEADHAND-CSPM-ReadOnly/0.1.0")
 	resp, err := cli.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -1314,7 +1314,7 @@ func collectCloudflareCspmGo(cli *http.Client, req *CloudCspmCollectReqGo, rep *
 		sort.Strings(leakProofs)
 		ev := strings.Join(leakProofs, " | ")
 		rep.Findings = append(rep.Findings, CloudCspmFindingGo{
-			Agent: "SPECTRE-Cloud-CSPM", RuleID: "CIS-CF-ORIGIN-WAF-BYPASS",
+			Agent: "DEADHAND-Cloud-CSPM", RuleID: "CIS-CF-ORIGIN-WAF-BYPASS",
 			Title:    fmt.Sprintf("[CONFIRMED] Cloudflare Proxied Origin IP Exposed Enabling Direct WAF Bypass (%s)", zoneID),
 			Category: "Cloud Edge / WAF Bypass Posture", Severity: "High", CVSS: 8.2,
 			Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", CWE: "CWE-284",

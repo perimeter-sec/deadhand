@@ -1,4 +1,4 @@
-"""SPECTRE — Rust-Accelerated Semantic Version, CPE 2.3 & Distro LSC Engine."""
+"""DEADHAND — Rust-Accelerated Semantic Version, CPE 2.3 & Distro LSC Engine."""
 from __future__ import annotations
 import json
 import re
@@ -482,7 +482,7 @@ def evaluate_distro_lsc_inventory(
     db_path: Path | None = None,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """
-    Table-driven + `spectre_intel.db` Distro Local Security Check (LSC) evaluator.
+    Table-driven + `deadhand_intel.db` Distro Local Security Check (LSC) evaluator.
     Compares installed `dpkg`/`rpm`/`apk` package revisions against distro security advisories.
     """
     distro_id = detect_distro_family(os_release_text)

@@ -1,4 +1,4 @@
-name: SPECTRE 6-Hour Signed Threat-Intel Feed & B-Tree Bundle Pipeline
+name: DEADHAND 6-Hour Signed Threat-Intel Feed & B-Tree Bundle Pipeline
 
 on:
   schedule:
@@ -37,20 +37,20 @@ jobs:
           command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
           g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
             -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
-            -lssl -lcrypto -o core/native/libspectre_accel.so
-          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/spectre_cargo
-          cp /tmp/spectre_cargo/release/libspectre_rust_core.so core/native/libspectre_rust_core.so
-          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o spectre-intel-indexer .)
+            -lssl -lcrypto -o core/native/libdeadhand_accel.so
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.so core/native/libdeadhand_rust_core.so
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
           mkdir -p intel dist-feed
-          ./core/native/spectre-intel-indexer sync-db --intel-db intel/spectre_intel.db || echo "[BOOTSTRAP] Seeding initial Threat-Intel B-Tree"
-          python3 spectre_cli.py --sync-feeds auto || python3 spectre_cli.py --rebuild-intel
-          python3 -c 'b=open("intel/spectre_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
-          ./core/native/spectre-intel-indexer bundle-db --out dist-feed/spectre-intel-db.sqlite.gz
-          (cd dist-feed && sha256sum spectre-intel-db.sqlite.gz > spectre-intel-db.sqlite.gz.sha256)
+          ./core/native/deadhand-intel-indexer sync-db --intel-db intel/deadhand_intel.db || echo "[BOOTSTRAP] Seeding initial Threat-Intel B-Tree"
+          python3 deadhand_cli.py --sync-feeds auto || python3 deadhand_cli.py --rebuild-intel
+          python3 -c 'b=open("intel/deadhand_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
+          ./core/native/deadhand-intel-indexer bundle-db --out dist-feed/deadhand-intel-db.sqlite.gz
+          (cd dist-feed && sha256sum deadhand-intel-db.sqlite.gz > deadhand-intel-db.sqlite.gz.sha256)
 
       - name: Sign feed manifest with Ed25519 and verify offline doctor
         env:
-          SPECTRE_FEED_SIGNING_SEED_HEX: ${{ secrets.SPECTRE_FEED_SIGNING_SEED_HEX }}
+          DEADHAND_FEED_SIGNING_SEED_HEX: ${{ secrets.DEADHAND_FEED_SIGNING_SEED_HEX }}
         run: |
           python3 - <<'PY'
           import hashlib, json, os
@@ -58,9 +58,9 @@ jobs:
           from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
           from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-          bundle = Path("dist-feed/spectre-intel-db.sqlite.gz")
+          bundle = Path("dist-feed/deadhand-intel-db.sqlite.gz")
           digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
-          seed_hex = os.environ.get("SPECTRE_FEED_SIGNING_SEED_HEX", "").strip()
+          seed_hex = os.environ.get("DEADHAND_FEED_SIGNING_SEED_HEX", "").strip()
           priv = (
               Ed25519PrivateKey.from_private_bytes(bytes.fromhex(seed_hex))
               if len(seed_hex) == 64
@@ -76,11 +76,11 @@ jobs:
           }
           payload_b = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")
           sig_hex = priv.sign(payload_b).hex()
-          Path("dist-feed/spectre-intel-manifest.json").write_bytes(payload_b)
-          Path("dist-feed/spectre-intel-manifest.json.ed25519").write_text(sig_hex + "\n", encoding="utf-8")
+          Path("dist-feed/deadhand-intel-manifest.json").write_bytes(payload_b)
+          Path("dist-feed/deadhand-intel-manifest.json.ed25519").write_text(sig_hex + "\n", encoding="utf-8")
           PY
-          ./core/native/spectre-intel-indexer doctor
-          python3 spectre_cli.py --doctor
+          ./core/native/deadhand-intel-indexer doctor
+          python3 deadhand_cli.py --doctor
 
       - name: Publish signed Threat-Intel B-Tree bundle to intel-feed-latest GitHub Release
         env:
@@ -91,7 +91,7 @@ jobs:
             gh release upload "$FEED_TAG" --clobber dist-feed/*
           else
             gh release create "$FEED_TAG" --prerelease \
-              --title "SPECTRE Rolling 6-Hour Signed Threat-Intel Feed" \
+              --title "DEADHAND Rolling 6-Hour Signed Threat-Intel Feed" \
               --notes "Ed25519 + SHA-256 signed SQLite3 B-Tree Threat-Intel bundle (ABI 1000)" \
               dist-feed/*
           fi

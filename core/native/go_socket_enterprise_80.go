@@ -1,4 +1,4 @@
-// SPECTRE Native Go 80+ Enterprise Read-Only Socket & UDP Protocol Verifiers (ABI=1000)
+// DEADHAND Native Go 80+ Enterprise Read-Only Socket & UDP Protocol Verifiers (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -59,7 +59,7 @@ func httpSocketProbeJsonPostSniGo(
 	if sni != "" && !strings.EqualFold(sni, cleanHost) {
 		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
-	req.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
+	req.Header.Set("User-Agent", "DEADHAND-Audit/0.1.0")
 	if jsonBody != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -690,7 +690,7 @@ func probeEnterprise80TcpSocketsGo(host string, disp string, port int, cp int, t
 
 func verifyTftpUdpSocketGo(host string, disp string, connectPort int, tms int) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, 69) + "/udp"
-	rrq := []byte("\x00\x01spectre_diag_nonexistent_99182\x00octet\x00")
+	rrq := []byte("\x00\x01deadhand_diag_nonexistent_99182\x00octet\x00")
 	raw, err := udpExchangeSingleGo(host, connectPort, rrq, tms)
 	if err == nil && len(raw) >= 4 && raw[0] == 0x00 && (raw[1] == 0x05 || raw[1] == 0x03) {
 		errCode := binary.BigEndian.Uint16(raw[2:4])

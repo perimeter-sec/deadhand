@@ -1,4 +1,4 @@
-// SPECTRE Native Go Cross-Role Access Matrix Verifier (BOLA / BFLA / Auth Bypass, ABI=1000)
+// DEADHAND Native Go Cross-Role Access Matrix Verifier (BOLA / BFLA / Auth Bypass, ABI=1000)
 // SPDX-License-Identifier: MIT
 // Evaluates Admin, UserA, UserB, and Anonymous capability matrices with Dual-Baseline Jitter
 // and Stub/Redirect/Decoy isolation for zero-false-positive authorization verification.
@@ -829,7 +829,7 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 		if withBody && len(req.Body) > 0 {
 			hr.ContentLength = int64(len(req.Body))
 		}
-		hr.Header.Set("User-Agent", "SPECTRE-BOLA-Matrix/0.1.0")
+		hr.Header.Set("User-Agent", "DEADHAND-BOLA-Matrix/0.1.0")
 		for _, ln := range strings.Split(strings.ReplaceAll(req.HeadersRaw, "\r\n", "\n"), "\n") {
 			if idx := strings.IndexByte(ln, ':'); idx > 0 {
 				hk := strings.TrimSpace(ln[:idx])
@@ -879,7 +879,7 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 
 	if !hasAuthA {
 		var rep strings.Builder
-		fmt.Fprintf(&rep, "=== SPECTRE CROSS-ROLE BOLA / BFLA MATRIX (%s %s) ===\n", method, uParsed.String())
+		fmt.Fprintf(&rep, "=== DEADHAND CROSS-ROLE BOLA / BFLA MATRIX (%s %s) ===\n", method, uParsed.String())
 		fmt.Fprintf(&rep, "  [Role-A (Owner/Admin)] NOT CONFIGURED\n")
 		fmt.Fprintf(&rep, "  [Role-B (Peer/Low)]    HTTP %d | %d B | %s\n", stB, len(bodyB), snip(bodyB))
 		fmt.Fprintf(&rep, "  [Anonymous (No-Auth)]  HTTP %d | %d B | %s\n", stAnon, len(bodyAnon), snip(bodyAnon))
@@ -904,8 +904,8 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 	rawAnonBody := bodyAnon
 	if (stAnon == 200 && len(bodyAnon) > 0) || (stA1 == 200 && len(bodyA1) > 0) || (stB == 200 && len(bodyB) > 0) {
 		originRoot := uParsed.Scheme + "://" + uParsed.Host
-		calSt1, calB1 := sendTarget(originRoot+"/spectre-bola-cal-a91f", "GET", "", false)
-		_, calB2 := sendTarget(originRoot+"/spectre-bola-cal-b73c", "GET", "", false)
+		calSt1, calB1 := sendTarget(originRoot+"/deadhand-bola-cal-a91f", "GET", "", false)
+		_, calB2 := sendTarget(originRoot+"/deadhand-bola-cal-b73c", "GET", "", false)
 		if calSt1 == 200 && len(calB1) > 0 {
 			calJit := absIntGo(len(calB1) - len(calB2))
 			calTol := dualBaselineToleranceGo(len(calB1), calJit)
@@ -953,7 +953,7 @@ func RunLiveBolaReplayGo(req *LiveBolaReplayRequestGo) (*LiveBolaReplayReportGo,
 	}
 	hits := EvaluateAccessMatrixGo([]AccessMatrixProbe{probe})
 	var rep strings.Builder
-	fmt.Fprintf(&rep, "=== SPECTRE CROSS-ROLE BOLA / BFLA MATRIX (%s %s) ===\n", method, uParsed.String())
+	fmt.Fprintf(&rep, "=== DEADHAND CROSS-ROLE BOLA / BFLA MATRIX (%s %s) ===\n", method, uParsed.String())
 	fmt.Fprintf(&rep, "  [Role-A (Owner/Admin)] HTTP %d | %d B | Jitter=%d B | %s\n", stA1, len(bodyA1), jit, snip(bodyA1))
 	fmt.Fprintf(&rep, "  [Role-B (Peer/Low)]    HTTP %d | %d B | %s\n", stB, len(bodyB), snip(bodyB))
 	fmt.Fprintf(&rep, "  [Anonymous (No-Auth)]  HTTP %d | %d B | %s\n", stAnon, len(bodyAnon), snip(bodyAnon))

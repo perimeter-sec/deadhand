@@ -1,4 +1,4 @@
-// SPECTRE Edge Sensor Outbound-Only mTLS 1.3 Remote Zone Scanner Relay (`spectre-agent -zone-relay-once`)
+// DEADHAND Edge Sensor Outbound-Only mTLS 1.3 Remote Zone Scanner Relay (`deadhand-agent -zone-relay-once`)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -65,7 +65,7 @@ func canonicalEdgeZoneJobBytes(job edgeZoneScanJob) []byte {
 		pStrs = append(pStrs, strconv.Itoa(p))
 	}
 	msg := fmt.Sprintf(
-		"spectre-zone-job-v1|id=%s|zone=%s|cidrs=%s|targets=%s|ports=%s|exp=%d",
+		"deadhand-zone-job-v1|id=%s|zone=%s|cidrs=%s|targets=%s|ports=%s|exp=%d",
 		strings.TrimSpace(job.JobID),
 		strings.TrimSpace(job.ZoneID),
 		strings.Join(cidrs, ","),
@@ -366,7 +366,7 @@ func runEdgeZoneRelayOnce(
 		return err
 	}
 	pReq.Header.Set("Content-Type", "application/json")
-	pReq.Header.Set("User-Agent", "spectre-agent/"+SpectreAgentVersion)
+	pReq.Header.Set("User-Agent", "deadhand-agent/"+DeadHandAgentVersion)
 	pResp, err := cli.Do(pReq)
 	if err != nil {
 		return err
@@ -385,7 +385,7 @@ func runEdgeZoneRelayOnce(
 		return errors.New("invalid_zone_poll_response")
 	}
 	if !env.HasJob {
-		fmt.Printf("SPECTRE_ZONE_RELAY_OK status=NO_PENDING_JOBS zone=%s\n", zoneID)
+		fmt.Printf("DEADHAND_ZONE_RELAY_OK status=NO_PENDING_JOBS zone=%s\n", zoneID)
 		return nil
 	}
 
@@ -549,7 +549,7 @@ func runEdgeZoneRelayOnce(
 	}
 	sReq.Header.Set("Content-Type", "application/zstd")
 	sReq.Header.Set("Content-Encoding", "zstd")
-	sReq.Header.Set("User-Agent", "spectre-agent/"+SpectreAgentVersion)
+	sReq.Header.Set("User-Agent", "deadhand-agent/"+DeadHandAgentVersion)
 	sResp, err := cli.Do(sReq)
 	if err != nil {
 		return err
@@ -559,6 +559,6 @@ func runEdgeZoneRelayOnce(
 	if sResp.StatusCode != http.StatusOK {
 		return fmt.Errorf("zone_submit_http_%d", sResp.StatusCode)
 	}
-	fmt.Printf("SPECTRE_ZONE_RELAY_OK job=%s zone=%s alive=%d blocked=%d\n", res.JobID, zoneID, res.AliveCount, res.BlockedOutOfZone)
+	fmt.Printf("DEADHAND_ZONE_RELAY_OK job=%s zone=%s alive=%d blocked=%d\n", res.JobID, zoneID, res.AliveCount, res.BlockedOutOfZone)
 	return nil
 }

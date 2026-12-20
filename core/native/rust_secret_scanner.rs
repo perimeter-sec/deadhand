@@ -1,4 +1,4 @@
-// SPECTRE In-Memory Enterprise Credential & Secret Verification Kernel (ABI=1000)
+// DEADHAND In-Memory Enterprise Credential & Secret Verification Kernel (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Supports 135+ enterprise credential formats with CRC32/Base32 structural verification,
 // Shannon entropy gating, and deterministic digest/UUID/CAPTCHA/placeholder FP suppression.

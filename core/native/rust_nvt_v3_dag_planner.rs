@@ -1,4 +1,4 @@
-// SPECTRE Rust HostKB Topological Detect->Gate->Verify NVT v3 DAG Planner (ABI v1000)
+// DEADHAND Rust HostKB Topological Detect->Gate->Verify NVT v3 DAG Planner (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Pure-std memory-safe Kahn DAG planner with LSC-over-Banner backport suppression (0 .unwrap()/.expect()).
 

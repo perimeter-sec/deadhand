@@ -1,4 +1,4 @@
-"""SPECTRE Enterprise Compliance Exporter (OASIS SARIF 2.1.0 & CycloneDX 1.5 SBOM)."""
+"""DEADHAND Enterprise Compliance Exporter (OASIS SARIF 2.1.0 & CycloneDX 1.5 SBOM)."""
 from __future__ import annotations
 
 import copy
@@ -321,7 +321,7 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
             "locations": [{"physicalLocation": phys_loc}],
             "partialFingerprints": {
                 "primaryLocationLineHash": f"{line_fp}:1" if parsed_line >= 1 else f"{rule_asset_fp}:1",
-                "spectreRuleAssetHash/v1": rule_asset_fp,
+                "deadhandRuleAssetHash/v1": rule_asset_fp,
             },
             "properties": {
                 "cvss": cvss_val,
@@ -343,9 +343,9 @@ def build_sarif_report(bundle: dict[str, Any]) -> dict[str, Any]:
         "runs": [{
             "tool": {
                 "driver": {
-                    "name": "SPECTRE Hybrid Security Studio",
+                    "name": "DEADHAND Hybrid Security Studio",
                     "version": "0.1.0",
-                    "informationUri": "https://github.com/AmaQi701/spectre-recon",
+                    "informationUri": "https://github.com/perimeter-sec/deadhand",
                     "rules": list(rules_map.values()),
                 }
             },
@@ -491,7 +491,7 @@ def build_cyclonedx_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
                     imp_hint = f" (matched import `{m_imp.group(1)}`)" if m_imp else ""
                     v_entry["analysis"] = {
                         "state": "exploitable",
-                        "detail": f"Verified import and call-site symbol reachability in application source code via SPECTRE Rust VEX engine{imp_hint}.",
+                        "detail": f"Verified import and call-site symbol reachability in application source code via DEADHAND Rust VEX engine{imp_hint}.",
                     }
                 elif "code_not_reachable" in vex_src:
                     v_entry["analysis"] = {
@@ -813,11 +813,11 @@ def build_junit_xml(bundle: dict[str, Any]) -> str:
     tests_n = max(1, len(findings))
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
-        f'<testsuites name="SPECTRE Enterprise Security Gate" tests="{tests_n}" failures="{failures_n}">',
+        f'<testsuites name="DEADHAND Enterprise Security Gate" tests="{tests_n}" failures="{failures_n}">',
         f'  <testsuite name="{target_nm}" tests="{tests_n}" failures="{failures_n}">',
     ]
     if not findings:
-        lines.append('    <testcase classname="spectre.baseline" name="Zero Verified Vulnerabilities"/>')
+        lines.append('    <testcase classname="deadhand.baseline" name="Zero Verified Vulnerabilities"/>')
     else:
         for f in findings:
             sev = _xml_clean(str(f.get("severity") or "Medium").strip().capitalize())
@@ -826,7 +826,7 @@ def build_junit_xml(bundle: dict[str, Any]) -> str:
             asset = _xml_clean(f.get("asset") or "")
             ev = _xml_clean(f.get("evidence") or "", 400)
             rem = _xml_clean(f.get("remediation") or "", 300)
-            lines.append(f'    <testcase classname="spectre.{cwe}" name="[{sev}] {title}">')
+            lines.append(f'    <testcase classname="deadhand.{cwe}" name="[{sev}] {title}">')
             if sev in fail_sevs:
                 lines.append(f'      <failure type="{sev}" message="{title}">Asset: {asset} | Evidence: {ev} | Remediation: {rem}</failure>')
             else:
@@ -895,7 +895,7 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
 
     cdx = build_cyclonedx_sbom(bundle)
     proj = bundle.get("project") or {}
-    root_name = redact_export_credentials(str(proj.get("primary_target") or proj.get("name") or "spectre-target").strip()) or "spectre-target"
+    root_name = redact_export_credentials(str(proj.get("primary_target") or proj.get("name") or "deadhand-target").strip()) or "deadhand-target"
     created_raw = str(proj.get("created_at") or "").strip()
     if re.match(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}", created_raw):
         created_iso = created_raw[:19].replace(" ", "T") + "Z"
@@ -979,13 +979,13 @@ def build_spdx_23_sbom(bundle: dict[str, Any]) -> dict[str, Any]:
         "spdxVersion": "SPDX-2.3",
         "dataLicense": "CC0-1.0",
         "SPDXID": "SPDXRef-DOCUMENT",
-        "name": f"SPECTRE-SBOM-{root_name}",
-        "documentNamespace": f"https://spectre.local/spdxdocs/{re.sub(r'[^A-Za-z0-9._-]+', '-', root_name)}-{ns_hash}",
+        "name": f"DEADHAND-SBOM-{root_name}",
+        "documentNamespace": f"https://deadhand.local/spdxdocs/{re.sub(r'[^A-Za-z0-9._-]+', '-', root_name)}-{ns_hash}",
         "creationInfo": {
             "created": created_iso,
             "creators": [
-                f"Tool: SPECTRE-{drv_ver}",
-                "Organization: SPECTRE Defensive AppSec Studio",
+                f"Tool: DEADHAND-{drv_ver}",
+                "Organization: DEADHAND Defensive AppSec Studio",
             ],
             "licenseListVersion": "3.24",
         },
@@ -1103,7 +1103,7 @@ def ingest_external_sarif_report(
             adj_qod = int(gate.get("adjusted_qod") or 85)
             db.upsert_finding(
                 project_id,
-                f"SPECTRE-SAST ({tool_name})",
+                f"DEADHAND-SAST ({tool_name})",
                 f"[{tool_name}] {rid}: {msg_txt[:95]}",
                 "External SARIF Static Analysis",
                 sev,
@@ -1143,7 +1143,7 @@ def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
     """Builds ArcSight CEF and RFC 5424 Syslog telemetry events for SIEM ingestion (Splunk/QRadar/Wazuh/Sentinel)."""
     proj = bundle.get("project") or {}
     proj_name = redact_export_credentials(
-        str(proj.get("name") or proj.get("primary_target") or "spectre-project").strip()
+        str(proj.get("name") or proj.get("primary_target") or "deadhand-project").strip()
     )
     events: list[dict[str, Any]] = []
     for f in bundle.get("findings") or []:
@@ -1153,7 +1153,7 @@ def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
         if sev == "Info":
             continue
         fid = int(f.get("id") or 0)
-        rid = str(f.get("rule_id") or f.get("cwe") or f"SPECTRE-{fid}").strip()
+        rid = str(f.get("rule_id") or f.get("cwe") or f"DEADHAND-{fid}").strip()
         title = redact_export_credentials(str(f.get("title") or "Verified Security Finding").strip())
         cvss = _safe_cvss(f.get("cvss_score"), 5.0)
         cwe = str(f.get("cwe") or "CWE-200").strip()
@@ -1165,15 +1165,15 @@ def build_cef_syslog_events(bundle: dict[str, Any]) -> list[dict[str, Any]]:
             iso_ts = "2026-01-01T00:00:00Z"
         sev_num = max(1, min(10, int(round(cvss))))
         cef_line = (
-            f"CEF:0|SPECTRE|EnterpriseAppSec|0.1.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
+            f"CEF:0|DEADHAND|EnterpriseAppSec|0.1.0|{_cef_escape(rid)}|{_cef_escape(title)}|{sev_num}|"
             f"dst={_cef_ext_escape(asset)} cs1Label=CWE cs1={_cef_ext_escape(cwe)} "
             f"cs2Label=Project cs2={_cef_ext_escape(proj_name)} cfp1Label=CVSS cfp1={cvss:.1f}"
         )
         sd_title = _rfc5424_sd_escape(title)[:140]
         sd_asset = _SIEM_CTRL_RE.sub(" ", asset).strip()
         rfc5424 = (
-            f"<134>1 {iso_ts} spectre-control-plane spectre 1000 ID{fid or 1} "
-            f'[spectre@1000 project="{_rfc5424_sd_escape(proj_name)}" severity="{_rfc5424_sd_escape(sev)}" '
+            f"<134>1 {iso_ts} deadhand-control-plane deadhand 1000 ID{fid or 1} "
+            f'[deadhand@1000 project="{_rfc5424_sd_escape(proj_name)}" severity="{_rfc5424_sd_escape(sev)}" '
             f'cwe="{_rfc5424_sd_escape(cwe)}" cvss="{cvss:.1f}"] '
             f"{sd_title} ({sd_asset})"
         )
@@ -1220,9 +1220,9 @@ def build_jira_v3_tickets(bundle: dict[str, Any], *, project_key: str = "SEC") -
             "fields": {
                 "project": {"key": pkey},
                 "issuetype": {"name": "Bug"},
-                "summary": f"[SPECTRE {sev}] {title}",
+                "summary": f"[DEADHAND {sev}] {title}",
                 "priority": {"name": prio_map.get(sev, "Medium")},
-                "labels": ["spectre-appsec", f"sev-{sev_lbl}", cwe_lbl],
+                "labels": ["deadhand-appsec", f"sev-{sev_lbl}", cwe_lbl],
                 "description": {
                     "type": "doc",
                     "version": 1,
@@ -1376,11 +1376,11 @@ def build_pcidss_v4_asv_attestation(bundle: dict[str, Any]) -> dict[str, Any]:
 
     compliant = len(failing_items) == 0
     body = {
-        "schema": "spectre.pcidss.v4.asv.v1",
+        "schema": "deadhand.pcidss.v4.asv.v1",
         "abi": 1000,
         "standard": "PCI-DSS v4.0 Requirement 11.3.2 ASV Program Guide",
         "project_id": int(proj.get("id") or 0),
-        "project_name": str(proj.get("name") or "SPECTRE_ASV_Scope"),
+        "project_name": str(proj.get("name") or "DEADHAND_ASV_Scope"),
         "primary_target": redact_export_credentials(str(proj.get("primary_target") or "")),
         "asv_scan_status": "PASS" if compliant else "FAIL",
         "compliant": compliant,
@@ -1405,7 +1405,7 @@ def build_openscap_xccdf_12_xml(bundle: dict[str, Any]) -> str:
     """Builds NIST SCAP / OpenSCAP XCCDF 1.2 XML Benchmark & TestResult document."""
     proj = bundle.get("project") or {}
     target_lbl = _xml_clean(redact_export_credentials(str(proj.get("primary_target") or "sieve.local")), 200)
-    proj_name = _xml_clean(str(proj.get("name") or "SPECTRE_Full_Sieve"), 160)
+    proj_name = _xml_clean(str(proj.get("name") or "DEADHAND_Full_Sieve"), 160)
     findings = list(bundle.get("findings") or [])
 
     rules_xml: list[str] = []
@@ -1416,7 +1416,7 @@ def build_openscap_xccdf_12_xml(bundle: dict[str, Any]) -> str:
         if str(f.get("severity") or "Medium").strip().capitalize() == "Info":
             continue
         rule_tok = re.sub(r"[^A-Za-z0-9_.\-]+", "_", str(f.get("rule_id") or f.get("cwe") or f"R{idx}")).strip("_") or f"R{idx}"
-        xccdf_id = f"xccdf_org.spectre_rule_{idx}_{rule_tok[:48]}"
+        xccdf_id = f"xccdf_org.deadhand_rule_{idx}_{rule_tok[:48]}"
         sev_map = {"Critical": "high", "High": "high", "Medium": "medium", "Low": "low"}
         x_sev = sev_map.get(str(f.get("severity") or "Medium"), "medium")
         title_x = _xml_clean(redact_export_credentials(str(f.get("title") or "Security Control")), 240)
@@ -1451,15 +1451,15 @@ def build_openscap_xccdf_12_xml(bundle: dict[str, Any]) -> str:
     score_val = round(100.0 * (pass_n / float(tot)), 2) if (fail_n + pass_n) > 0 else 100.0
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
-        '<Benchmark xmlns="http://checklists.nist.gov/xccdf/1.2" id="xccdf_org.spectre_benchmark_full_sieve" resolved="1">',
+        '<Benchmark xmlns="http://checklists.nist.gov/xccdf/1.2" id="xccdf_org.deadhand_benchmark_full_sieve" resolved="1">',
         '  <status date="2026-12-18">accepted</status>',
-        f"  <title>SPECTRE Enterprise Full-Spectrum Sieve Benchmark - {proj_name}</title>",
+        f"  <title>DEADHAND Enterprise Full-Spectrum Sieve Benchmark - {proj_name}</title>",
         "  <version>0.1.0</version>",
-        '  <Profile id="xccdf_org.spectre_profile_enterprise">',
+        '  <Profile id="xccdf_org.deadhand_profile_enterprise">',
         "    <title>Enterprise Full-Spectrum Posture &amp; Compliance Profile</title>",
         "  </Profile>",
         *rules_xml,
-        '  <TestResult id="xccdf_org.spectre_testresult_1" end-time="2026-12-18T00:00:00Z">',
+        '  <TestResult id="xccdf_org.deadhand_testresult_1" end-time="2026-12-18T00:00:00Z">',
         f"    <target>{target_lbl}</target>",
         *results_xml,
         f'    <score system="urn:xccdf:scoring:default" maximum="100.0">{score_val:.2f}</score>',
@@ -1504,7 +1504,7 @@ def build_cyclonedx_16_vex(bundle: dict[str, Any]) -> dict[str, Any]:
             "analysis",
             {
                 "state": "exploitable",
-                "detail": "Verified by SPECTRE 2-Hop Transitive Call-Site Symbol VEX & 7-Gate Triage.",
+                "detail": "Verified by DEADHAND 2-Hop Transitive Call-Site Symbol VEX & 7-Gate Triage.",
             },
         )
 
@@ -1521,7 +1521,7 @@ def build_cyclonedx_16_vex(bundle: dict[str, Any]) -> dict[str, Any]:
         if m_cve:
             vid = m_cve.group(0).upper()
         if not vid:
-            vid = f"SPECTRE-{int(f.get('id') or idx)}"
+            vid = f"DEADHAND-{int(f.get('id') or idx)}"
         title_clean = redact_export_credentials(str(f.get("title") or ""))
         asset_clean = redact_export_credentials(str(f.get("asset") or ""))
         if (vid, title_clean) in seen_sbom_id_titles or (vid, asset_clean) in seen_vex_pairs:

@@ -1,4 +1,4 @@
-// SPECTRE Pure-Go Official OASIS CSAF 2.0 & Microsoft MSRC CVRF v3.0 Stream Indexer (ABI=1000)
+// DEADHAND Pure-Go Official OASIS CSAF 2.0 & Microsoft MSRC CVRF v3.0 Stream Indexer (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -404,7 +404,7 @@ func fetchRemoteCsafDocumentGo(
 		return nil, rErr
 	}
 	req.Header.Set("Accept", "application/csaf+json, application/json")
-	req.Header.Set("User-Agent", "SPECTRE-CSAF-Feed-Sync/0.1.0")
+	req.Header.Set("User-Agent", "DEADHAND-CSAF-Feed-Sync/0.1.0")
 	resp, dErr := cli.Do(req)
 	if dErr != nil {
 		return nil, dErr

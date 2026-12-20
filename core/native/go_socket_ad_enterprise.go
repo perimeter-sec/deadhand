@@ -1,4 +1,4 @@
-// SPECTRE Enterprise AD/SMB/LDAP/Kerberos/RPC, Cloud-Native & UDP Verifiers
+// DEADHAND Enterprise AD/SMB/LDAP/Kerberos/RPC, Cloud-Native & UDP Verifiers
 // SPDX-License-Identifier: MIT
 package main
 
@@ -270,7 +270,7 @@ func buildSmb2NegotiatePacketGo() []byte {
 	binary.LittleEndian.PutUint16(smb[64:66], 36)
 	binary.LittleEndian.PutUint16(smb[66:68], 5)
 	binary.LittleEndian.PutUint16(smb[68:70], 1)
-	copy(smb[76:92], []byte("SPECTRE10SMBDIAG"))
+	copy(smb[76:92], []byte("DEADHAND0SMBDIAG"))
 	binary.LittleEndian.PutUint32(smb[92:96], 112) // NegotiateContextOffset (8-byte aligned)
 	binary.LittleEndian.PutUint16(smb[96:98], 1)   // NegotiateContextCount = 1
 	dialects := []uint16{0x0202, 0x0210, 0x0300, 0x0302, 0x0311}
@@ -292,9 +292,9 @@ func buildSmb2NegotiatePacketGo() []byte {
 }
 
 func buildNetbiosSessionReqGo() []byte {
-	// RFC 1002 NetBIOS Session Request (0x81) for "*SMBSERVER" -> "SPECTRE"
+	// RFC 1002 NetBIOS Session Request (0x81) for "*SMBSERVER" -> "DEADHAND"
 	called := []byte(" CKFDENECFDEFFCFGEFFCCACACACACACA") // "*SMBSERVER      "
-	calling := []byte(" FDFADFCFFEFECACACACACACACACACACA") // "SPECTRE         "
+	calling := []byte(" EEEFEBEEEIEBEOEECACACACACACACACA") // "DEADHAND        "
 	called[0], calling[0] = 0x20, 0x20
 	body := append(append(called, 0x00), append(calling, 0x00)...)
 	pkt := make([]byte, 4+len(body))
@@ -1471,7 +1471,7 @@ func AuditLdapDirectoryPostureGo(req *LdapPostureAuditReqGo) *LdapPostureAuditRe
 		}
 		if len(polIssues) > 0 {
 			rep.Findings = append(rep.Findings, LdapPostureFindingGo{
-				Agent: "SPECTRE-Socket-NVT",
+				Agent: "DEADHAND-Socket-NVT",
 				Title: fmt.Sprintf("[CONFIRMED] Weak Directory Password or Lockout Policy (%s)", host),
 				Category: "Directory Service Posture (LDAP)", Severity: "Medium", CVSS: 6.5,
 				Vector: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", CWE: "CWE-521",
@@ -1522,7 +1522,7 @@ func AuditLdapDirectoryPostureGo(req *LdapPostureAuditReqGo) *LdapPostureAuditRe
 		}
 		if len(preAuthAccts) > 0 {
 			rep.Findings = append(rep.Findings, LdapPostureFindingGo{
-				Agent: "SPECTRE-Socket-NVT",
+				Agent: "DEADHAND-Socket-NVT",
 				Title: fmt.Sprintf("[CONFIRMED] Directory Principals Without Kerberos Pre-Authentication (%s)", host),
 				Category: "Directory Service Posture (Kerberos/LDAP)", Severity: "High", CVSS: 7.5,
 				Vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N", CWE: "CWE-287",
@@ -1536,7 +1536,7 @@ func AuditLdapDirectoryPostureGo(req *LdapPostureAuditReqGo) *LdapPostureAuditRe
 		}
 		if len(unconstAccts) > 0 {
 			rep.Findings = append(rep.Findings, LdapPostureFindingGo{
-				Agent: "SPECTRE-Socket-NVT",
+				Agent: "DEADHAND-Socket-NVT",
 				Title: fmt.Sprintf("[CONFIRMED] Unconstrained Kerberos Delegation on Non-DC Principals (%s)", host),
 				Category: "Directory Service Posture (Kerberos/LDAP)", Severity: "High", CVSS: 8.1,
 				Vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N", CWE: "CWE-269",
@@ -1586,7 +1586,7 @@ func AuditLdapDirectoryPostureGo(req *LdapPostureAuditReqGo) *LdapPostureAuditRe
 			}
 			if len(riskyTpls) > 0 {
 				rep.Findings = append(rep.Findings, LdapPostureFindingGo{
-					Agent: "SPECTRE-Socket-NVT",
+					Agent: "DEADHAND-Socket-NVT",
 					Title: fmt.Sprintf("[CONFIRMED] ADCS Certificate Template Allows Enrollee-Supplied Subject (%s)", host),
 					Category: "PKI / Certificate Services Posture (ADCS)", Severity: "High", CVSS: 8.8,
 					Vector: "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H", CWE: "CWE-295",

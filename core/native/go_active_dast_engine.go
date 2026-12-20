@@ -1,4 +1,4 @@
-// SPECTRE Standalone Go Dual-Baseline Active DAST, Cache-Poisoning,
+// DEADHAND Standalone Go Dual-Baseline Active DAST, Cache-Poisoning,
 // Raw RFC 9112 Wire Framing & RFC 6455 Differential WebSocket Engine (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
@@ -94,7 +94,7 @@ var (
 	reDastHiddenTagGo  = regexp.MustCompile(`(?is)<input\b[^>]*type=['"]?hidden['"]?[^>]*>`)
 	reDastInputNameGo  = regexp.MustCompile(`(?is)\bname=['"]([^'"]{1,64})['"]`)
 	reDastInputValGo   = regexp.MustCompile(`(?is)\bvalue=['"]([^'"]{0,256})['"]`)
-	reDastXfhAttrGo    = regexp.MustCompile(`(?i)(?:href|src|action|content)\s*=\s*["'][^"']*diag-host\.spectre\.invalid`)
+	reDastXfhAttrGo    = regexp.MustCompile(`(?i)(?:href|src|action|content)\s*=\s*["'][^"']*diag-host\.deadhand\.invalid`)
 	reDastNodeStackGo  = regexp.MustCompile(`([a-zA-Z0-9_]*(?:Error|Exception):[^\r\n\\]{1,240})(?:\r?\n|\\r\\n|\\n)\s+at\s+[^\r\n\\]+\((?:/|[A-Za-z]:\\|node:|file://)[^\r\n\\]+\)`)
 	dastDebugSigsTable = []dastDebugSig{
 		{"Python Stack Trace", "Traceback (most recent call last):", "Medium"},
@@ -257,7 +257,7 @@ func newActiveDastRunner(req ActiveDastRequest) *activeDastRunner {
 			if isSchemaIdentifierFieldGo(hn) {
 				hm[hn] = "1"
 			} else {
-				hm[hn] = "spectre_diag"
+				hm[hn] = "deadhand_diag"
 			}
 		}
 		if hk := dastEndpointHeaderKeyGo(pu, ep.Method); hk != "" {
@@ -371,7 +371,7 @@ func (r *activeDastRunner) doRequest(
 	if err != nil {
 		return nil, err
 	}
-	hReq.Header.Set("User-Agent", "SPECTRE-VulnAgent/0.1.0")
+	hReq.Header.Set("User-Agent", "DEADHAND-VulnAgent/0.1.0")
 	hReq.Header.Set("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
 	if contentType != "" {
 		hReq.Header.Set("Content-Type", contentType)
@@ -445,8 +445,8 @@ func (r *activeDastRunner) getOriginSoft200(u *url.URL) dastSoft200Cal {
 	}
 	r.mu.Unlock()
 	cal := dastSoft200Cal{calibrated: true}
-	p1 := orig + "/spectre-dast-404-a9182"
-	p2 := orig + "/spectre-dast-404-b7341"
+	p1 := orig + "/deadhand-dast-404-a9182"
+	p2 := orig + "/deadhand-dast-404-b7341"
 	resp1, e1 := r.doRequest("GET", p1, "", nil, nil, false)
 	if e1 != nil {
 		return dastSoft200Cal{}
@@ -551,7 +551,7 @@ func (r *activeDastRunner) inspectVerboseDebugTrace(urlStr, hostK string, status
 				mShort = mShort[:50]
 			}
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] Verbose %s Disclosed (%s)", sig.Label, hostK),
 				Category:    "Information Disclosure / Debug Mode",
 				Severity:    sig.Severity,
@@ -575,7 +575,7 @@ func (r *activeDastRunner) inspectVerboseDebugTrace(urlStr, hostK string, status
 				firstLine = truncateValidUTF8Go(strings.ToValidUTF8(firstLine, ""), 80)
 			}
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] Verbose Node.js / Express Stack Trace Disclosed (%s)", hostK),
 				Category:    "Information Disclosure / Debug Mode",
 				Severity:    "Medium",
@@ -754,11 +754,11 @@ func (r *activeDastRunner) verifyQuoteParitySql(
 	if r.hasSeen("sqli:" + hostK + ":" + pName) {
 		return
 	}
-	rAlnum, _, e1 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "spectrediag1", "spectrediag1")
+	rAlnum, _, e1 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "deadhanddiag1", "deadhanddiag1")
 	if e1 != nil {
 		return
 	}
-	rOdd, uOdd, e2 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "spectre'diag", "spectrediag1")
+	rOdd, uOdd, e2 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "deadhand'diag", "deadhanddiag1")
 	if e2 != nil {
 		return
 	}
@@ -767,12 +767,12 @@ func (r *activeDastRunner) verifyQuoteParitySql(
 	alnumStr := string(rAlnum.Body)
 
 	if drvSig := findDastSqlDriverError(oddStr); drvSig != "" && !strings.Contains(baseStr, drvSig) && !strings.Contains(alnumStr, drvSig) {
-		rEven, _, e3 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "spectre''diag", "spectrediag1")
+		rEven, _, e3 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "deadhand''diag", "deadhanddiag1")
 		evenRecov := e3 == nil && findDastSqlDriverError(string(rEven.Body)) == ""
 		if evenRecov || rOdd.Status >= 500 {
 			if r.markSeen("sqli:" + hostK + ":" + pName) {
 				r.emitFinding(ActiveDastFinding{
-					Agent:       "SPECTRE-Web",
+					Agent:       "DEADHAND-Web",
 					Title:       fmt.Sprintf("[CONFIRMED] Unsanitized SQL Query Parameter via '%s' (%s)", pName, hostK),
 					Category:    "SQL Injection (Quote-Parity Verified)",
 					Severity:    "Critical",
@@ -792,7 +792,7 @@ func (r *activeDastRunner) verifyQuoteParitySql(
 	}
 
 	if rAlnum.Status == 200 && !isDastSoft200Clone(softCal, rAlnum.Body) && rOdd.Status >= 500 {
-		rEven, _, e3 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "spectre''diag", "spectrediag1")
+		rEven, _, e3 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "deadhand''diag", "deadhanddiag1")
 		if e3 != nil || rEven.Status != 200 {
 			return
 		}
@@ -803,11 +803,11 @@ func (r *activeDastRunner) verifyQuoteParitySql(
 		if structuralHashWebBfsGo(rEven.Body) != structuralHashWebBfsGo(rAlnum.Body) || dLen > dualBaselineThresholdWebBfsGo(len(rAlnum.Body), 0) {
 			return
 		}
-		rCtrlDQ, _, e4 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "spectre\"diag", "spectrediag1")
-		rOdd2, _, e5 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "spectre'diag", "spectrediag1")
+		rCtrlDQ, _, e4 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "deadhand\"diag", "deadhanddiag1")
+		rOdd2, _, e5 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "deadhand'diag", "deadhanddiag1")
 		if e4 == nil && e5 == nil && rCtrlDQ.Status == 200 && rOdd2.Status >= 500 && r.markSeen("sqli:"+hostK+":"+pName) {
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] Differential Quote-Parity SQL Injection via '%s' (%s)", pName, hostK),
 				Category:    "SQL Injection (Differential Parity)",
 				Severity:    "Critical",
@@ -833,7 +833,7 @@ func (r *activeDastRunner) verifyTemplateEval(
 		return
 	}
 	probe := "sp{{7*719}}tx_${7*719}z"
-	resp, uOut, err := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, probe, "spectrediag1")
+	resp, uOut, err := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, probe, "deadhanddiag1")
 	if err != nil || resp.Status >= 500 {
 		return
 	}
@@ -846,7 +846,7 @@ func (r *activeDastRunner) verifyTemplateEval(
 	}
 	if eng != "" && r.markSeen("ssti:"+hostK+":"+pName) {
 		r.emitFinding(ActiveDastFinding{
-			Agent:       "SPECTRE-Web",
+			Agent:       "DEADHAND-Web",
 			Title:       fmt.Sprintf("[CONFIRMED] Server-Side Template Expression Evaluation via '%s' (%s)", pName, hostK),
 			Category:    "Server-Side Template Injection (SSTI)",
 			Severity:    "Critical",
@@ -872,7 +872,7 @@ func (r *activeDastRunner) verifyOpenRedirect(baseU *url.URL, pName, hostK, base
 			return
 		}
 	}
-	resp, uOut, err := r.sendParamProbe("GET", false, baseU, nil, nil, pName, "https://example.org/spectre_check", "")
+	resp, uOut, err := r.sendParamProbe("GET", false, baseU, nil, nil, pName, "https://example.org/deadhand_check", "")
 	if err != nil {
 		return
 	}
@@ -880,7 +880,7 @@ func (r *activeDastRunner) verifyOpenRedirect(baseU *url.URL, pName, hostK, base
 		lu, lErr := url.Parse(resp.Location)
 		if lErr == nil && strings.EqualFold(lu.Hostname(), "example.org") && r.markSeen("redir:"+hostK+":"+pName) {
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] Verified Open Redirect via '%s' Parameter (%s)", pName, hostK),
 				Category:    "Open Redirect (Validated PoC)",
 				Severity:    "Medium",
@@ -913,7 +913,7 @@ func (r *activeDastRunner) verifyPathBoundary(
 	bStr := string(resp.Body)
 	if strings.Contains(bStr, "root:x:0:0:") && !strings.Contains(baseStr, "root:x:0:0:") && r.markSeen("lfi:"+hostK+":"+pName) {
 		r.emitFinding(ActiveDastFinding{
-			Agent:       "SPECTRE-Web",
+			Agent:       "DEADHAND-Web",
 			Title:       fmt.Sprintf("[CONFIRMED] Arbitrary Local File Read / Path Traversal via '%s' (%s)", pName, hostK),
 			Category:    "Path Traversal / Local File Disclosure",
 			Severity:    "Critical",
@@ -934,7 +934,7 @@ func (r *activeDastRunner) probeParamReflection(
 	method string, isApi bool, baseU *url.URL, params []string,
 	formDefs map[string]string, pName, hostK, origK, baseStr string,
 ) {
-	rCan, _, err := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "spectrecheck9182", "spectrecheck9182")
+	rCan, _, err := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "deadhandcheck9182", "deadhandcheck9182")
 	if err != nil || rCan.Status != 200 {
 		return
 	}
@@ -943,10 +943,10 @@ func (r *activeDastRunner) probeParamReflection(
 	}
 	ctLow := strings.ToLower(rCan.ContentType)
 	isRender := ctLow == "" || strings.Contains(ctLow, "text/html") || strings.Contains(ctLow, "application/xhtml") || strings.Contains(ctLow, "image/svg")
-	if !isRender || !strings.Contains(string(rCan.Body), "spectrecheck9182") || strings.Contains(baseStr, "spectrecheck9182") {
+	if !isRender || !strings.Contains(string(rCan.Body), "deadhandcheck9182") || strings.Contains(baseStr, "deadhandcheck9182") {
 		return
 	}
-	rRef, uRef, err2 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "sp7x\"'`</>", "spectrecheck9182")
+	rRef, uRef, err2 := r.sendParamProbe(method, isApi, baseU, params, formDefs, pName, "sp7x\"'`</>", "deadhandcheck9182")
 	if err2 != nil || rRef.Status != 200 || strings.Contains(strings.ToLower(rRef.ContentDisp), "attachment") {
 		return
 	}
@@ -1044,7 +1044,7 @@ func (r *activeDastRunner) probeEndpoint(ep ActiveDastEndpointInput) bool {
 			if isSchemaIdentifierFieldGo(hn) {
 				hm[hn] = "1"
 			} else {
-				hm[hn] = "spectre_diag"
+				hm[hn] = "deadhand_diag"
 			}
 		}
 		if hk := dastEndpointHeaderKeyGo(pu, method); hk != "" {
@@ -1059,7 +1059,7 @@ func (r *activeDastRunner) probeEndpoint(ep ActiveDastEndpointInput) bool {
 		formDefs = r.getFormDefaultsForHost(pu, hostK)
 	}
 
-	rBase, _, bErr := r.sendParamProbe(method, isApi, pu, params, formDefs, "", "", "spectrebase1")
+	rBase, _, bErr := r.sendParamProbe(method, isApi, pu, params, formDefs, "", "", "deadhandbase1")
 	if bErr != nil {
 		return false
 	}
@@ -1073,7 +1073,7 @@ func (r *activeDastRunner) probeEndpoint(ep ActiveDastEndpointInput) bool {
 				ccDisp = "(missing)"
 			}
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "SPECTRE-Protocol",
+				Agent:       "DEADHAND-Protocol",
 				Title:       fmt.Sprintf("Authenticated API Response Missing 'Cache-Control: no-store' (%s)", hostK),
 				Category:    "Cache Control Misconfiguration",
 				Severity:    "Low",
@@ -1125,7 +1125,7 @@ func hasXfhPoisonEvidenceGo(resp *dastHttpResp) (bool, string) {
 		return false, ""
 	}
 	if resp.Status >= 300 && resp.Status < 400 && resp.Location != "" {
-		if lu, err := url.Parse(resp.Location); err == nil && strings.EqualFold(lu.Hostname(), "diag-host.spectre.invalid") {
+		if lu, err := url.Parse(resp.Location); err == nil && strings.EqualFold(lu.Hostname(), "diag-host.deadhand.invalid") {
 			return true, fmt.Sprintf("HTTP %d Location: %s", resp.Status, resp.Location)
 		}
 	}
@@ -1236,7 +1236,7 @@ func (r *activeDastRunner) inspectRawWireRfc9112(u *url.URL, hostK string) {
 		return
 	}
 	wireReq := fmt.Sprintf(
-		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: SPECTRE-Framing-Audit/0.1.0\r\nConnection: close\r\n\r\n",
+		"HEAD %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: DEADHAND-Framing-Audit/0.1.0\r\nConnection: close\r\n\r\n",
 		reqPath, hostHdr,
 	)
 	if _, err := conn.Write([]byte(wireReq)); err != nil {
@@ -1279,7 +1279,7 @@ func (r *activeDastRunner) inspectRawWireRfc9112(u *url.URL, hostK string) {
 				cvss = 5.3
 			}
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "SPECTRE-Protocol",
+				Agent:       "DEADHAND-Protocol",
 				Title:       fmt.Sprintf("[CONFIRMED] HTTP/1.1 RFC 9112 Framing Ambiguity %s (%s)", ff.RuleID, hostK),
 				Category:    "HTTP/1.1 RFC 9112 Framing Anomaly",
 				Severity:    ff.Severity,
@@ -1312,10 +1312,10 @@ func (r *activeDastRunner) auditOriginHttpSurface(svcURL string) bool {
 		allow := strings.ToUpper(rOpt.Headers.Get("Allow") + "," + rOpt.Headers.Get("Public"))
 		if strings.Contains(allow, "TRACE") && r.markSeen("opt:"+orig) {
 			traceToken := "spdiag-" + randomHexNonceGo(4)
-			if rTr, eTr := r.doRequest("TRACE", svcURL, "", nil, map[string]string{"X-Spectre-Diag": traceToken}, false); eTr == nil {
+			if rTr, eTr := r.doRequest("TRACE", svcURL, "", nil, map[string]string{"X-DeadHand-Diag": traceToken}, false); eTr == nil {
 				if rTr.Status == 200 && strings.Contains(string(rTr.Body), traceToken) {
 					r.emitFinding(ActiveDastFinding{
-						Agent:       "SPECTRE-Protocol",
+						Agent:       "DEADHAND-Protocol",
 						Title:       fmt.Sprintf("[CONFIRMED] HTTP TRACE Method Active (%s)", hostK),
 						Category:    "HTTP Method Misconfiguration",
 						Severity:    "Low",
@@ -1324,7 +1324,7 @@ func (r *activeDastRunner) auditOriginHttpSurface(svcURL string) bool {
 						CWE:         "CWE-749",
 						OWASP:       "A05:2021 - Security Misconfiguration",
 						Asset:       svcURL,
-						Evidence:    fmt.Sprintf("TRACE %s returned HTTP 200 echoing X-Spectre-Diag header", svcURL),
+						Evidence:    fmt.Sprintf("TRACE %s returned HTTP 200 echoing X-DeadHand-Diag header", svcURL),
 						RootCause:   "Veb-server TRACE diagnostika metodiga so'rov sarlavhalarini tanada aks ettirishga ruxsat bermoqda.",
 						Remediation: "Web server konfiguratsiyasida TRACE/TRACK metodlarini o'chiring (`TraceEnable Off`).",
 						QoD:         95,
@@ -1344,7 +1344,7 @@ func (r *activeDastRunner) auditOriginHttpSurface(svcURL string) bool {
 	uCb.RawQuery = qCb.Encode()
 	cbURL := uCb.String()
 
-	rXfh, eXfh := r.doRequest("GET", cbURL, "", nil, map[string]string{"X-Forwarded-Host": "diag-host.spectre.invalid"}, false)
+	rXfh, eXfh := r.doRequest("GET", cbURL, "", nil, map[string]string{"X-Forwarded-Host": "diag-host.deadhand.invalid"}, false)
 	if eXfh == nil {
 		if hit, ev := hasXfhPoisonEvidenceGo(rXfh); hit {
 			persisted := false
@@ -1355,7 +1355,7 @@ func (r *activeDastRunner) auditOriginHttpSurface(svcURL string) bool {
 			}
 			if persisted && r.markSeen("cp_pers:"+orig) {
 				r.emitFinding(ActiveDastFinding{
-					Agent:       "SPECTRE-Protocol",
+					Agent:       "DEADHAND-Protocol",
 					Title:       fmt.Sprintf("[CONFIRMED] Persistent Web Cache Poisoning via X-Forwarded-Host (%s)", hostK),
 					Category:    "Web Cache Poisoning (Unkeyed Header)",
 					Severity:    "High",
@@ -1371,7 +1371,7 @@ func (r *activeDastRunner) auditOriginHttpSurface(svcURL string) bool {
 				})
 			} else if !persisted && r.markSeen("xfh_ref:"+orig) {
 				r.emitFinding(ActiveDastFinding{
-					Agent:       "SPECTRE-Web",
+					Agent:       "DEADHAND-Web",
 					Title:       fmt.Sprintf("[CONFIRMED] Unvalidated X-Forwarded-Host Link/Redirect Generation (%s)", hostK),
 					Category:    "Host Header / Cache-Poisoning Candidate",
 					Severity:    "Medium",
@@ -1380,7 +1380,7 @@ func (r *activeDastRunner) auditOriginHttpSurface(svcURL string) bool {
 					CWE:         "CWE-346",
 					OWASP:       "A05:2021 - Security Misconfiguration",
 					Asset:       svcURL,
-					Evidence:    ev + " on X-Forwarded-Host: diag-host.spectre.invalid",
+					Evidence:    ev + " on X-Forwarded-Host: diag-host.deadhand.invalid",
 					RootCause:   "Ilova X-Forwarded-Host qiymatini tekshirmasdan havola yoki Location sarlavhasida ishlatmoqda.",
 					Remediation: "Canonical SERVER_NAME / ALLOWED_HOSTS oq-ro'yxatini majburiy qiling.",
 					QoD:         95,
@@ -1430,7 +1430,7 @@ func (r *activeDastRunner) performRfc6455Handshake(u *url.URL, originHdr string,
 	fmt.Fprintf(&sb, "Sec-WebSocket-Key: %s\r\n", wsKey)
 	sb.WriteString("Sec-WebSocket-Version: 13\r\n")
 	fmt.Fprintf(&sb, "Origin: %s\r\n", originHdr)
-	sb.WriteString("User-Agent: SPECTRE-WS-Audit/0.1.0\r\n")
+	sb.WriteString("User-Agent: DEADHAND-WS-Audit/0.1.0\r\n")
 	if includeAuth {
 		for k, v := range r.req.AuthHeaders {
 			if strings.EqualFold(strings.TrimSpace(k), "cookie") && v != "" && !strings.ContainsAny(k+v, "\r\n") {
@@ -1505,7 +1505,7 @@ func (r *activeDastRunner) auditWebSocketOrigin(wsRaw string) bool {
 		return false
 	}
 	hostK := strings.ToLower(strings.Trim(pu.Hostname(), "[]"))
-	extOrigin := "https://diag-ws.spectre.invalid"
+	extOrigin := "https://diag-ws.deadhand.invalid"
 	hasCookieAuth := false
 	for k, v := range r.req.AuthHeaders {
 		if strings.EqualFold(strings.TrimSpace(k), "cookie") && strings.TrimSpace(v) != "" {
@@ -1522,7 +1522,7 @@ func (r *activeDastRunner) auditWebSocketOrigin(wsRaw string) bool {
 		stGuest, okGuest := r.performRfc6455Handshake(pu, extOrigin, false)
 		if (!okGuest || stGuest != 101) && r.markSeen("cswsh:"+hostK+":"+pu.Path) {
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "SPECTRE-Protocol",
+				Agent:       "DEADHAND-Protocol",
 				Title:       fmt.Sprintf("[CONFIRMED] Cross-Site WebSocket Hijacking (CSWSH) on '%s' (%s)", pu.Path, hostK),
 				Category:    "Cross-Site WebSocket Hijacking",
 				Severity:    "High",
@@ -1544,7 +1544,7 @@ func (r *activeDastRunner) auditWebSocketOrigin(wsRaw string) bool {
 		stPriv, okPriv := r.performRfc6455Handshake(pu, extOrigin, false)
 		if okPriv && stPriv == 101 && r.markSeen("cswsh_priv:"+hostK+":"+pu.Path) {
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "SPECTRE-Protocol",
+				Agent:       "DEADHAND-Protocol",
 				Title:       fmt.Sprintf("[CONFIRMED] Unauthenticated Privileged WebSocket Cross-Origin Handshake on '%s' (%s)", pu.Path, hostK),
 				Category:    "WebSocket Origin Validation Missing",
 				Severity:    "High",

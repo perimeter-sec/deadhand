@@ -1,6 +1,6 @@
 //go:build darwin || freebsd || openbsd || netbsd
 
-// SPECTRE macOS / BSD LOCAL_PEERCRED & File Ownership Guards (ABI=1000)
+// DEADHAND macOS / BSD LOCAL_PEERCRED & File Ownership Guards (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 

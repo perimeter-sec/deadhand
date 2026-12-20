@@ -1,4 +1,4 @@
-// SPECTRE Go Wire Self-Tests #48-#49: OASIS CSAF 2.0 / MSRC CVRF v3.0 & Signed HTTPS PSIRT Feed Guard
+// DEADHAND Go Wire Self-Tests #48-#49: OASIS CSAF 2.0 / MSRC CVRF v3.0 & Signed HTTPS PSIRT Feed Guard
 // SPDX-License-Identifier: MIT
 package main
 

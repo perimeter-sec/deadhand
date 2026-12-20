@@ -1,5 +1,5 @@
 """
-SPECTRE — Native Rust HTML5 DOM/Route Lexer, IPv6 Dual-Stack, CSP Nonce, UDP & WASM Modules
+DEADHAND — Native Rust HTML5 DOM/Route Lexer, IPv6 Dual-Stack, CSP Nonce, UDP & WASM Modules
 """
 
 from __future__ import annotations
@@ -182,7 +182,7 @@ def inspect_native_dom_and_lazy_routes(db, session, project_id: int, base_url: s
                         new_discoveries += 1
 
     db.log_task(
-        project_id, "SPECTRE-Runtime", "spectre_dom_route_lexer", "COMPLETED",
+        project_id, "DEADHAND-Runtime", "deadhand_dom_route_lexer", "COMPLETED",
         f"native:rust_dom_route_lexer {base_url}", f"Extracted {new_discoveries} DOM/JS routes and lazy chunks",
     )
     if new_discoveries:
@@ -276,7 +276,7 @@ def resolve_and_probe_ipv6_dual_stack(db, session, project_id: int, apex_domain:
                         is_cf_v6 = "cloudflare" in srv6.lower() or "cf-ray" in {k.lower() for k in r6.headers.keys()}
                         if is_cf_v4 and not is_cf_v6:
                             db.upsert_finding(
-                                project_id, "SPECTRE-Runtime (IPv6-DualStack)",
+                                project_id, "DEADHAND-Runtime (IPv6-DualStack)",
                                 f"[CONFIRMED] IPv6 Dual-Stack Origin Direct Access ({dom_name} -> [{v6_addr}])",
                                 "WAF / CDN Bypass via IPv6", "High", 7.8,
                                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-284", "A05:2021 - Security Misconfiguration",
@@ -333,7 +333,7 @@ def audit_csp_deep_and_static_nonce(db, session, project_id: int, base_url: str,
         if reused_nonces:
             issues += 1
             db.upsert_finding(
-                project_id, "SPECTRE-Runtime (CSP-Auditor)",
+                project_id, "DEADHAND-Runtime (CSP-Auditor)",
                 f"[CONFIRMED] Static / Reusable CSP Nonce Detected ({reused_nonces[0][:18]})",
                 "Content-Security-Policy Weakness", "High", 7.4,
                 "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N", "CWE-330", "A05:2021 - Security Misconfiguration",
@@ -411,7 +411,7 @@ def build_corporate_org_and_backend_correlation_graph(db, session, project_id: i
         summary_parts = [f"[{sig} -> {', '.join(hosts[:5])} ({len(hosts)} hosts)]" for sig, hosts in list(shared_backends.items())[:5]]
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "shared_backend_graph",
             "COMPLETED",
             apex_domain,
@@ -448,8 +448,8 @@ def predict_and_verify_semantic_rest_endpoints(db, session, project_id: int, bas
 
     cal_hash, cal_shash, cal_len, cal_status, cal_jitter = "", 0, -1, -1, 0
     try:
-        rc1 = session.get(urllib.parse.urljoin(base_url, "/api/v999_spectre_nonexistent/check"), timeout=4, verify=False, allow_redirects=False)
-        rc2 = session.get(urllib.parse.urljoin(base_url, "/api/v998_spectre_nonexistent/verify"), timeout=4, verify=False, allow_redirects=False)
+        rc1 = session.get(urllib.parse.urljoin(base_url, "/api/v999_deadhand_nonexistent/check"), timeout=4, verify=False, allow_redirects=False)
+        rc2 = session.get(urllib.parse.urljoin(base_url, "/api/v998_deadhand_nonexistent/verify"), timeout=4, verify=False, allow_redirects=False)
         cal_status = rc1.status_code
         cal_len = (len(rc1.text) + len(rc2.text)) // 2
         cal_jitter = abs(len(rc1.text) - len(rc2.text))
@@ -494,7 +494,7 @@ def predict_and_verify_semantic_rest_endpoints(db, session, project_id: int, bas
 
     if verified_preds:
         db.upsert_finding(
-            project_id, "SPECTRE-Runtime (Semantic-Predictor)",
+            project_id, "DEADHAND-Runtime (Semantic-Predictor)",
             f"[CONFIRMED] Undocumented Semantic REST Endpoints Discovered ({len(verified_preds)} routes)",
             "Hidden API Surface", "Medium", 5.3,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
@@ -554,7 +554,7 @@ def probe_udp_services_safe(db, project_id: int, log_fn, session=None) -> int:
             if it.get("has_finding"):
                 db.upsert_finding(
                     project_id,
-                    "SPECTRE-Runtime (UDP-Inspector)",
+                    "DEADHAND-Runtime (UDP-Inspector)",
                     str(it.get("title") or f"[CONFIRMED] Exposed UDP Service ({ip}:{p_num}/udp)"),
                     str(it.get("category") or "Network Service Exposure"),
                     str(it.get("severity") or "High"),
@@ -603,7 +603,7 @@ def _persist_server_timing_leak(
     if not is_first_t:
         return 0
     db.upsert_finding(
-        project_id, "SPECTRE-Runtime",
+        project_id, "DEADHAND-Runtime",
         f"Internal Microservice Metrics Disclosed in Server-Timing Header ({', '.join(services_leaked[:3])})",
         "Information Disclosure", "Low", 3.1,
         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
@@ -669,7 +669,7 @@ def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_u
                 if is_first_t:
                     hits += 1
                     db.upsert_finding(
-                        project_id, "SPECTRE-Runtime",
+                        project_id, "DEADHAND-Runtime",
                         f"Internal Microservice Metrics Disclosed in Server-Timing Header ({', '.join(services_leaked[:3])})",
                         "Information Disclosure", "Low", 3.1,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
@@ -721,7 +721,7 @@ def analyze_wasm_binaries_and_server_timing(db, session, project_id: int, base_u
                 hits += 1
                 db.log_task(
                     project_id,
-                    "SPECTRE-Intel",
+                    "DEADHAND-Intel",
                     "wasm_deconstructed",
                     "COMPLETED",
                     wu,
@@ -748,7 +748,7 @@ def run_runtime_network_suite(agent, project_id: int, apex_domain: str, primary_
     from core.scope_guard import ScopeGuard
     if ScopeGuard.extract_host(base_url).lower() == ScopeGuard.extract_host(primary_host).lower():
         run_plugin_safely(db, project_id, "rt_backend_correlator", build_corporate_org_and_backend_correlation_graph, db, session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_END)
-    db.log_task(project_id, "SPECTRE-Runtime", "runtime_network_suite", "COMPLETED", f"runtime_suite {base_url}", f"Executed Runtime & Network Suite on {base_url}")
+    db.log_task(project_id, "DEADHAND-Runtime", "runtime_network_suite", "COMPLETED", f"runtime_suite {base_url}", f"Executed Runtime & Network Suite on {base_url}")
 
 
 

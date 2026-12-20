@@ -1,4 +1,4 @@
-// SPECTRE Native Go Extended Web-Suite Posture & Asset Verification Checks (ABI=1000)
+// DEADHAND Native Go Extended Web-Suite Posture & Asset Verification Checks (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -391,7 +391,7 @@ func (e *webPostureBatchEngine) auditHiddenQueryParamsGo(
 			continue
 		}
 		_, _, b2 := e.fetchGo(true, "GET", targetU, map[string]string{"Cache-Control": "no-cache"}, nil, 65536)
-		_, _, bCal := e.fetchGo(true, "GET", targetU+"?spectre_cal_991=spcal991v", nil, nil, 65536)
+		_, _, bCal := e.fetchGo(true, "GET", targetU+"?deadhand_cal_991=spcal991v", nil, nil, 65536)
 		baseLen := len(b1)
 		baseTitle := strings.ToLower(extractTitleWebBfsGo(b1))
 		reflectsQuery := bytes.Contains(bCal, []byte("spcal991v"))
@@ -481,7 +481,7 @@ func (e *webPostureBatchEngine) auditHiddenQueryParamsGo(
 				Params:   foundForURL,
 				Category: "high_value_endpoint",
 				RiskTags: []string{"hidden_params"},
-				Source:   "spectre_param_miner",
+				Source:   "deadhand_param_miner",
 			})
 			paramHits = append(paramHits, paramHitRowGo{url: targetU, params: foundForURL})
 		}
@@ -533,7 +533,7 @@ func (e *webPostureBatchEngine) auditHiddenQueryParamsGo(
 		pEv = fmt.Sprintf("Reactive Parameters: %s | Sample Routes: %s", strings.Join(allParams, ", "), strings.Join(routes, ", "))
 	}
 	e.addFindingGo(WebPostureFindingGo{
-		Agent:       "SPECTRE-Web (Param-Miner)",
+		Agent:       "DEADHAND-Web (Param-Miner)",
 		Title:       pTitle,
 		Category:    "Hidden Surface Configuration",
 		Severity:    "Low",
@@ -593,12 +593,12 @@ func (e *webPostureBatchEngine) auditWebSocketCswshGo(
 		wsTargets = wsTargets[:6]
 	}
 
-	probeOrigin := "https://audit-check.spectre-verify.invalid"
+	probeOrigin := "https://audit-check.deadhand-verify.invalid"
 	wsHeaders := map[string]string{
 		"Connection":            "Upgrade",
 		"Upgrade":               "websocket",
 		"Sec-WebSocket-Version": "13",
-		"Sec-WebSocket-Key":     base64.StdEncoding.EncodeToString([]byte("spectre-ws-key16")),
+		"Sec-WebSocket-Key":     base64.StdEncoding.EncodeToString([]byte("deadhandws-key16")),
 		"Origin":                probeOrigin,
 	}
 	hasSessionCookies := false
@@ -649,7 +649,7 @@ func (e *webPostureBatchEngine) auditWebSocketCswshGo(
 					acaoDisp = "Accepted"
 				}
 				if e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Web (WebSocket-CSWSH)",
+					Agent:       "DEADHAND-Web (WebSocket-CSWSH)",
 					Title:       fmt.Sprintf("[CONFIRMED] Cross-Origin WebSocket / Socket.IO Handshake Allowed (%s)", wPath),
 					Category:    "WebSocket Origin Configuration",
 					Severity:    "High",
@@ -707,7 +707,7 @@ func (e *webPostureBatchEngine) auditMulticloudAndInfraGo(
 							sample = truncateValidUTF8Go(sample, 160)
 						}
 						if e.addFindingGo(WebPostureFindingGo{
-							Agent:       "SPECTRE-Web (Cloud-Enum)",
+							Agent:       "DEADHAND-Web (Cloud-Enum)",
 							Title:       fmt.Sprintf("[CONFIRMED] Publicly Readable Firebase Database (%s.firebaseio.com)", fbName),
 							Category:    "Cloud Storage Misconfiguration",
 							Severity:    "Critical",
@@ -734,7 +734,7 @@ func (e *webPostureBatchEngine) auditMulticloudAndInfraGo(
 	if stHeap == 200 && hdrHeap != nil && strings.Contains(strings.ToLower(hdrHeap.Get("Content-Type")), "octet-stream") {
 		if cl, err := strconv.Atoi(strings.TrimSpace(hdrHeap.Get("Content-Length"))); err == nil && cl > 100000 {
 			if e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web (Infra-Auditor)",
+				Agent:       "DEADHAND-Web (Infra-Auditor)",
 				Title:       "[CONFIRMED] Exposed Spring Boot Heapdump (/actuator/heapdump)",
 				Category:    "Infrastructure Exposure",
 				Severity:    "Critical",
@@ -790,8 +790,8 @@ func (e *webPostureBatchEngine) auditMulticloudAndInfraGo(
 			if matchedMarker == "" {
 				continue
 			}
-			calSt, _, calB1 := e.fetchGo(false, "GET", baseURL+"/spectre-cal-minio-8821", nil, nil, 32768)
-			_, _, calB2 := e.fetchGo(false, "GET", baseURL+"/spectre-cal-minio-9932", nil, nil, 32768)
+			calSt, _, calB1 := e.fetchGo(false, "GET", baseURL+"/deadhand-cal-minio-8821", nil, nil, 32768)
+			_, _, calB2 := e.fetchGo(false, "GET", baseURL+"/deadhand-cal-minio-9932", nil, nil, 32768)
 			if calSt == 200 {
 				bJit := absIntGo(len(calB1) - len(calB2))
 				tol := dualBaselineThresholdWebBfsGo(len(calB1), bJit)
@@ -813,7 +813,7 @@ func (e *webPostureBatchEngine) auditMulticloudAndInfraGo(
 		}
 		if matchedMarker != "" && strings.Contains(lowTxt, strings.ToLower(matchedMarker)) {
 			if e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web (Infra-Auditor)",
+				Agent:       "DEADHAND-Web (Infra-Auditor)",
 				Title:       "[CONFIRMED] " + sp.title,
 				Category:    "Infrastructure Exposure",
 				Severity:    sp.sev,
@@ -843,7 +843,7 @@ func (e *webPostureBatchEngine) auditMulticloudAndInfraGo(
 				cwe = "CWE-284"
 			}
 			if e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web (Cloud-Enum)",
+				Agent:       "DEADHAND-Web (Cloud-Enum)",
 				Title:       "[CONFIRMED] Public Cloud Object Storage Listing",
 				Category:    "Cloud Storage Misconfiguration",
 				Severity:    sev,
@@ -967,7 +967,7 @@ func (e *webPostureBatchEngine) auditDependencyConfusionGo(
 				return
 			}
 			if e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web (Dep-Confusion)",
+				Agent:       "DEADHAND-Web (Dep-Confusion)",
 				Title:       fmt.Sprintf("[CONFIRMED] Unclaimed Private NPM Package (%s) — Dependency Confusion", pkg),
 				Category:    "Supply-Chain / Dependency Confusion",
 				Severity:    "Critical",
@@ -1103,7 +1103,7 @@ func (e *webPostureBatchEngine) auditExternalLinksAndSriGo(
 				if cnErr != nil && errors.As(cnErr, &cnDnsErr) && cnDnsErr.IsNotFound && !cnDnsErr.IsTemporary {
 					sURL := extScriptHosts[shost]
 					if e.addFindingGo(WebPostureFindingGo{
-						Agent:       "SPECTRE-Web (Script-Auditor)",
+						Agent:       "DEADHAND-Web (Script-Auditor)",
 						Title:       fmt.Sprintf("[CONFIRMED] Unregistered External Script Domain — NXDOMAIN (%s)", shost),
 						Category:    "External Script Integrity & Domain Hygiene",
 						Severity:    "Critical",
@@ -1131,7 +1131,7 @@ func (e *webPostureBatchEngine) auditExternalLinksAndSriGo(
 		stG, _, _ := e.fetchExternalGo("GET", ghU, nil, 16384)
 		if stG == 404 {
 			if e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web (Broken-Link)",
+				Agent:       "DEADHAND-Web (Broken-Link)",
 				Title:       fmt.Sprintf("[CONFIRMED] Unclaimed GitHub Organization/Account Link (%s)", ghU),
 				Category:    "External Reference Hygiene",
 				Severity:    "High",
@@ -1158,7 +1158,7 @@ func (e *webPostureBatchEngine) auditExternalLinksAndSriGo(
 		txtT := string(bT)
 		if stT == 200 && !strings.Contains(txtT, "tgme_page_extra") && !strings.Contains(txtT, "tgme_page_title") {
 			if e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web (Broken-Link)",
+				Agent:       "DEADHAND-Web (Broken-Link)",
 				Title:       fmt.Sprintf("[CONFIRMED] Unclaimed Telegram Handle Linked on Site (@%s)", tgH),
 				Category:    "External Reference Hygiene",
 				Severity:    "Medium",
@@ -1244,7 +1244,7 @@ func (e *webPostureBatchEngine) auditCspDeepAndStaticNonceGo(
 					shortN = shortN[:18]
 				}
 				if e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Runtime (CSP-Auditor)",
+					Agent:       "DEADHAND-Runtime (CSP-Auditor)",
 					Title:       fmt.Sprintf("[CONFIRMED] Static / Reusable CSP Nonce Detected (%s)", shortN),
 					Category:    "Content-Security-Policy Weakness",
 					Severity:    "High",
@@ -1347,8 +1347,8 @@ func (e *webPostureBatchEngine) auditSemanticRestEndpointsGo(
 		resList = resList[:5]
 	}
 
-	calSt, _, rc1 := e.fetchGo(true, "GET", baseURL+"/api/v999_spectre_nonexistent/check", nil, nil, 32768)
-	_, _, rc2 := e.fetchGo(true, "GET", baseURL+"/api/v998_spectre_nonexistent/verify", nil, nil, 32768)
+	calSt, _, rc1 := e.fetchGo(true, "GET", baseURL+"/api/v999_deadhand_nonexistent/check", nil, nil, 32768)
+	_, _, rc2 := e.fetchGo(true, "GET", baseURL+"/api/v998_deadhand_nonexistent/verify", nil, nil, 32768)
 	calLen := len(rc1)
 	calJitter := absIntGo(calLen - len(rc2))
 	calSum := sha256.Sum256(rc1)
@@ -1418,7 +1418,7 @@ func (e *webPostureBatchEngine) auditSemanticRestEndpointsGo(
 		sampleRoutes = sampleRoutes[:10]
 	}
 	e.addFindingGo(WebPostureFindingGo{
-		Agent:       "SPECTRE-Runtime (Semantic-Predictor)",
+		Agent:       "DEADHAND-Runtime (Semantic-Predictor)",
 		Title:       fmt.Sprintf("[CONFIRMED] Undocumented Semantic REST Endpoints Discovered (%d routes)", len(verified)),
 		Category:    "Hidden API Surface",
 		Severity:    "Medium",
@@ -1552,7 +1552,7 @@ func (e *webPostureBatchEngine) auditWasmAndServerTimingGo(
 				sampleEps = sampleEps[:8]
 			}
 			e.addTaskLogGo(WebPostureTaskLogGo{
-				Agent:   "SPECTRE-Intel",
+				Agent:   "DEADHAND-Intel",
 				Tool:    "wasm_deconstructed",
 				Status:  "COMPLETED",
 				Command: wu,

@@ -1,5 +1,5 @@
 """
-SPECTRE — KB-Driven Phased Orchestrator, QoD Standard & Fault-Isolated Plugin Runner
+DEADHAND — KB-Driven Phased Orchestrator, QoD Standard & Fault-Isolated Plugin Runner
 ====================================================================================
 """
 
@@ -245,9 +245,9 @@ def run_plugin_safely(
     t0 = time.monotonic()
     fn_label = str(getattr(fn, "__name__", "") or repr(fn))
     canon_agent = (
-        "SPECTRE-Recon"
+        "DEADHAND-Recon"
         if plugin_name.startswith("r1_")
-        else ("SPECTRE-Socket-NVT" if "socket" in plugin_name else "SPECTRE-Web")
+        else ("DEADHAND-Socket-NVT" if "socket" in plugin_name else "DEADHAND-Web")
     )
     try:
         if kb is not None:

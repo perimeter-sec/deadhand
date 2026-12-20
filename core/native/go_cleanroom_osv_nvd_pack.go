@@ -1,4 +1,4 @@
-// SPECTRE Go Clean-Room Enterprise Server & Ecosystem Advisory Pack (NIST NVD / OSV / Debian)
+// DEADHAND Go Clean-Room Enterprise Server & Ecosystem Advisory Pack (NIST NVD / OSV / Debian)
 // SPDX-License-Identifier: MIT
 // 100% Copyright-Clean (US-Gov-Public-Domain & CC-BY-4.0) baseline CPE/SemVer advisories.
 package main

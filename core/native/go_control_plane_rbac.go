@@ -1,4 +1,4 @@
-// SPECTRE Enterprise Multi-User HTTPS Web-RBAC Control Plane, OIDC PKCE S256,
+// DEADHAND Enterprise Multi-User HTTPS Web-RBAC Control Plane, OIDC PKCE S256,
 // Tamper-Evident HMAC-SHA256 Audit Chain & Signed SIEM/Webhook Emitter (v0.1.0, ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
@@ -40,7 +40,7 @@ const (
 	RoleExecutiveReadOnly = "ExecutiveReadOnly"
 
 	ControlPlanePbkdf2Iters    = 210000
-	ControlPlaneSessionCookie  = "spectre_cp_sid"
+	ControlPlaneSessionCookie  = "deadhand_cp_sid"
 	ControlPlaneAuditGenesisGo = "GENESIS_0000000000000000000000000000000000000000000000000000000000000000"
 )
 
@@ -303,13 +303,13 @@ func mapOidcGroupsToRoleGo(groups []string) string {
 		gl := strings.ToLower(strings.TrimSpace(g))
 		cand := ""
 		switch gl {
-		case "spectre-admins", "orgadmin", "sec-admins":
+		case "deadhand-admins", "orgadmin", "sec-admins":
 			cand = RoleOrgAdmin
-		case "spectre-secops", "secopsengineer", "appsec-engineers":
+		case "deadhand-secops", "secopsengineer", "appsec-engineers":
 			cand = RoleSecOpsEngineer
-		case "spectre-auditors", "complianceauditor", "grc-auditors":
+		case "deadhand-auditors", "complianceauditor", "grc-auditors":
 			cand = RoleComplianceAuditor
-		case "spectre-executives", "executivereadonly", "ciso-exec":
+		case "deadhand-executives", "executivereadonly", "ciso-exec":
 			cand = RoleExecutiveReadOnly
 		}
 		if r := roleRankControlPlaneGo(cand); r > bestRank {
@@ -1232,7 +1232,7 @@ func (st *ControlPlaneServerStateGo) authenticateRequestGo(
 		return nil, false
 	}
 	if requireCsrf {
-		gotCsrf := strings.TrimSpace(r.Header.Get("X-Spectre-Csrf"))
+		gotCsrf := strings.TrimSpace(r.Header.Get("X-DeadHand-Csrf"))
 		if len(gotCsrf) == 0 || subtle.ConstantTimeCompare([]byte(gotCsrf), []byte(sess.CsrfToken)) != 1 {
 			st.AppendAuditEventGo(sess.Username, sess.Role, "CSRF_REJECTED", r.URL.Path)
 			http.Error(w, `{"error":"csrf_token_invalid"}`, http.StatusForbidden)
@@ -1590,14 +1590,14 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			}
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		rawHtml := []byte("<!DOCTYPE html><html><head><title>SPECTRE Studio</title></head><body>SPECTRE Web-RBAC Portal</body></html>")
+		rawHtml := []byte("<!DOCTYPE html><html><head><title>DEADHAND Studio</title></head><body>DEADHAND Web-RBAC Portal</body></html>")
 		if st.studioHtmlPath != "" {
 			if diskBytes, _, err := readBoundedRegularFileGo(st.studioHtmlPath, 8*1024*1024); err == nil && len(diskBytes) > 0 {
 				rawHtml = diskBytes
 			}
 		}
 		metaTag := fmt.Sprintf(
-			`<meta name="spectre-web-rbac" data-user="%s" data-role="%s" data-csrf="%s" data-lang="%s">`,
+			`<meta name="deadhand-web-rbac" data-user="%s" data-role="%s" data-csrf="%s" data-lang="%s">`,
 			html.EscapeString(sess.Username),
 			html.EscapeString(sess.Role),
 			html.EscapeString(sess.CsrfToken),
@@ -1694,7 +1694,7 @@ func buildControlPlaneMuxGo(st *ControlPlaneServerStateGo) *http.ServeMux {
 			}
 			rID, _ := f["rule_id"].(string)
 			if rID == "" {
-				rID = "SPECTRE-FINDING"
+				rID = "DEADHAND-FINDING"
 			}
 			tit, _ := f["title"].(string)
 			ass, _ := f["asset"].(string)
@@ -2159,7 +2159,7 @@ func FormatArcSightCefGo(version, ruleID, title string, cvss float64, asset, cwe
 		sevInt = 10
 	}
 	return fmt.Sprintf(
-		"CEF:0|SPECTRE|EnterpriseAppSec|%s|%s|%s|%d|dst=%s cs1Label=CWE cs1=%s",
+		"CEF:0|DEADHAND|EnterpriseAppSec|%s|%s|%s|%d|dst=%s cs1Label=CWE cs1=%s",
 		esc(version), esc(ruleID), esc(title), sevInt, escExt(asset), escExt(cwe),
 	)
 }
@@ -2195,7 +2195,7 @@ func EmitSignedSiemWebhookGo(req SiemWebhookEmitRequestGo) SiemWebhookEmitReport
 	tsStr := strconv.FormatInt(time.Now().UTC().Unix(), 10)
 	payloadBytes, err := json.Marshal(map[string]any{
 		"abi":       1000,
-		"source":    "SPECTRE-Control-Plane",
+		"source":    "DEADHAND-Control-Plane",
 		"timestamp": tsStr,
 		"events":    req.Events,
 	})
@@ -2216,9 +2216,9 @@ func EmitSignedSiemWebhookGo(req SiemWebhookEmitRequestGo) SiemWebhookEmitReport
 		return rep
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	httpReq.Header.Set("User-Agent", "SPECTRE-ControlPlane-Webhook/0.1.0")
-	httpReq.Header.Set("X-Spectre-Timestamp", tsStr)
-	httpReq.Header.Set("X-Spectre-Signature-256", sigHeader)
+	httpReq.Header.Set("User-Agent", "DEADHAND-ControlPlane-Webhook/0.1.0")
+	httpReq.Header.Set("X-DeadHand-Timestamp", tsStr)
+	httpReq.Header.Set("X-DeadHand-Signature-256", sigHeader)
 
 	resp, err := cli.Do(httpReq)
 	if err != nil {

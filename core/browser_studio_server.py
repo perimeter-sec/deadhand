@@ -1,9 +1,9 @@
 """
-SPECTRE Cross-Platform Loopback Browser Studio Server (`spectre_cli.py --ui`)
+DEADHAND Cross-Platform Loopback Browser Studio Server (`deadhand_cli.py --ui`)
 =============================================================================
 Serves the offline SHA-256 CSP-hardened `ui/studio_app.html` workstation over
 authenticated local loopback (`127.0.0.1`) so macOS, Windows, headless Linux,
-Docker, and SSH port-forwarded environments get the full interactive SPECTRE
+Docker, and SSH port-forwarded environments get the full interactive DEADHAND
 Studio UI in any modern browser without requiring GTK3 or WebKit2.
 """
 
@@ -28,16 +28,16 @@ from pathlib import Path
 from typing import Any
 
 from agents import active_web_auditor, cli_orchestrator, protocol_and_client, runtime_and_network, surface_prober
-from agents.recon_agent import SpectreReconEngine, clear_virtual_host_ip_map
-from agents.triage_chain_agent import SpectreTriageEngine
-from agents.vuln_agent import SpectreVulnAuditor
+from agents.recon_agent import DeadHandReconEngine, clear_virtual_host_ip_map
+from agents.triage_chain_agent import DeadHandTriageEngine
+from agents.vuln_agent import DeadHandVulnAuditor
 from core.compliance_exporter import (
     build_compliance_matrix,
     map_finding_compliance_controls,
 )
 from core.database import DatabaseManager
 from core.feed_updater import sync_cisa_kev_feed
-from core.http_engine import SpectreHttpSession, is_unsafe_redirect_target
+from core.http_engine import DeadHandHttpSession, is_unsafe_redirect_target
 from core.i18n_catalog import normalize_lang_code
 from core.nvt_declarative_engine import _is_safe_readonly_step_py
 from core.models import (
@@ -120,9 +120,9 @@ class BrowserStudioBackend:
         reg_pf = self.runtime_dir / "config" / "tools_registry.yaml"
         if not reg_pf.is_file():
             reg_pf = ROOT_DIR / "config" / "tools_registry.yaml"
-        self.recon_agent = SpectreReconEngine(self.db, str(reg_pf))
-        self.vuln_agent = SpectreVulnAuditor(self.db, shared_session=self.recon_agent.session)
-        self.triage_agent = SpectreTriageEngine(self.db, reports_dir=str(self.reports_dir))
+        self.recon_agent = DeadHandReconEngine(self.db, str(reg_pf))
+        self.vuln_agent = DeadHandVulnAuditor(self.db, shared_session=self.recon_agent.session)
+        self.triage_agent = DeadHandTriageEngine(self.db, reports_dir=str(self.reports_dir))
 
         self.boot_token = secrets.token_urlsafe(32)
         self.session_cookie = secrets.token_urlsafe(32)
@@ -336,7 +336,7 @@ class BrowserStudioBackend:
                 eff_git_ref = str(run_git_ref or notes_obj.get("since_git_ref") or "").strip()
                 proj_tgt = str(proj_row.get("primary_target") or "").strip().lower()
                 skip_net_recon = proj_tgt in ("repo-audit.local", "oci-audit.local", "netos-audit.local") or eff_lsc.lower().startswith(("oci://", "oci-registry://"))
-                _prog(0.05, f"SPECTRE {phase.upper()} scan running...")
+                _prog(0.05, f"DEADHAND {phase.upper()} scan running...")
                 if (not skip_net_recon) and phase in ("all", "recon") and not cancel_ev.is_set():
                     self.recon_agent.run_full_recon(
                         pid,
@@ -557,7 +557,7 @@ class BrowserStudioBackend:
                 elif is_unsafe_redirect_target(url, sg, proxy_active=bool(px)):
                     _push("repeater", {"output": f"[SSRF-BLOCKED] {url} rejected by loopback/IMDS/rebinding guard."})
                 else:
-                    sess = SpectreHttpSession(scope=sg)
+                    sess = DeadHandHttpSession(scope=sg)
                     try:
                         if px:
                             sess.proxies.update({"http": px, "https": px})
@@ -694,7 +694,7 @@ class BrowserStudioServer:
                     ck.load(raw_ck)
                 except Exception:
                     return False
-                morsel = ck.get("spectre_studio_sid")
+                morsel = ck.get("deadhand_studio_sid")
                 return bool(morsel and hmac.compare_digest(morsel.value, srv_ref.backend.session_cookie))
 
             def _check_host_authority(self) -> bool:
@@ -713,7 +713,7 @@ class BrowserStudioServer:
             def _check_csrf_and_origin(self) -> bool:
                 if not self._check_host_authority() or not self._check_session_cookie():
                     return False
-                got_csrf = str(self.headers.get("X-Spectre-Csrf") or "")
+                got_csrf = str(self.headers.get("X-DeadHand-Csrf") or "")
                 if not got_csrf or not hmac.compare_digest(got_csrf, srv_ref.backend.csrf_token):
                     return False
                 origin = str(self.headers.get("Origin") or "").strip()
@@ -749,7 +749,7 @@ class BrowserStudioServer:
                     self._send_bytes(
                         HTTPStatus.FORBIDDEN,
                         "text/plain; charset=utf-8",
-                        b"SPECTRE Studio loopback Host header required.",
+                        b"DEADHAND Studio loopback Host header required.",
                     )
                     return
                 parsed = urllib.parse.urlparse(self.path)
@@ -759,18 +759,18 @@ class BrowserStudioServer:
                     set_ck_hdr: dict[str, str] = {}
                     if tok_q and hmac.compare_digest(tok_q, srv_ref.backend.boot_token):
                         set_ck_hdr["Set-Cookie"] = (
-                            f"spectre_studio_sid={srv_ref.backend.session_cookie}; "
+                            f"deadhand_studio_sid={srv_ref.backend.session_cookie}; "
                             "HttpOnly; SameSite=Strict; Path=/"
                         )
                     elif not self._check_session_cookie():
                         self._send_bytes(
                             HTTPStatus.FORBIDDEN,
                             "text/plain; charset=utf-8",
-                            b"SPECTRE Studio session token required (?token=...).",
+                            b"DEADHAND Studio session token required (?token=...).",
                         )
                         return
                     meta_tag = (
-                        f'<meta name="spectre-browser-studio" '
+                        f'<meta name="deadhand-browser-studio" '
                         f'data-csrf="{html.escape(srv_ref.backend.csrf_token, quote=True)}" '
                         f'data-lang="{html.escape(srv_ref.backend.lang, quote=True)}">\n</head>'
                     )

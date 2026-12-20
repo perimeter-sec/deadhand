@@ -1,4 +1,4 @@
-// SPECTRE Outbound-Only mTLS 1.3 Remote Zone Network Scanner Hub & Ed25519 Signed CIDR Job Relay (ABI=1000)
+// DEADHAND Outbound-Only mTLS 1.3 Remote Zone Network Scanner Hub & Ed25519 Signed CIDR Job Relay (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -90,7 +90,7 @@ func CanonicalZoneJobSigningBytesGo(job ZoneScanJobGo) []byte {
 		pStrs = append(pStrs, strconv.Itoa(p))
 	}
 	msg := fmt.Sprintf(
-		"spectre-zone-job-v1|id=%s|zone=%s|cidrs=%s|targets=%s|ports=%s|exp=%d",
+		"deadhand-zone-job-v1|id=%s|zone=%s|cidrs=%s|targets=%s|ports=%s|exp=%d",
 		strings.TrimSpace(job.JobID),
 		strings.TrimSpace(job.ZoneID),
 		strings.Join(cidrs, ","),

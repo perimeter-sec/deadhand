@@ -1,4 +1,4 @@
-// SPECTRE Native Go Scoped & Proxy-Fail-Closed HTTP Exchange Transport (ABI=1000)
+// DEADHAND Native Go Scoped & Proxy-Fail-Closed HTTP Exchange Transport (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 

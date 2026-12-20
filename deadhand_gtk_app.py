@@ -36,16 +36,16 @@ for _wk_ver in ("4.1", "4.0"):
     except Exception:
         pass
 
-GLib.set_prgname("spectre-recon")
-GLib.set_application_name("SPECTRE Recon Studio")
-Gdk.set_program_class("spectre-recon")
+GLib.set_prgname("deadhand")
+GLib.set_application_name("DEADHAND Recon Studio")
+Gdk.set_program_class("deadhand")
 
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
-from agents.recon_agent import SpectreReconEngine, clear_virtual_host_ip_map
-from agents.triage_chain_agent import SpectreTriageEngine
-from agents.vuln_agent import SpectreVulnAuditor
+from agents.recon_agent import DeadHandReconEngine, clear_virtual_host_ip_map
+from agents.triage_chain_agent import DeadHandTriageEngine
+from agents.vuln_agent import DeadHandVulnAuditor
 from agents import active_web_auditor, cli_orchestrator, protocol_and_client, runtime_and_network, surface_prober
 from core.database import DatabaseManager
 from core.i18n_catalog import get_ordered_languages, normalize_lang_code, tr
@@ -57,14 +57,14 @@ DARK_CSS = (BASE_DIR / "ui" / "gtk_dark.css").read_bytes()
 STUDIO_HTML_PATH = BASE_DIR / "ui" / "studio_app.html"
 
 
-class ApexNativeWindow(Gtk.Window):
+class DeadHandNativeWindow(Gtk.Window):
     def __init__(self):
-        super().__init__(title="SPECTRE Recon & Attack Surface Studio v0.1.0")
+        super().__init__(title="DEADHAND Recon & Attack Surface Studio v0.1.0")
         self.set_default_size(1400, 840)
         self.maximize()
-        icon_path = BASE_DIR / "ui" / "spectre-icon.svg"
+        icon_path = BASE_DIR / "ui" / "deadhand-icon.svg"
         if not icon_path.exists():
-            icon_path = BASE_DIR / "ui" / "apex-icon.svg"
+            icon_path = BASE_DIR / "ui" / "deadhand-studio-icon.svg"
         if icon_path.exists():
             try:
                 self.set_icon_from_file(str(icon_path))
@@ -87,13 +87,13 @@ class ApexNativeWindow(Gtk.Window):
         reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
         if not reg_pf.is_file():
             reg_pf = BASE_DIR / "config" / "tools_registry.yaml"
-        self.recon_agent = SpectreReconEngine(self.db, str(reg_pf))
-        self.vuln_agent = SpectreVulnAuditor(self.db, shared_session=self.recon_agent.session)
-        self._lang = normalize_lang_code(os.environ.get("SPECTRE_LANG", "en"))
+        self.recon_agent = DeadHandReconEngine(self.db, str(reg_pf))
+        self.vuln_agent = DeadHandVulnAuditor(self.db, shared_session=self.recon_agent.session)
+        self._lang = normalize_lang_code(os.environ.get("DEADHAND_LANG", "en"))
         self._syncing_lang_widget = False
         self._headerbar = None
         self.lang_combo = None
-        self.triage_agent = SpectreTriageEngine(self.db, str(RUNTIME_DIR / "reports"), lang=self._lang)
+        self.triage_agent = DeadHandTriageEngine(self.db, str(RUNTIME_DIR / "reports"), lang=self._lang)
 
         self.current_project_id = None
         self.is_running_job = False
@@ -124,7 +124,7 @@ class ApexNativeWindow(Gtk.Window):
         self.refresh_projects()
         self.refresh_tools()
         self.refresh_daemon_telemetry()
-        self.log_msg("[SPECTRE v0.1.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
+        self.log_msg("[DEADHAND v0.1.0 Workstation] Sovereign Polyglot Rust + Go UDS Daemon + C++17 Native Systems (>76% Native Code, ABI 1000, Live Proxy :8088) initialized.")
         GLib.timeout_add(220, self._flush_log_queue)
         GLib.timeout_add(2500, self._periodic_refresh)
 
@@ -237,7 +237,7 @@ class ApexNativeWindow(Gtk.Window):
                 .replace("\u2028", "\\u2028")
                 .replace("\u2029", "\\u2029")
             )
-            js_code = f"window.__spectreDispatch && window.__spectreDispatch({ev_json}, {pl_json});"
+            js_code = f"window.__deadhandDispatch && window.__deadhandDispatch({ev_json}, {pl_json});"
             if hasattr(self.webview, "evaluate_javascript"):
                 self.webview.evaluate_javascript(js_code, -1, None, None, None, None, None)
             else:
@@ -262,8 +262,8 @@ class ApexNativeWindow(Gtk.Window):
 
         if WebKit2 is not None and STUDIO_HTML_PATH.is_file():
             ucm = WebKit2.UserContentManager()
-            ucm.register_script_message_handler("spectre")
-            ucm.connect("script-message-received::spectre", self._on_webkit_ipc)
+            ucm.register_script_message_handler("deadhand")
+            ucm.connect("script-message-received::deadhand", self._on_webkit_ipc)
             self.webview = WebKit2.WebView.new_with_user_content_manager(ucm)
             ws = self.webview.get_settings()
             ws.set_property("enable-javascript", True)
@@ -287,7 +287,7 @@ class ApexNativeWindow(Gtk.Window):
             self.add(self.webview)
             self.webview.load_html(STUDIO_HTML_PATH.read_text(encoding="utf-8"), STUDIO_HTML_PATH.parent.as_uri() + "/")
             return
-        self.add(Gtk.Label(label="gir1.2-webkit2-4.1 required for SPECTRE Studio UI"))
+        self.add(Gtk.Label(label="gir1.2-webkit2-4.1 required for DEADHAND Studio UI"))
 
     def _on_decide_policy(self, _webview, decision, decision_type):
         try:
@@ -329,7 +329,7 @@ class ApexNativeWindow(Gtk.Window):
         act = str(msg.get("action") or "")
         if act == "ready":
             self._ui_ready = True
-            if not os.environ.get("SPECTRE_LANG") and msg.get("lang"):
+            if not os.environ.get("DEADHAND_LANG") and msg.get("lang"):
                 self._apply_lang_state(str(msg.get("lang")), emit_to_js=False)
             else:
                 self._js_emit("lang_sync", {"lang": self._lang})
@@ -1050,7 +1050,7 @@ class ApexNativeWindow(Gtk.Window):
             _emit_bola_block("[SCOPE-BLOCKED] Avval loyiha yarating yoki tanlang.")
             return
         if m_up not in ("GET", "HEAD", "OPTIONS", "POST") or (m_up == "POST" and req_body and not _is_safe_readonly_step_py("POST", "/", req_body)):
-            _emit_bola_block(f"[READ-ONLY-GUARD] Mutating HTTP verb '{m_up}' blocked by SPECTRE defensive read-only policy.")
+            _emit_bola_block(f"[READ-ONLY-GUARD] Mutating HTTP verb '{m_up}' blocked by DEADHAND defensive read-only policy.")
             return
         px_u = (proxy_val or self._proxy_url or "").strip()
         if px_u and not self._is_valid_proxy_url(px_u):
@@ -1103,7 +1103,7 @@ class ApexNativeWindow(Gtk.Window):
             if pid and hits:
                 h0 = hits[0]
                 self.db.upsert_finding(
-                    pid, "SPECTRE-Schema", f"[CONFIRMED] {h0.get('class', 'BOLA')} on {h0.get('method', 'GET')} {h0.get('endpoint', '')}",
+                    pid, "DEADHAND-Schema", f"[CONFIRMED] {h0.get('class', 'BOLA')} on {h0.get('method', 'GET')} {h0.get('endpoint', '')}",
                     "Broken Object / Function Level Authorization", str(h0.get("severity") or "High"), 8.6,
                     "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N", str(h0.get("cwe") or "CWE-639"),
                     "A01:2021 - Broken Access Control", url, str(h0.get("evidence") or ""),
@@ -1273,7 +1273,7 @@ class ApexNativeWindow(Gtk.Window):
         def _exp_worker():
             res = cli_orchestrator.export_project_artifacts(self.db, pid)
             msg = (
-                "--- SPECTRE v0.1.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
+                "--- DEADHAND v0.1.0 MULTI-FORMAT & 7-FRAMEWORK ARTIFACTS EXPORTED ---\n"
                 f"- OASIS SARIF 2.1.0 (GitHub/DefectDojo): {res['sarif_json']}\n"
                 f"- CycloneDX 1.5 VEX SBOM (CPE + purl): {res['cyclonedx_sbom_json']}\n"
                 f"- ISO/IEC 5962 SPDX 2.3 SBOM (purl + CPE): {res['spdx_sbom_json']}\n"
@@ -1364,7 +1364,7 @@ class ApexNativeWindow(Gtk.Window):
         except ValueError:
             cvss = 7.5
         self.db.upsert_finding(
-            self.current_project_id, "SPECTRE-Manual-PoC", title, "Manual Verification",
+            self.current_project_id, "DEADHAND-Manual-PoC", title, "Manual Verification",
             sev, cvss, "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N", "CWE-284", "A01:2021 - Broken Access Control",
             str(d.get("asset") or "").strip(), str(d.get("evidence") or "").strip(),
             "Manual verification by security auditor", str(d.get("remediation") or "").strip(),
@@ -1486,11 +1486,11 @@ class ApexNativeWindow(Gtk.Window):
         threading.Thread(target=_worker, daemon=True).start()
 
 
-SpectreStudioWindow = ApexNativeWindow
+DeadHandStudioWindow = DeadHandNativeWindow
 
 
 if __name__ == "__main__":
-    win = SpectreStudioWindow()
+    win = DeadHandStudioWindow()
     win.connect("destroy", Gtk.main_quit)
     win.show_all()
     win.present()

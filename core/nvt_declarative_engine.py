@@ -1,4 +1,4 @@
-"""SPECTRE Declarative NVT Signature Engine."""
+"""DEADHAND Declarative NVT Signature Engine."""
 from __future__ import annotations
 
 import concurrent.futures
@@ -178,7 +178,7 @@ def _check_yaml_node_budget(node: Any, _budget: list[int] | None = None, _depth:
 
 
 def parse_custom_yaml_nvt(raw_yaml: str) -> list[dict[str, Any]]:
-    """Parses native SPECTRE YAML rules or Nuclei-compatible HTTP YAML templates (including negative matchers)."""
+    """Parses native DEADHAND YAML rules or Nuclei-compatible HTTP YAML templates (including negative matchers)."""
     from core.models import safe_yaml_load_fallback
     if not raw_yaml or len(raw_yaml) > 524288 or raw_yaml.count("*") > 64:
         return []
@@ -841,8 +841,8 @@ def run_declarative_nvt_catalog(
                     rl_g = rule_by_id.get(pid) or gf
                     local_hits.append((rl_g, str(gf.get("asset") or base_u), 64))
         try:
-            rc1 = http_engine.request("GET", f"{base_u}/spectre-decl-cal-7741", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
-            rc2 = http_engine.request("GET", f"{base_u}/spectre-decl-cal-8852", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+            rc1 = http_engine.request("GET", f"{base_u}/deadhand-decl-cal-7741", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
+            rc2 = http_engine.request("GET", f"{base_u}/deadhand-decl-cal-8852", timeout=(2.0, 2.8), allow_redirects=False, max_bytes=16384)
             rc_txt = rc1.text or ""
             cal_jit = abs(len(rc_txt) - len(rc2.text or ""))
             cal = (rc1.status_code, len(rc_txt), _sig16(rc_txt), fast_structural_hash(rc_txt[:16384]), rc_txt[:2048].lower(), cal_jit)
@@ -910,7 +910,7 @@ def run_declarative_nvt_catalog(
         )
         db.upsert_finding(
             project_id,
-            "SPECTRE-Web",
+            "DEADHAND-Web",
             f"[CONFIRMED] {rl['title']} {suffix}",
             str(rl.get("category") or "Security Misconfiguration"),
             str(rl.get("severity") or "Medium"),
@@ -1014,7 +1014,7 @@ def run_hostkb_nvt_v3_dag_audit(
             qod_i = int(f_it.get("qod") or 95)
             db.upsert_finding(
                 project_id,
-                "SPECTRE-Web",
+                "DEADHAND-Web",
                 str(f_it["title"]),
                 str(f_it.get("category") or "KB-Gated Enterprise NVT v3"),
                 str(f_it.get("severity") or "High"),
@@ -1031,8 +1031,8 @@ def run_hostkb_nvt_v3_dag_audit(
             written += 1
         db.log_task(
             project_id,
-            "SPECTRE-Web",
-            "spectre_nvt_v3_dag",
+            "DEADHAND-Web",
+            "deadhand_nvt_v3_dag",
             "COMPLETED",
             target_url,
             f"Sent={rep.get('requests_sent', 0)} | SavedByKB={rep.get('requests_saved_by_kb', 0)} | Findings={written}",

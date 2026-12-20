@@ -1,9 +1,9 @@
 """
-SPECTRE Stage 3-6 Native Go & Rust Web Surface Orchestration Bridge
+DEADHAND Stage 3-6 Native Go & Rust Web Surface Orchestration Bridge
 ===================================================================
 Delegates HTTP/2 BFS Web Crawling, OpenAPI/GraphQL/Manifest Extraction, Dual-Baseline
 Soft-200 Calibration, and Comment-Immune JS/SourceMap Lexical/AST Analysis to compiled
-Go (`spectre-intel-indexer -crawl-bfs`) and Rust (`libspectre_rust_core.so`) kernels.
+Go (`deadhand-intel-indexer -crawl-bfs`) and Rust (`libdeadhand_rust_core.so`) kernels.
 """
 
 from __future__ import annotations
@@ -273,7 +273,7 @@ def run_native_go_stage45_crawler(
             seen_comment_hosts.add(domain)
         agent.db.upsert_finding(
             project_id,
-            "SPECTRE-Web (HTML-Miner)",
+            "DEADHAND-Web (HTML-Miner)",
             f"Developer Comments / Hints in HTML Source ({domain})",
             "Information Disclosure",
             "Low",
@@ -292,7 +292,7 @@ def run_native_go_stage45_crawler(
             continue
         agent.db.upsert_finding(
             project_id,
-            str(fd.get("module") or "SPECTRE-Web"),
+            str(fd.get("module") or "DEADHAND-Web"),
             str(fd["title"]),
             str(fd.get("category") or "Security Misconfiguration"),
             str(fd.get("severity") or "Medium"),
@@ -310,7 +310,7 @@ def run_native_go_stage45_crawler(
     eps_n = len(rep.get("endpoints") or [])
     if pages_n > 0 or eps_n > 0 or js_discovered:
         log_fn(
-            f"  [SPECTRE-Go-BFS] {base_url} -> Depth-3 crawl: {pages_n} sahifa, "
+            f"  [DEADHAND-Go-BFS] {base_url} -> Depth-3 crawl: {pages_n} sahifa, "
             f"{eps_n} endpoint, {len(js_discovered)} JS paket."
         )
     return js_discovered, True
@@ -557,7 +557,7 @@ def run_native_go_stage3_batch(
             log_fn(f"  [EXTERNAL-REDIRECT] {ext['url']} -> {t_str} (Scope tashqarisidagi domenga yo'naltirilgan)")
             agent.db.log_task(
                 project_id,
-                "SPECTRE-Intel",
+                "DEADHAND-Intel",
                 "external_redirect",
                 "COMPLETED",
                 str(ext["url"]),
@@ -568,7 +568,7 @@ def run_native_go_stage3_batch(
             pip = str(pl["ip"])
             agent.db.upsert_finding(
                 project_id,
-                "SPECTRE-Recon",
+                "DEADHAND-Recon",
                 f"Internal Private IP Leaked in HTTP Headers ({pip})",
                 "Information Disclosure",
                 "Low",
@@ -778,7 +778,7 @@ def probe_single_http_python_fallback(
                     if first_ext:
                         log_fn(f"  [EXTERNAL-REDIRECT] {url} -> {loc_full} (Scope tashqarisidagi domenga yo'naltirilgan)")
                         agent.db.log_task(
-                            project_id, "SPECTRE-Intel", "external_redirect", "COMPLETED",
+                            project_id, "DEADHAND-Intel", "external_redirect", "COMPLETED",
                             url, f"External Redirect ({resp.status_code}) -> {loc_full[:180]}",
                         )
         agent._probe_tls.last_status = resp.status_code
@@ -835,7 +835,7 @@ def probe_single_http_python_fallback(
                 agent.db.upsert_domain(project_id, ch_low, source="http_header_csp")
         for priv_ip in re.findall(r"\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b", header_blob):
             agent.db.upsert_finding(
-                project_id, "SPECTRE-Recon", f"Internal Private IP Leaked in HTTP Headers ({priv_ip})",
+                project_id, "DEADHAND-Recon", f"Internal Private IP Leaked in HTTP Headers ({priv_ip})",
                 "Information Disclosure", "Low", 3.7, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                 "CWE-200", "A05:2021 - Security Misconfiguration", url,
                 f"Leaked RFC1918 Private IP in Response Header: {priv_ip}",

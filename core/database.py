@@ -798,7 +798,7 @@ class DatabaseManager:
                 (project_id, domain, ip, cname or "", json.dumps(merged_recs), cdn_waf or "", source or "recon", self.now()),
             )
 
-    def upsert_port(self, project_id: int, host: str, port: int, protocol: str = "tcp", ip: str = "", service: str = "", version: str = "", banner: str = "", source: str = "spectre_socket"):
+    def upsert_port(self, project_id: int, host: str, port: int, protocol: str = "tcp", ip: str = "", service: str = "", version: str = "", banner: str = "", source: str = "deadhand_socket"):
         host = (host or ip).strip().lower().rstrip(".")
         ip = (ip or "").strip()
         if not host or not (1 <= int(port) <= 65535):
@@ -1114,7 +1114,7 @@ class DatabaseManager:
             )
 
     def log_task(self, project_id: int, agent: str, tool: str, status: str, command: str = "", summary: str = ""):
-        with self._lock, self._get_conn(bump_rev=(agent == "SPECTRE-Intel")) as conn:
+        with self._lock, self._get_conn(bump_rev=(agent == "DEADHAND-Intel")) as conn:
             conn.execute(
                 "INSERT INTO task_logs (project_id, agent, tool, status, command, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (project_id, agent, tool, status, command, summary, self.now()),
@@ -1165,40 +1165,40 @@ class DatabaseManager:
     def normalize_agent_tag(agent: str, category: str = "", asset: str = "") -> str:
         ag = (agent or "").strip()
         if not ag:
-            return "SPECTRE-Web"
-        if ag.startswith("SPECTRE-") and not ag.startswith(("SPECTRE-Agent", "SPECTRE-ACT_", "SPECTRE-ActiveWeb", "SPECTRE-SchemaIAM", "SPECTRE-TLS-Audit")):
+            return "DEADHAND-Web"
+        if ag.startswith("DEADHAND-") and not ag.startswith(("DEADHAND-Agent", "DEADHAND-ACT_", "DEADHAND-ActiveWeb", "DEADHAND-SchemaIAM", "DEADHAND-TLS-Audit")):
             return ag
-        if ag == "SPECTRE-ActiveWeb":
-            return "SPECTRE-Web"
-        if ag == "SPECTRE-SchemaIAM":
-            return "SPECTRE-Schema"
-        if ag == "SPECTRE-TLS-Audit":
-            return "SPECTRE-Protocol"
-        if ag.startswith("SPECTRE-ACT_"):
-            return "SPECTRE-Recon" if "r1_" in (category or "") else "SPECTRE-Web"
+        if ag == "DEADHAND-ActiveWeb":
+            return "DEADHAND-Web"
+        if ag == "DEADHAND-SchemaIAM":
+            return "DEADHAND-Schema"
+        if ag == "DEADHAND-TLS-Audit":
+            return "DEADHAND-Protocol"
+        if ag.startswith("DEADHAND-ACT_"):
+            return "DEADHAND-Recon" if "r1_" in (category or "") else "DEADHAND-Web"
         ag_u = ag.upper()
         cat_u = (category or "").upper()
         if "CICD" in ag_u or "CI/CD" in cat_u or "WORKFLOW" in cat_u:
-            return "SPECTRE-CICD"
+            return "DEADHAND-CICD"
         if "AI-" in ag_u or "AI " in ag_u or "AI/" in cat_u or "LLM" in cat_u or "MCP" in cat_u:
-            return "SPECTRE-AI-Security"
+            return "DEADHAND-AI-Security"
         if "IAC" in ag_u or "IAC" in cat_u or "CONTAINER" in cat_u:
-            return "SPECTRE-IaC"
+            return "DEADHAND-IaC"
         if "SCA" in ag_u or "SCA" in cat_u or "SUPPLY" in cat_u:
-            return "SPECTRE-SCA"
+            return "DEADHAND-SCA"
         if "SAST" in ag_u or "SAST" in cat_u:
-            return "SPECTRE-SAST"
+            return "DEADHAND-SAST"
         if "SOCKET" in ag_u or "NETWORKAUDIT" in ag_u or "PROTOCOLAUDIT" in ag_u or "DATABASE" in cat_u or ":22" in (asset or ""):
-            return "SPECTRE-Socket-NVT"
+            return "DEADHAND-Socket-NVT"
         if "TLS" in ag_u or "CACHE" in ag_u:
-            return "SPECTRE-Protocol"
+            return "DEADHAND-Protocol"
         if "CORS" in ag_u:
-            return "SPECTRE-Origin"
+            return "DEADHAND-Origin"
         if "BOLA" in ag_u or "AUTHZ" in ag_u or "JWT" in ag_u:
-            return "SPECTRE-Schema"
-        if ag.startswith(("Agent-1", "SPECTRE-Agent1")):
-            return "SPECTRE-Recon"
-        return "SPECTRE-Web"
+            return "DEADHAND-Schema"
+        if ag.startswith(("Agent-1", "DEADHAND-Agent1")):
+            return "DEADHAND-Recon"
+        return "DEADHAND-Web"
 
     def delete_finding_by_id(self, finding_id: int) -> None:
         with self._lock, self._get_conn() as conn:
@@ -1257,58 +1257,58 @@ class DatabaseManager:
                 )
 
     _LEGACY_TASK_LOG_MIGRATIONS: dict[str, tuple[str, str]] = {
-        "crtsh_builtin": ("spectre_osint_mesh", "native:osint_mesh"),
-        "subfinder": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "sublist3r": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "amass": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "assetfinder": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "chaos": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "findomain": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "dns_enum_builtin": ("spectre_dns_permutation", "native:go_dns_permutation"),
-        "gotator": ("spectre_dns_permutation", "native:go_dns_permutation"),
-        "dnsgen": ("spectre_dns_permutation", "native:go_dns_permutation"),
-        "dnsx": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "puredns": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "shuffledns": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "fierce": ("spectre_dns_resolver", "native:go_recon_dns"),
-        "dig": ("spectre_dns_axfr_verifier", "native:go_dns_axfr"),
-        "cero": ("spectre_ct_san_correlator", "native:go_tls_san"),
-        "whois": ("spectre_asn_org_mapper", "native:go_asn_classifier"),
-        "tls_inspector_builtin": ("spectre_tls_asn_intel", "native:go_tls_posture"),
-        "naabu": ("spectre_epoll_portscan", "native:cpp_epoll_tcp"),
-        "nmap": ("spectre_proto_demux", "native:go_service_demux"),
-        "mapcidr": ("spectre_cidr_aggregator", "native:cidr_aggregate"),
-        "netexec": ("spectre_smb_ssh_wire", "native:go_smb_ssh_wire"),
-        "nxc": ("spectre_smb_ssh_wire", "native:go_smb_ssh_wire"),
-        "kerbrute": ("spectre_kerberos_kdc_wire", "native:go_kerberos_kdc"),
-        "http_prober_builtin": ("spectre_http_prober", "native:go_http_probe"),
-        "httprobe": ("spectre_http_prober", "native:go_http_probe"),
-        "whatweb": ("spectre_cpe_fingerprinter", "native:go_http_cpe_probe"),
-        "httpx": ("spectre_cpe_fingerprinter", "native:go_http_cpe_probe"),
-        "wafw00f": ("spectre_cdn_waf_classifier", "native:go_waf_classifier"),
-        "katana": ("spectre_http2_bfs", "native:go_http2_bfs"),
-        "gospider": ("spectre_http2_bfs", "native:go_http2_bfs"),
-        "hakrawler": ("spectre_http2_bfs", "native:go_http2_bfs"),
-        "subjs": ("spectre_js_ast_intel", "native:rust_js_deconstructor"),
-        "js_intelligence_builtin": ("spectre_js_ast_intel", "native:rust_js_deconstructor"),
-        "wayback_builtin": ("spectre_archive_cdx", "native:go_archive_cdx"),
-        "gau": ("spectre_archive_cdx", "native:go_archive_cdx"),
-        "waybackurls": ("spectre_archive_cdx", "native:go_archive_cdx"),
-        "waymore": ("spectre_archive_cdx", "native:go_archive_cdx"),
-        "openapi_swagger_builtin": ("spectre_openapi_schema", "native:go_openapi_schema"),
-        "ffuf": ("spectre_route_cataloger", "native:go_route_cataloger"),
-        "gobuster": ("spectre_route_cataloger", "native:go_route_cataloger"),
-        "wfuzz": ("spectre_route_cataloger", "native:go_route_cataloger"),
-        "dirsearch": ("spectre_config_artifact_verifier", "native:go_config_verifier"),
-        "arjun": ("spectre_param_miner", "native:go_param_bisect"),
-        "dom_route_inspector": ("spectre_dom_route_lexer", "native:rust_dom_route_lexer"),
-        "rt_headless_v8": ("spectre_dom_route_lexer", "native:rust_dom_route_lexer"),
-        "s3scanner": ("spectre_cloud_storage", "native:go_cloud_storage_acl"),
-        "nuclei": ("spectre_nvt_cluster", "native:go_nvt_cluster"),
-        "dalfox": ("spectre_reflection_ast", "native:go_reflection_ast"),
-        "trufflehog": ("spectre_secret_vault", "native:rust_secret_vault"),
-        "gitleaks": ("spectre_secret_vault", "native:rust_secret_vault"),
-        "holehe": ("spectre_contact_osint", "native:passive_contact_osint"),
+        "crtsh_builtin": ("deadhand_osint_mesh", "native:osint_mesh"),
+        "subfinder": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "sublist3r": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "amass": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "assetfinder": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "chaos": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "findomain": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "dns_enum_builtin": ("deadhand_dns_permutation", "native:go_dns_permutation"),
+        "gotator": ("deadhand_dns_permutation", "native:go_dns_permutation"),
+        "dnsgen": ("deadhand_dns_permutation", "native:go_dns_permutation"),
+        "dnsx": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "puredns": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "shuffledns": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "fierce": ("deadhand_dns_resolver", "native:go_recon_dns"),
+        "dig": ("deadhand_dns_axfr_verifier", "native:go_dns_axfr"),
+        "cero": ("deadhand_ct_san_correlator", "native:go_tls_san"),
+        "whois": ("deadhand_asn_org_mapper", "native:go_asn_classifier"),
+        "tls_inspector_builtin": ("deadhand_tls_asn_intel", "native:go_tls_posture"),
+        "naabu": ("deadhand_epoll_portscan", "native:cpp_epoll_tcp"),
+        "nmap": ("deadhand_proto_demux", "native:go_service_demux"),
+        "mapcidr": ("deadhand_cidr_aggregator", "native:cidr_aggregate"),
+        "netexec": ("deadhand_smb_ssh_wire", "native:go_smb_ssh_wire"),
+        "nxc": ("deadhand_smb_ssh_wire", "native:go_smb_ssh_wire"),
+        "kerbrute": ("deadhand_kerberos_kdc_wire", "native:go_kerberos_kdc"),
+        "http_prober_builtin": ("deadhand_http_prober", "native:go_http_probe"),
+        "httprobe": ("deadhand_http_prober", "native:go_http_probe"),
+        "whatweb": ("deadhand_cpe_fingerprinter", "native:go_http_cpe_probe"),
+        "httpx": ("deadhand_cpe_fingerprinter", "native:go_http_cpe_probe"),
+        "wafw00f": ("deadhand_cdn_waf_classifier", "native:go_waf_classifier"),
+        "katana": ("deadhand_http2_bfs", "native:go_http2_bfs"),
+        "gospider": ("deadhand_http2_bfs", "native:go_http2_bfs"),
+        "hakrawler": ("deadhand_http2_bfs", "native:go_http2_bfs"),
+        "subjs": ("deadhand_js_ast_intel", "native:rust_js_deconstructor"),
+        "js_intelligence_builtin": ("deadhand_js_ast_intel", "native:rust_js_deconstructor"),
+        "wayback_builtin": ("deadhand_archive_cdx", "native:go_archive_cdx"),
+        "gau": ("deadhand_archive_cdx", "native:go_archive_cdx"),
+        "waybackurls": ("deadhand_archive_cdx", "native:go_archive_cdx"),
+        "waymore": ("deadhand_archive_cdx", "native:go_archive_cdx"),
+        "openapi_swagger_builtin": ("deadhand_openapi_schema", "native:go_openapi_schema"),
+        "ffuf": ("deadhand_route_cataloger", "native:go_route_cataloger"),
+        "gobuster": ("deadhand_route_cataloger", "native:go_route_cataloger"),
+        "wfuzz": ("deadhand_route_cataloger", "native:go_route_cataloger"),
+        "dirsearch": ("deadhand_config_artifact_verifier", "native:go_config_verifier"),
+        "arjun": ("deadhand_param_miner", "native:go_param_bisect"),
+        "dom_route_inspector": ("deadhand_dom_route_lexer", "native:rust_dom_route_lexer"),
+        "rt_headless_v8": ("deadhand_dom_route_lexer", "native:rust_dom_route_lexer"),
+        "s3scanner": ("deadhand_cloud_storage", "native:go_cloud_storage_acl"),
+        "nuclei": ("deadhand_nvt_cluster", "native:go_nvt_cluster"),
+        "dalfox": ("deadhand_reflection_ast", "native:go_reflection_ast"),
+        "trufflehog": ("deadhand_secret_vault", "native:rust_secret_vault"),
+        "gitleaks": ("deadhand_secret_vault", "native:rust_secret_vault"),
+        "holehe": ("deadhand_contact_osint", "native:passive_contact_osint"),
     }
 
     def retriage_and_clean_project(self, project_id: int) -> dict[str, int]:
@@ -1359,7 +1359,7 @@ class DatabaseManager:
                 sev_cur = str(r["severity"] or "")
                 cvss_cur = float(r["cvss_score"] or 0.0)
                 conf_cur = str(r["confidence"] or "")
-                if not asset.endswith(".cache") and (re.match(r"^u_[0-9a-f]{16,}\.", asset) or re.match(r"^[0-9a-f]{10}_", asset) or "spectre_js_cache" in asset):
+                if not asset.endswith(".cache") and (re.match(r"^u_[0-9a-f]{16,}\.", asset) or re.match(r"^[0-9a-f]{10}_", asset) or "deadhand_js_cache" in asset):
                     base_a = asset.rsplit("/", 1)[-1]
                     mapped_a = cache_u_map.get(base_a) or cache_u_map.get(base_a[:10]) or (f"https://{pt_dom}" if pt_dom else asset)
                     if mapped_a != asset:
@@ -1399,9 +1399,9 @@ class DatabaseManager:
                     new_ev = f"{new_ev.rstrip()} {m_rv_tail.group(1)}"
                 new_rc = str(can.get("root_cause") if can.get("root_cause") is not None else rc_cur)
                 if new_rc.startswith("TruffleHog tomonidan"):
-                    new_rc = "SPECTRE Rust/C++17 CRC32 va struktura verifikatori tomonidan kodda tasdiqlangan maxfiy kalit aniqlandi."
+                    new_rc = "DEADHAND Rust/C++17 CRC32 va struktura verifikatori tomonidan kodda tasdiqlangan maxfiy kalit aniqlandi."
                 elif new_rc.startswith("Gitleaks tomonidan"):
-                    new_rc = "SPECTRE Rust/C++17 entropiya va format auditori tomonidan manba kodida hardcoded kalit aniqlandi."
+                    new_rc = "DEADHAND Rust/C++17 entropiya va format auditori tomonidan manba kodida hardcoded kalit aniqlandi."
                 new_conf = str(can.get("confidence") or conf_cur)
                 qod_sc = int(can.get("qod_score") or 90)
                 rule_id = str(can.get("rule_id") or "")
@@ -1512,7 +1512,7 @@ class DatabaseManager:
                         conn.execute("DELETE FROM findings WHERE id = ?", (d_oid,))
                         removed_findings += 1
             conn.execute(
-                "UPDATE ports SET source = 'spectre_socket' WHERE project_id = ? AND source IN ('nmap', 'naabu', 'nmap_deep_nse')",
+                "UPDATE ports SET source = 'deadhand_socket' WHERE project_id = ? AND source IN ('nmap', 'naabu', 'nmap_deep_nse')",
                 (project_id,),
             )
             tl_rows = conn.execute(
@@ -1524,7 +1524,7 @@ class DatabaseManager:
                 tid = int(tr["id"])
                 tag_s = str(tr["agent"] or "")
                 norm_tag = tag_s
-                if tag_s.startswith(("Agent-1", "Agent-2", "Agent-3", "SPECTRE-Agent", "SPECTRE-ACT_", "SPECTRE-ActiveWeb", "SPECTRE-SchemaIAM", "SPECTRE-TLS-Audit")):
+                if tag_s.startswith(("Agent-1", "Agent-2", "Agent-3", "DEADHAND-Agent", "DEADHAND-ACT_", "DEADHAND-ActiveWeb", "DEADHAND-SchemaIAM", "DEADHAND-TLS-Audit")):
                     norm_tag = self.normalize_agent_tag(tag_s, str(tr["tool"] or ""))
                     normalized_agents += 1
                 raw_tool = str(tr["tool"] or "").strip()
@@ -1546,7 +1546,7 @@ class DatabaseManager:
                     new_cmd = f"{mig_spec[1]} {tgt_tok}".strip()
                 elif new_cmd.startswith("builtin:"):
                     new_cmd = "native:" + new_cmd.removeprefix("builtin:")
-                if mig_spec or new_tool.startswith("spectre_"):
+                if mig_spec or new_tool.startswith("deadhand_"):
                     m_uk = re.search(r"https?://[^\s|/]+(?::\d+)?", new_cmd)
                     dedup_tgt = m_uk.group(0).rstrip("/").lower() if m_uk else new_cmd.lower()
                     dedup_key = (norm_tag, new_tool, dedup_tgt)
@@ -1583,7 +1583,7 @@ class DatabaseManager:
                 e_sc = int(er["status_code"] or 0)
                 sp_e = urllib.parse.urlsplit(eu)
                 e_orig = f"{sp_e.scheme.lower()}://{sp_e.netloc.lower()}" if (sp_e.scheme and sp_e.netloc) else ""
-                is_fuzz_src = e_src.startswith(("spectre_route_", "spectre_config_", "ffuf_ac_", "dirsearch_", "gobuster_", "wfuzz_"))
+                is_fuzz_src = e_src.startswith(("deadhand_route_", "deadhand_config_", "ffuf_ac_", "dirsearch_", "gobuster_", "wfuzz_"))
                 if is_fuzz_src and e_sc == 200 and e_orig:
                     fuzz_200_origins.add(e_orig)
                 is_root_catchall_fuzz = bool(
@@ -1595,15 +1595,15 @@ class DatabaseManager:
                     continue
                 norm_ep_src = e_src
                 if e_src.startswith(("ffuf_ac_", "gobuster_", "wfuzz_")):
-                    norm_ep_src = f"spectre_route_{e_sc or e_src.rsplit('_', 1)[-1]}"
+                    norm_ep_src = f"deadhand_route_{e_sc or e_src.rsplit('_', 1)[-1]}"
                 elif e_src.startswith("dirsearch_"):
-                    norm_ep_src = f"spectre_config_{e_sc or e_src.rsplit('_', 1)[-1]}"
+                    norm_ep_src = f"deadhand_config_{e_sc or e_src.rsplit('_', 1)[-1]}"
                 elif e_src in ("katana_deep", "gospider"):
-                    norm_ep_src = "spectre_http2_bfs"
-                elif e_src in ("arjun_param_miner", "spectre_param_param_miner"):
-                    norm_ep_src = "spectre_param_miner"
+                    norm_ep_src = "deadhand_http2_bfs"
+                elif e_src in ("arjun_param_miner", "deadhand_param_param_miner"):
+                    norm_ep_src = "deadhand_param_miner"
                 elif e_src.startswith("arjun_"):
-                    norm_ep_src = f"spectre_param_{e_src.removeprefix('arjun_')}"
+                    norm_ep_src = f"deadhand_param_{e_src.removeprefix('arjun_')}"
                 if norm_ep_src != e_src:
                     conn.execute("UPDATE endpoints SET source = ? WHERE id = ?", (norm_ep_src, int(er["id"])))
                 if is_fuzz_src and e_orig and e_sc in (301, 302, 307, 308, 401, 403, 405):
@@ -1804,12 +1804,12 @@ class DatabaseManager:
             raise RuntimeError(
                 f"PostgreSQL v3 wire connection failed ({pg_ping.get('error', 'unreachable')}); "
                 "refusing silent in-memory fallback to prevent scan data loss. "
-                "Use a reachable postgresql:// v3 HA endpoint or persistent sqlite:////abs/path/to/apex_state.db."
+                "Use a reachable postgresql:// v3 HA endpoint or persistent sqlite:////abs/path/to/deadhand_state.db."
             )
         if re.match(r"^[A-Za-z][A-Za-z0-9+.\-]*://", raw):
             raise RuntimeError(
                 "Unsupported database DSN scheme in sovereign SQLite WAL runtime; "
-                "use sqlite:////abs/path/to/apex_state.db or --db /path/to/apex_state.db."
+                "use sqlite:////abs/path/to/deadhand_state.db or --db /path/to/deadhand_state.db."
             )
         return cls(raw)
 

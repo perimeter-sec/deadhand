@@ -1,7 +1,7 @@
-// SPECTRE Pure-Go Defensive MIT YAML Template Transpiler & 5-Persona Decoy Verifier (ABI=1000)
+// DEADHAND Pure-Go Defensive MIT YAML Template Transpiler & 5-Persona Decoy Verifier (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Compiles read-only, non-destructive MIT-licensed HTTP posture/CVE templates into
-// HostKB-gated SPECTRE YamlPluginRule JSON records after verifying 0% false positives
+// HostKB-gated DEADHAND YamlPluginRule JSON records after verifying 0% false positives
 // against 5 adversarial Soft-200 SPA/WAF/SSO/JSON/Nginx decoy personas.
 package main
 
@@ -100,7 +100,7 @@ func resolveDefaultMitTemplatesRootGo(explicit string) string {
 	if strings.TrimSpace(explicit) != "" {
 		return strings.TrimSpace(explicit)
 	}
-	if envDir := strings.TrimSpace(os.Getenv("SPECTRE_MIT_TEMPLATES_DIR")); envDir != "" {
+	if envDir := strings.TrimSpace(os.Getenv("DEADHAND_MIT_TEMPLATES_DIR")); envDir != "" {
 		return envDir
 	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -1004,7 +1004,7 @@ func CompileDefensiveMitTemplatesGo(req DefensiveMitCompileRequestGo) DefensiveM
 	personas := build5Soft200DecoyPersonasGo()
 	seenIDs := make(map[string]struct{}, 8192)
 
-	tmpF, tErr := os.CreateTemp(filepath.Dir(outPath), ".spectre_defensive_mit_*.jsonl.tmp")
+	tmpF, tErr := os.CreateTemp(filepath.Dir(outPath), ".deadhand_defensive_mit_*.jsonl.tmp")
 	if tErr != nil {
 		rep.Error = tErr.Error()
 		return rep

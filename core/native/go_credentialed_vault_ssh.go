@@ -1,4 +1,4 @@
-// SPECTRE Enterprise Credentialed Vault (AES-256-GCM) & Pure-Go RFC 4253/8731 SSHv2 Client Transport (ABI=1000)
+// DEADHAND Enterprise Credentialed Vault (AES-256-GCM) & Pure-Go RFC 4253/8731 SSHv2 Client Transport (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -91,7 +91,7 @@ type VaultUnsealReportGo struct {
 }
 
 func buildVaultAadBytesGo(vaultID, protocol, allowedScope string) []byte {
-	return []byte("spectre-vault-v1|" + strings.TrimSpace(vaultID) + "|" +
+	return []byte("deadhand-vault-v1|" + strings.TrimSpace(vaultID) + "|" +
 		strings.ToLower(strings.TrimSpace(protocol)) + "|" +
 		strings.ToLower(strings.TrimSpace(allowedScope)))
 }
@@ -774,7 +774,7 @@ func CollectSshPostureGo(req SshPostureCollectReqGo) SshPostureCollectReportGo {
 	}
 	defer conn.Close()
 
-	const clientBanner = "SSH-2.0-SPECTRE_Compliance_19.0"
+	const clientBanner = "SSH-2.0-DEADHAND_Compliance_19.0"
 	_ = conn.SetDeadline(time.Now().Add(tDur))
 	if _, err := conn.Write([]byte(clientBanner + "\r\n")); err != nil {
 		rep.Error = err.Error()

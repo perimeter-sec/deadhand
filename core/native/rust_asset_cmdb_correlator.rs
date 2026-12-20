@@ -1,4 +1,4 @@
-// SPECTRE Rust Multi-Signal OS/Hardware Asset Identity Consolidator (ABI v1000)
+// DEADHAND Rust Multi-Signal OS/Hardware Asset Identity Consolidator (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Pure-std memory-safe 7-tier enterprise asset CMDB correlator (0 .unwrap()/.expect()).
 // Correlation Hierarchy:

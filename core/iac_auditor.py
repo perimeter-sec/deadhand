@@ -1,4 +1,4 @@
-"""SPECTRE Cloud-Native Infrastructure-as-Code (IaC) & Container Security Auditor (Rust AST/Lexical Bridge)."""
+"""DEADHAND Cloud-Native Infrastructure-as-Code (IaC) & Container Security Auditor (Rust AST/Lexical Bridge)."""
 from __future__ import annotations
 
 import json
@@ -192,7 +192,7 @@ def run_iac_security_audit(
                 found = audit_helm_or_ansible_yaml(fp.name, txt)
             for title, sev, cvss, cwe, rem in found:
                 db.upsert_finding(
-                    project_id, "SPECTRE-IaC", title,
+                    project_id, "DEADHAND-IaC", title,
                     "Cloud & Container IaC Security", sev, cvss,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", cwe,
                     "A05:2021 - Security Misconfiguration", str(fp),

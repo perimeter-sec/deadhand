@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """
-SPECTRE v0.1.0 Head-to-Head External Competitor & Real Polygon Benchmark Runner
+DEADHAND v0.1.0 Head-to-Head External Competitor & Real Polygon Benchmark Runner
 ================================================================================
 Executes reproducible, un-inflated head-to-head benchmarks on real Docker targets
 and real external security tools installed on the workstation:
-  1. Container LSC Battleground : Aqua Trivy (`aquasec/trivy`) vs SPECTRE `oci://` (`CGO_ENABLED=0`)
+  1. Container LSC Battleground : Aqua Trivy (`aquasec/trivy`) vs DEADHAND `oci://` (`CGO_ENABLED=0`)
      on real `debian:11.6`, `debian:11`, `ubuntu:22.04`, `alpine:3.18`, and `python:3.9-slim`.
-  2. Web / Soft-200 / 4-Role BOLA: ProjectDiscovery Nuclei vs SPECTRE on live Docker
+  2. Web / Soft-200 / 4-Role BOLA: ProjectDiscovery Nuclei vs DEADHAND on live Docker
      OWASP Juice Shop (`bkimminich/juice-shop`), 5 Soft-200 SPA decoys, and 4-Role API.
-  3. Multi-File Polyglot SAST   : Semgrep OSS (`semgrep/semgrep`) vs SPECTRE `tree-sitter`
+  3. Multi-File Polyglot SAST   : Semgrep OSS (`semgrep/semgrep`) vs DEADHAND `tree-sitter`
      CST/CFG/Phi-SSA/Tarjan-SCC across a 22-case multi-file 6-language corpus (including
      honest dynamic-dispatch / reflection edge cases that test static analysis limits).
 """
@@ -107,8 +107,8 @@ def _measure_subproc_vmhwm_mb(cmd: list[str], *, env: dict[str, str] | None = No
     return rc, out, dt_ms, 0.0
 
 
-def run_battleground_1_trivy_vs_spectre_oci(work_dir: Path) -> list[dict[str, Any]]:
-    print("\n=== BATTLEGROUND 1: CONTAINER LSC (AQUA TRIVY vs SPECTRE CGO=0 OCI) ===")
+def run_battleground_1_trivy_vs_deadhand_oci(work_dir: Path) -> list[dict[str, Any]]:
+    print("\n=== BATTLEGROUND 1: CONTAINER LSC (AQUA TRIVY vs DEADHAND CGO=0 OCI) ===")
     trivy_img = "aquasec/trivy:0.58.1"
     subprocess.run(["docker", "pull", "-q", trivy_img], stdin=subprocess.DEVNULL, check=True, timeout=180)
     trivy_digest = _docker_image_digest(trivy_img)
@@ -129,14 +129,14 @@ def run_battleground_1_trivy_vs_spectre_oci(work_dir: Path) -> list[dict[str, An
         )
 
     gobin = get_go_indexer_bin()
-    assert gobin is not None, "spectre-intel-indexer missing"
+    assert gobin is not None, "deadhand-intel-indexer missing"
 
     images = [
-        ("debian:11.6", "spectre_deb11_6.tar"),
-        ("debian:11", "spectre_deb11_latest.tar"),
-        ("ubuntu:22.04", "spectre_ub2204.tar"),
-        ("alpine:3.18", "spectre_alp318.tar"),
-        ("python:3.9-slim", "spectre_py39slim.tar"),
+        ("debian:11.6", "deadhand_deb11_6.tar"),
+        ("debian:11", "deadhand_deb11_latest.tar"),
+        ("ubuntu:22.04", "deadhand_ub2204.tar"),
+        ("alpine:3.18", "deadhand_alp318.tar"),
+        ("python:3.9-slim", "deadhand_py39slim.tar"),
     ]
     results: list[dict[str, Any]] = []
     for img_tag, tar_name in images:
@@ -147,19 +147,19 @@ def run_battleground_1_trivy_vs_spectre_oci(work_dir: Path) -> list[dict[str, An
             subprocess.run(["docker", "save", img_tag, "-o", str(tar_pf)], stdin=subprocess.DEVNULL, check=True, timeout=180)
         tar_mb = round(tar_pf.stat().st_size / (1024.0 * 1024.0), 2)
 
-        # 1. Run SPECTRE Zero-Python CGO=0 OCI scanner with PATH=""
-        rc_s, out_s, dt_spectre_ms, rss_spectre_mb = _measure_subproc_vmhwm_mb(
-            [str(gobin), "oci", "--intel-db", str(ROOT / "intel" / "spectre_intel.db"), "--json", str(tar_pf)],
+        # 1. Run DEADHAND Zero-Python CGO=0 OCI scanner with PATH=""
+        rc_s, out_s, dt_deadhand_ms, rss_deadhand_mb = _measure_subproc_vmhwm_mb(
+            [str(gobin), "oci", "--intel-db", str(ROOT / "intel" / "deadhand_intel.db"), "--json", str(tar_pf)],
             env={"PATH": ""},
             timeout=90.0,
         )
-        assert rc_s == 0, f"SPECTRE OCI failed on {img_tag}: {out_s}"
+        assert rc_s == 0, f"DEADHAND OCI failed on {img_tag}: {out_s}"
         s_obj = json.loads(out_s)
-        spectre_cves: set[str] = set()
+        deadhand_cves: set[str] = set()
         for v in (s_obj.get("vulnerabilities") or []):
             for cid in (v.get("cves") or []):
                 if str(cid).startswith("CVE-"):
-                    spectre_cves.add(str(cid))
+                    deadhand_cves.add(str(cid))
 
         # 2. Run Aqua Trivy against the exact same tar archive
         rc_t, out_t, _, dt_trivy_ms = _run_cmd_measured(
@@ -189,19 +189,19 @@ def run_battleground_1_trivy_vs_spectre_oci(work_dir: Path) -> list[dict[str, An
                     else:
                         trivy_unfixed_cves.add(vid)
 
-        overlap_cves = sorted(spectre_cves & trivy_fixed_cves)
+        overlap_cves = sorted(deadhand_cves & trivy_fixed_cves)
         row = {
             "image": img_tag,
             "image_sha256": img_sha,
             "trivy_image_sha256": trivy_digest,
             "archive_mb": tar_mb,
-            "spectre_packages_scanned": int(s_obj.get("packages_scanned") or 0),
-            "spectre_deps_scanned": int(s_obj.get("dependencies_scanned") or 0),
-            "spectre_findings": int(s_obj.get("findings_count") or 0),
-            "spectre_distinct_cves": len(spectre_cves),
-            "spectre_time_ms": dt_spectre_ms,
-            "spectre_peak_rss_mb": rss_spectre_mb or float(s_obj.get("peak_heap_mb") or 0.0),
-            "spectre_temp_disk_mb": 0.0,
+            "deadhand_packages_scanned": int(s_obj.get("packages_scanned") or 0),
+            "deadhand_deps_scanned": int(s_obj.get("dependencies_scanned") or 0),
+            "deadhand_findings": int(s_obj.get("findings_count") or 0),
+            "deadhand_distinct_cves": len(deadhand_cves),
+            "deadhand_time_ms": dt_deadhand_ms,
+            "deadhand_peak_rss_mb": rss_deadhand_mb or float(s_obj.get("peak_heap_mb") or 0.0),
+            "deadhand_temp_disk_mb": 0.0,
             "trivy_total_cves_with_unfixed": len(trivy_all_cves),
             "trivy_fixed_only_cves": len(trivy_fixed_cves),
             "trivy_unfixed_noise_cves": len(trivy_unfixed_cves),
@@ -210,7 +210,7 @@ def run_battleground_1_trivy_vs_spectre_oci(work_dir: Path) -> list[dict[str, An
         }
         results.append(row)
         print(
-            f"  {img_tag:16s} | SPECTRE: {row['spectre_findings']:2d} pkgs ({row['spectre_distinct_cves']:2d} CVEs) in {dt_spectre_ms:6.1f}ms, RSS={row['spectre_peak_rss_mb']:5.1f}MB, Disk=0MB "
+            f"  {img_tag:16s} | DEADHAND: {row['deadhand_findings']:2d} pkgs ({row['deadhand_distinct_cves']:2d} CVEs) in {dt_deadhand_ms:6.1f}ms, RSS={row['deadhand_peak_rss_mb']:5.1f}MB, Disk=0MB "
             f"| Trivy: {row['trivy_fixed_only_cves']:3d} fixed ({row['trivy_unfixed_noise_cves']:3d} unfixed) in {dt_trivy_ms:6.1f}ms"
         )
     return results
@@ -235,7 +235,7 @@ def _http_json_bench(method: str, url: str, body: dict[str, Any] | None = None, 
         return err.code, (json.loads(raw) if raw.lstrip().startswith("{") else {})
 
 
-def run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir: Path) -> dict[str, Any]:
+def run_battleground_2_nuclei_vs_deadhand_web_and_bola(work_dir: Path) -> dict[str, Any]:
     print("\n=== BATTLEGROUND 2: OWASP JUICE SHOP + OWASP VAmPI + 5 SOFT-200 DECOYS + LIVE JWT 4-ROLE BOLA ===")
     juice_img = "bkimminich/juice-shop:v17.1.1"
     vampi_img = "erev0s/vampi:latest"
@@ -245,8 +245,8 @@ def run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir: Path) -> dict[st
     vampi_sha = _docker_image_digest(vampi_img)
     juice_port = _find_free_port()
     vampi_port = _find_free_port()
-    cname = f"spectre_bench_juiceshop_{os.getpid()}"
-    vname = f"spectre_bench_vampi_{os.getpid()}"
+    cname = f"deadhand_bench_juiceshop_{os.getpid()}"
+    vname = f"deadhand_bench_vampi_{os.getpid()}"
 
     # Spin up 5 Soft-200 Decoy Servers + 1 4-Role Multi-Tenant API Server
     decoy_specs = [
@@ -362,7 +362,7 @@ def run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir: Path) -> dict[st
                 time.sleep(1.0)
         assert ready, "OWASP Juice Shop container did not become ready within 40s"
 
-        # A. Run SPECTRE against Juice Shop + 5 Soft-200 Decoys
+        # A. Run DEADHAND against Juice Shop + 5 Soft-200 Decoys
         t0_s = time.perf_counter()
         db_j = DatabaseManager(":memory:")
         pid_j = db_j.create_project("Bench_JuiceShop", "127.0.0.1", "127.0.0.1")
@@ -372,7 +372,7 @@ def run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir: Path) -> dict[st
             [{"url": juice_url, "status_code": 200, "title": "OWASP Juice Shop", "server": "Express", "tech_stack": ["Express", "Angular", "Node.js"]}],
             None,
         )
-        juice_spectre_findings = db_j.get_project_bundle(pid_j)["findings"]
+        juice_deadhand_findings = db_j.get_project_bundle(pid_j)["findings"]
         db_j.close()
 
         db_d = DatabaseManager(":memory:")
@@ -382,10 +382,10 @@ def run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir: Path) -> dict[st
             [{"url": u, "status_code": 200, "title": "Portal", "server": "nginx"} for u in decoy_urls],
             None,
         )
-        spectre_decoy_fps = len(db_d.get_project_bundle(pid_d)["findings"])
+        deadhand_decoy_fps = len(db_d.get_project_bundle(pid_d)["findings"])
         db_d.close()
 
-        # Run SPECTRE 4-Role BOLA differential verifier across live OWASP VAmPI + OWASP Juice Shop JWT endpoints + 4-Role tenant routes
+        # Run DEADHAND 4-Role BOLA differential verifier across live OWASP VAmPI + OWASP Juice Shop JWT endpoints + 4-Role tenant routes
         vampi_url = f"http://127.0.0.1:{vampi_port}"
         v_ready = False
         for _ in range(30):
@@ -411,10 +411,10 @@ def run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir: Path) -> dict[st
             {"Authorization": f"Bearer {v_tok_a}"},
         )
 
-        _http_json_bench("POST", f"{juice_url}/api/Users/", {"email": "alice.bola@spectre.local", "password": "PasswordA_91!", "passwordRepeat": "PasswordA_91!", "securityQuestion": {"id": 1, "question": "q"}, "securityAnswer": "ans"})
-        _http_json_bench("POST", f"{juice_url}/api/Users/", {"email": "bob.bola@spectre.local", "password": "PasswordB_92!", "passwordRepeat": "PasswordB_92!", "securityQuestion": {"id": 1, "question": "q"}, "securityAnswer": "ans"})
-        _, j_la = _http_json_bench("POST", f"{juice_url}/rest/user/login", {"email": "alice.bola@spectre.local", "password": "PasswordA_91!"})
-        _, j_lb = _http_json_bench("POST", f"{juice_url}/rest/user/login", {"email": "bob.bola@spectre.local", "password": "PasswordB_92!"})
+        _http_json_bench("POST", f"{juice_url}/api/Users/", {"email": "alice.bola@deadhand.local", "password": "PasswordA_91!", "passwordRepeat": "PasswordA_91!", "securityQuestion": {"id": 1, "question": "q"}, "securityAnswer": "ans"})
+        _http_json_bench("POST", f"{juice_url}/api/Users/", {"email": "bob.bola@deadhand.local", "password": "PasswordB_92!", "passwordRepeat": "PasswordB_92!", "securityQuestion": {"id": 1, "question": "q"}, "securityAnswer": "ans"})
+        _, j_la = _http_json_bench("POST", f"{juice_url}/rest/user/login", {"email": "alice.bola@deadhand.local", "password": "PasswordA_91!"})
+        _, j_lb = _http_json_bench("POST", f"{juice_url}/rest/user/login", {"email": "bob.bola@deadhand.local", "password": "PasswordB_92!"})
         j_tok_a = str((j_la.get("authentication") or {}).get("token") or "")
         j_bid_a = int((j_la.get("authentication") or {}).get("bid") or 1)
         j_tok_b = str((j_lb.get("authentication") or {}).get("token") or "")
@@ -446,7 +446,7 @@ def run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir: Path) -> dict[st
             else:
                 bola_tn += 1
             bola_details.append({"case": cid, "expected_bola": is_vuln, "flagged": flagged})
-        spectre_web_ms = round((time.perf_counter() - t0_s) * 1000.0, 2)
+        deadhand_web_ms = round((time.perf_counter() - t0_s) * 1000.0, 2)
 
         # B. Run ProjectDiscovery Nuclei against Juice Shop + 5 Soft-200 Decoys
         nuclei_bin = _resolve_nuclei_bin()
@@ -511,17 +511,17 @@ def run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir: Path) -> dict[st
             "vampi_image": vampi_img,
             "vampi_sha256": vampi_sha,
             "nuclei_version": nuclei_ver,
-            "spectre_juice_shop_confirmed_findings": len(juice_spectre_findings),
-            "spectre_juice_shop_titles": [str(f.get("title") or "") for f in juice_spectre_findings[:8]],
-            "spectre_5_soft200_decoy_fps": spectre_decoy_fps,
-            "spectre_4role_bola": {
+            "deadhand_juice_shop_confirmed_findings": len(juice_deadhand_findings),
+            "deadhand_juice_shop_titles": [str(f.get("title") or "") for f in juice_deadhand_findings[:8]],
+            "deadhand_5_soft200_decoy_fps": deadhand_decoy_fps,
+            "deadhand_4role_bola": {
                 "tp": bola_tp,
                 "fp": bola_fp,
                 "tn": bola_tn,
                 "fn": bola_fn,
                 "cases": bola_details,
             },
-            "spectre_elapsed_ms": spectre_web_ms,
+            "deadhand_elapsed_ms": deadhand_web_ms,
             "nuclei_juice_shop_total_hits": nuclei_juice_hits,
             "nuclei_juice_shop_non_info_hits": nuclei_juice_non_info,
             "nuclei_5_soft200_decoy_non_info_fps": nuclei_decoy_fps,
@@ -529,7 +529,7 @@ def run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir: Path) -> dict[st
             "nuclei_elapsed_ms": nuclei_ms,
         }
         print(
-            f"  OWASP Juice Shop + VAmPI: SPECTRE={len(juice_spectre_findings)} confirmed (0 Decoy FP, Live 4-Role BOLA={bola_tp}/4 TP, {bola_fp}/6 FP) in {spectre_web_ms}ms "
+            f"  OWASP Juice Shop + VAmPI: DEADHAND={len(juice_deadhand_findings)} confirmed (0 Decoy FP, Live 4-Role BOLA={bola_tp}/4 TP, {bola_fp}/6 FP) in {deadhand_web_ms}ms "
             f"| Nuclei={nuclei_juice_non_info} non-info ({nuclei_juice_hits} total, Decoy non-info FP={nuclei_decoy_fps}, BOLA=N/A) in {nuclei_ms}ms"
         )
         return rep
@@ -778,8 +778,8 @@ def _build_216_polyglot_sast_corpus() -> list[dict[str, Any]]:
     return cases
 
 
-def run_battleground_3_semgrep_vs_spectre_sast(work_dir: Path) -> dict[str, Any]:
-    print("\n=== BATTLEGROUND 3: 216-CASE 6-LANGUAGE POLYGLOT SAST (SEMGREP OSS vs SPECTRE TREE-SITTER) ===")
+def run_battleground_3_semgrep_vs_deadhand_sast(work_dir: Path) -> dict[str, Any]:
+    print("\n=== BATTLEGROUND 3: 216-CASE 6-LANGUAGE POLYGLOT SAST (SEMGREP OSS vs DEADHAND TREE-SITTER) ===")
     semgrep_img = "semgrep/semgrep:1.104.0"
     subprocess.run(["docker", "pull", "-q", semgrep_img], stdin=subprocess.DEVNULL, check=True, timeout=240)
     semgrep_sha = _docker_image_digest(semgrep_img)
@@ -795,7 +795,7 @@ def run_battleground_3_semgrep_vs_spectre_sast(work_dir: Path) -> dict[str, Any]
             pf.parent.mkdir(parents=True, exist_ok=True)
             pf.write_text(txt, encoding="utf-8")
 
-    # 1. Evaluate SPECTRE tree-sitter SAST (Cross-File + CST/CFG/Phi-SSA + Declarative YAML SAST)
+    # 1. Evaluate DEADHAND tree-sitter SAST (Cross-File + CST/CFG/Phi-SSA + Declarative YAML SAST)
     t0_sp = time.perf_counter()
     sp_tp = sp_fp = sp_tn = sp_fn = 0
     per_lang: dict[str, dict[str, int]] = {}
@@ -835,7 +835,7 @@ def run_battleground_3_semgrep_vs_spectre_sast(work_dir: Path) -> dict[str, Any]
         else:
             sp_tn += 1
             st_lg["sp_tn"] += 1
-        sp_case_details.append({"case": c["id"], "lang": lg, "expected": exp, "spectre_flagged": flagged})
+        sp_case_details.append({"case": c["id"], "lang": lg, "expected": exp, "deadhand_flagged": flagged})
     sp_ms = round((time.perf_counter() - t0_sp) * 1000.0, 2)
 
     # 2. Run Semgrep OSS Docker container against the exact same 216-case corpus_dir
@@ -893,13 +893,13 @@ def run_battleground_3_semgrep_vs_spectre_sast(work_dir: Path) -> dict[str, Any]
         "total_cases": len(cases),
         "positive_cases": total_tp,
         "negative_cases": total_tn,
-        "spectre": {"tp": sp_tp, "fp": sp_fp, "tn": sp_tn, "fn": sp_fn, "precision_pct": sp_prec, "recall_pct": sp_rec, "time_ms": sp_ms},
+        "deadhand": {"tp": sp_tp, "fp": sp_fp, "tn": sp_tn, "fn": sp_fn, "precision_pct": sp_prec, "recall_pct": sp_rec, "time_ms": sp_ms},
         "semgrep_oss": {"tp": sg_tp, "fp": sg_fp, "tn": sg_tn, "fn": sg_fn, "precision_pct": sg_prec, "recall_pct": sg_rec, "time_ms": sg_ms, "rc": rc_sg},
         "per_language": per_lang,
         "cases": sp_case_details,
     }
     print(
-        f"  SPECTRE tree-sitter : TP={sp_tp}/{total_tp}, FP={sp_fp}/{total_tn}, Precision={sp_prec}%, Recall={sp_rec}%, Time={sp_ms}ms\n"
+        f"  DEADHAND tree-sitter : TP={sp_tp}/{total_tp}, FP={sp_fp}/{total_tn}, Precision={sp_prec}%, Recall={sp_rec}%, Time={sp_ms}ms\n"
         f"  Semgrep OSS (p/def) : TP={sg_tp}/{total_tp}, FP={sg_fp}/{total_tn}, Precision={sg_prec}%, Recall={sg_rec}%, Time={sg_ms}ms"
     )
     return rep
@@ -907,17 +907,17 @@ def run_battleground_3_semgrep_vs_spectre_sast(work_dir: Path) -> dict[str, Any]
 
 def main() -> int:
     default_wd = ROOT / "workspaces" / "real_benchmarks_workdir"
-    work_dir = Path(os.environ.get("SPECTRE_BENCH_WORKDIR") or str(default_wd)).resolve()
+    work_dir = Path(os.environ.get("DEADHAND_BENCH_WORKDIR") or str(default_wd)).resolve()
     work_dir.mkdir(parents=True, exist_ok=True)
-    b1 = run_battleground_1_trivy_vs_spectre_oci(work_dir)
-    b2 = run_battleground_2_nuclei_vs_spectre_web_and_bola(work_dir)
-    b3 = run_battleground_3_semgrep_vs_spectre_sast(work_dir)
+    b1 = run_battleground_1_trivy_vs_deadhand_oci(work_dir)
+    b2 = run_battleground_2_nuclei_vs_deadhand_web_and_bola(work_dir)
+    b3 = run_battleground_3_semgrep_vs_deadhand_sast(work_dir)
     raw_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     rss_div = (1024.0 * 1024.0) if sys.platform == "darwin" else 1024.0
     self_rss_mb = round(raw_rss / rss_div, 2)
     full_report = {
         "generated_at_epoch": int(time.time()),
-        "spectre_version": "0.1.0",
+        "deadhand_version": "0.1.0",
         "abi": 1000,
         "orchestrator_peak_rss_mb": self_rss_mb,
         "battleground_1_container_lsc": b1,

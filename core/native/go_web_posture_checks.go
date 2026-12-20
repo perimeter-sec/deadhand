@@ -1,4 +1,4 @@
-// SPECTRE Native Go CMS & Enterprise Diagnostic Posture Checks (ABI=1000)
+// DEADHAND Native Go CMS & Enterprise Diagnostic Posture Checks (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -40,7 +40,7 @@ func (e *webPostureBatchEngine) runCmsChecksForTargetGo(
 	}
 	techBlob := strings.ToLower(tgt.Title + " " + tgt.Server + " " + tgt.TechStack)
 
-	cal, ok := e.calibrateDualPathGo(baseURL, "/spectre-cal-nvt-8821", "/spectre-cal-nvt-9932")
+	cal, ok := e.calibrateDualPathGo(baseURL, "/deadhand-cal-nvt-8821", "/deadhand-cal-nvt-9932")
 	if !ok {
 		return
 	}
@@ -66,7 +66,7 @@ func (e *webPostureBatchEngine) runCmsChecksForTargetGo(
 						shown = shown[:6]
 					}
 					e.addFindingGo(WebPostureFindingGo{
-						Agent:       "SPECTRE-Web",
+						Agent:       "DEADHAND-Web",
 						Title:       fmt.Sprintf("[CONFIRMED] WordPress REST API User Enumeration (%s)", hostLbl),
 						Category:    "Information Disclosure",
 						Severity:    "Medium",
@@ -92,7 +92,7 @@ func (e *webPostureBatchEngine) runCmsChecksForTargetGo(
 		sXr := string(bXr)
 		if stXr == 200 && strings.Contains(sXr, "wp.getUsersBlogs") && strings.Contains(sXr, "system.multicall") {
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] WordPress XML-RPC Multicall Surface Enabled (%s)", hostLbl),
 				Category:    "Authentication Surface Posture",
 				Severity:    "Low",
@@ -139,7 +139,7 @@ func (e *webPostureBatchEngine) runCmsChecksForTargetGo(
 				detLbl = "confirmed"
 			}
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("Exposed Moodle Upgrade Changelog (%s)", hostLbl),
 				Category:    "Information Disclosure",
 				Severity:    "Low",
@@ -161,7 +161,7 @@ func (e *webPostureBatchEngine) runCmsChecksForTargetGo(
 		sBx := string(bBx)
 		if !isPostureSoft200Go(stBx, sBx, cal) && strings.Contains(strings.ToLower(sBx), "server_tz_offset") {
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("1C-Bitrix Composite Diagnostic Endpoint Exposed (%s)", hostLbl),
 				Category:    "Information Disclosure",
 				Severity:    "Low",
@@ -183,7 +183,7 @@ func (e *webPostureBatchEngine) runCmsChecksForTargetGo(
 		sDl := string(bDl)
 		if !isPostureSoft200Go(stDl, sDl, cal) && strings.Contains(strings.ToLower(sDl), "datalife engine") {
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] Exposed DataLife Engine Upgrade Script (%s)", hostLbl),
 				Category:    "Security Misconfiguration",
 				Severity:    "High",
@@ -211,7 +211,7 @@ func (e *webPostureBatchEngine) runCmsChecksForTargetGo(
 				rlNote = "Rate-Limit Headers: Present"
 			}
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("Exposed DataLife Engine Administrative Interface (%s/admin.php)", hostLbl),
 				Category:    "Administrative Interface Exposure",
 				Severity:    "Medium",
@@ -252,7 +252,7 @@ func (e *webPostureBatchEngine) runEnterprisePanelChecksGo(
 			if !isPostureSoft200Go(stAc, sAc, cal) &&
 				(strings.Contains(sAc, "propertySources") || strings.Contains(sAc, "activeProfiles")) {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Web",
+					Agent:       "DEADHAND-Web",
 					Title:       fmt.Sprintf("[CONFIRMED] Unauthenticated Spring Boot Actuator Environment (%s)", netlocLbl),
 					Category:    "Sensitive Data Exposure",
 					Severity:    "Critical",
@@ -277,7 +277,7 @@ func (e *webPostureBatchEngine) runEnterprisePanelChecksGo(
 		sIg := string(bIg)
 		if !isPostureSoft200Go(stIg, sIg, cal) && strings.Contains(sIg, `"can_execute_commands"`) {
 			e.addFindingGo(WebPostureFindingGo{
-				Agent:       "SPECTRE-Web",
+				Agent:       "DEADHAND-Web",
 				Title:       fmt.Sprintf("[CONFIRMED] Exposed Laravel Ignition Debug Endpoint (%s)", netlocLbl),
 				Category:    "Debug Mode Exposure",
 				Severity:    "High",
@@ -311,7 +311,7 @@ func (e *webPostureBatchEngine) runEnterprisePanelChecksGo(
 				strings.Contains(sDs, `"type"`) &&
 				json.Valid(bDs) {
 				e.addFindingGo(WebPostureFindingGo{
-					Agent:       "SPECTRE-Web",
+					Agent:       "DEADHAND-Web",
 					Title:       fmt.Sprintf("[CONFIRMED] Anonymous Grafana Datasource API Access (%s)", netlocLbl),
 					Category:    "Broken Access Control",
 					Severity:    "High",
@@ -392,7 +392,7 @@ func (e *webPostureBatchEngine) runEnterprisePanelChecksGo(
 				continue
 			}
 			if phpCal == nil {
-				pc, okP := e.calibrateDualPathGo(baseURL, "/spectre-cal-nvt-8821.php", "/spectre-cal-nvt-9932.php")
+				pc, okP := e.calibrateDualPathGo(baseURL, "/deadhand-cal-nvt-8821.php", "/deadhand-cal-nvt-9932.php")
 				if !okP {
 					pc = postureCalProfileGo{status: -1}
 				}
@@ -421,7 +421,7 @@ func (e *webPostureBatchEngine) runEnterprisePanelChecksGo(
 			}
 		}
 		e.addFindingGo(WebPostureFindingGo{
-			Agent:       "SPECTRE-Web",
+			Agent:       "DEADHAND-Web",
 			Title:       fmt.Sprintf("[CONFIRMED] %s (%s)", sp.title, netlocLbl),
 			Category:    "Broken Access Control / Information Disclosure",
 			Severity:    sp.sev,

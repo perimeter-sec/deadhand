@@ -1,4 +1,4 @@
-// SPECTRE Native Go MSRC CVRF v3.0 & NIST NVD 2.0 CPEMatch Stream Compiler (ABI=1000)
+// DEADHAND Native Go MSRC CVRF v3.0 & NIST NVD 2.0 CPEMatch Stream Compiler (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Streams official US-Gov-Public-Domain NIST NVD 2.0 CPEMatch ranges and Microsoft MSRC CVRF v3.0
 // cumulative Build.UBR + KB supersedence records with O(1) per-page memory (< 60 MB RSS).
@@ -385,7 +385,7 @@ func SyncOfficialMsrcCvrfMonthsGo(req MsrcLiveSyncRequestGo) CsafSyncReportGo {
 					return
 				}
 				httpReq.Header.Set("Accept", "application/json")
-				httpReq.Header.Set("User-Agent", "SPECTRE-MSRC-Sync/0.1.0")
+				httpReq.Header.Set("User-Agent", "DEADHAND-MSRC-Sync/0.1.0")
 				resp, dErr := cli.Do(httpReq)
 				if dErr != nil {
 					continue
@@ -559,7 +559,7 @@ func StreamSyncNvdCpeMatchGo(req NvdCpeSyncRequestGo) NvdCpeSyncReportGo {
 	}
 	defer closeFn()
 
-	tmpF, tErr := os.CreateTemp(filepath.Dir(outPath), ".spectre_nvd_cpe_*.tsv.tmp")
+	tmpF, tErr := os.CreateTemp(filepath.Dir(outPath), ".deadhand_nvd_cpe_*.tsv.tmp")
 	if tErr != nil {
 		rep.Error = tErr.Error()
 		return rep
@@ -768,7 +768,7 @@ func StreamSyncNvdCpeMatchGo(req NvdCpeSyncRequestGo) NvdCpeSyncReportGo {
 			u := fmt.Sprintf("https://services.nvd.nist.gov/rest/json/cves/2.0?resultsPerPage=2000&startIndex=%d", curIdx)
 			hReq, _ := http.NewRequest(http.MethodGet, u, nil)
 			hReq.Header.Set("Accept", "application/json")
-			hReq.Header.Set("User-Agent", "SPECTRE-NVD-CPEMatch-Compiler/0.1.0")
+			hReq.Header.Set("User-Agent", "DEADHAND-NVD-CPEMatch-Compiler/0.1.0")
 			resp, dErr := cli.Do(hReq)
 			if dErr != nil {
 				break
@@ -815,7 +815,7 @@ func StreamSyncNvdCpeMatchGo(req NvdCpeSyncRequestGo) NvdCpeSyncReportGo {
 	rep.Sha256Hex = hex.EncodeToString(hasher.Sum(nil))
 	shaPath := outPath + ".sha256"
 	if lfiS, lErrS := os.Lstat(shaPath); lErrS != nil || (lfiS.Mode()&os.ModeSymlink == 0 && lfiS.Mode().IsRegular()) {
-		if tmpSha, tsErr := os.CreateTemp(filepath.Dir(outPath), ".spectre_nvd_sha_*.tmp"); tsErr == nil {
+		if tmpSha, tsErr := os.CreateTemp(filepath.Dir(outPath), ".deadhand_nvd_sha_*.tmp"); tsErr == nil {
 			tmpShaName := tmpSha.Name()
 			_, wErr := fmt.Fprintf(tmpSha, "%s  %s\n", rep.Sha256Hex, filepath.Base(outPath))
 			_ = tmpSha.Sync()

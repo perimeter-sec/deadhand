@@ -1,4 +1,4 @@
-// SPECTRE Rust Kubernetes Admission, Pod Security & eBPF SecurityContext Auditor (ABI v1000)
+// DEADHAND Rust Kubernetes Admission, Pod Security & eBPF SecurityContext Auditor (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Audits multi-document Kubernetes YAML manifests for:
 //   1. Fail-open Admission Webhooks (`failurePolicy: Ignore` -> CWE-636)

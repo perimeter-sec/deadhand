@@ -1,4 +1,4 @@
-// SPECTRE Bosqich 6: Business-Hour Blackout Window Checkpoint Scheduler
+// DEADHAND Bosqich 6: Business-Hour Blackout Window Checkpoint Scheduler
 // & Outbound mTLS 1.3 Zone Relay CIDR Sharding Engine (`CGO_ENABLED=0`, ABI=1000)
 // SPDX-License-Identifier: MIT
 package main

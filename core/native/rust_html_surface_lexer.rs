@@ -1,4 +1,4 @@
-// SPECTRE Memory-Safe Single-Pass HTML5 Surface Lexer (`ABI=1000`)
+// DEADHAND Memory-Safe Single-Pass HTML5 Surface Lexer (`ABI=1000`)
 // SPDX-License-Identifier: MIT
 // Replaces BeautifulSoup in Recon Stage 3 & Stage 4 with a deterministic,
 // panic-free UTF-8 lexical state machine over HTML documents (`<= 80 KB`).

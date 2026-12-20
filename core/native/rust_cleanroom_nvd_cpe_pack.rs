@@ -1,4 +1,4 @@
-// SPECTRE Rust Clean-Room NVD/CPE 2.3 Version-Range Advisory Pack (Public Domain / CC-BY-4.0)
+// DEADHAND Rust Clean-Room NVD/CPE 2.3 Version-Range Advisory Pack (Public Domain / CC-BY-4.0)
 // SPDX-License-Identifier: MIT
 // Used by the Rust Zero-Request CPE Consolidator for microsecond offline range verification.
 

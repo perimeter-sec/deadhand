@@ -13,7 +13,7 @@ labels: ["enhancement", "good first issue", "plugin-sdk"]
 
 ## Non-Destructive Verification Logic (QoD >= 80%)
 
-Describe how SPECTRE can deterministically verify this posture issue without mutating target state or triggering Soft-200 SPA false positives:
+Describe how DEADHAND can deterministically verify this posture issue without mutating target state or triggering Soft-200 SPA false positives:
 
 1. **Pre-Flight `HostKB` Gate (`mandatory_keys` / `required_ports`):**
 2. **Read-Only Wire Request (`GET` / `HEAD` / `OPTIONS` or TCP/UDP handshake):**
@@ -23,8 +23,8 @@ Describe how SPECTRE can deterministically verify this posture issue without mut
 ## Validation Checklist (For Pull Requests)
 
 ```bash
-python3 spectre_cli.py --new-plugin CVE-2026-XXXX --plugin-out plugins/my_check.yaml
-python3 spectre_cli.py --validate-plugin plugins/my_check.yaml
+python3 deadhand_cli.py --new-plugin CVE-2026-XXXX --plugin-out plugins/my_check.yaml
+python3 deadhand_cli.py --validate-plugin plugins/my_check.yaml
 ```
 
 - [ ] `--validate-plugin` passes JSON Schema validation and scores `0` false positives across all 5 Soft-200 decoy personas.

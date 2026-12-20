@@ -1,5 +1,5 @@
 //go:build ignore
-// SPECTRE C++17 Deterministic Thread Barrier & Statistical Latency Variance Kernel (ABI v1000)
+// DEADHAND C++17 Deterministic Thread Barrier & Statistical Latency Variance Kernel (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Provides generation-safe POSIX/C++17 thread barrier synchronization,
 // robust Modified Z-Score latency variance verification, and state-drift scoring.
@@ -52,7 +52,7 @@ private:
 
 extern "C" {
 
-int spectre_cpp_barrier_selftest(int worker_count, int timeout_ms, int64_t* out_spread_us) {
+int deadhand_cpp_barrier_selftest(int worker_count, int timeout_ms, int64_t* out_spread_us) {
     if (out_spread_us) {
         *out_spread_us = 0;
     }
@@ -101,7 +101,7 @@ int spectre_cpp_barrier_selftest(int worker_count, int timeout_ms, int64_t* out_
     return ok_total;
 }
 
-double spectre_cpp_mad_latency_us(const int64_t* samples_us, size_t count) {
+double deadhand_cpp_mad_latency_us(const int64_t* samples_us, size_t count) {
     if (!samples_us || count < 2) {
         return 0.0;
     }
@@ -127,7 +127,7 @@ double spectre_cpp_mad_latency_us(const int64_t* samples_us, size_t count) {
     return (std::isfinite(scaled) && scaled >= 0.0) ? scaled : 0.0;
 }
 
-int spectre_cpp_idempotency_drift_score(
+int deadhand_cpp_idempotency_drift_score(
     const int* status_codes,
     const int* body_lengths,
     size_t count
@@ -168,7 +168,7 @@ int spectre_cpp_idempotency_drift_score(
     return 0;
 }
 
-double spectre_cpp_chronos_jitter_zscore(
+double deadhand_cpp_chronos_jitter_zscore(
     const int64_t* baseline_us,
     size_t base_count,
     int64_t candidate_us
@@ -214,7 +214,7 @@ double spectre_cpp_chronos_jitter_zscore(
     return (std::isfinite(z) && z > 0.0) ? z : 0.0;
 }
 
-int spectre_cpp_concurrency_variance_gate(
+int deadhand_cpp_concurrency_variance_gate(
     const int64_t* burst_us,
     const int* status_codes,
     const int* body_lengths,
@@ -224,7 +224,7 @@ int spectre_cpp_concurrency_variance_gate(
         return 0;
     }
     const size_t cap = count > 256 ? 256 : count;
-    const int drift = spectre_cpp_idempotency_drift_score(status_codes, body_lengths, cap);
+    const int drift = deadhand_cpp_idempotency_drift_score(status_codes, body_lengths, cap);
     if (drift == 0) {
         return 0;
     }
@@ -238,7 +238,7 @@ int spectre_cpp_concurrency_variance_gate(
         if (v > max_us) max_us = v;
     }
     const int64_t spread_us = max_us - min_us;
-    const double mad_sigma = spectre_cpp_mad_latency_us(burst_us, cap);
+    const double mad_sigma = deadhand_cpp_mad_latency_us(burst_us, cap);
     int score = drift;
     if (all_positive_us) {
         if (spread_us <= 25000 && mad_sigma <= 15000.0) {

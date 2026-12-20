@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-# yaml-language-server: $schema=../schemas/spectre-plugin-v2.schema.json
+# yaml-language-server: $schema=../schemas/deadhand-plugin-v2.schema.json
 id: YAML-NVT-034
 title: Unauthenticated NVIDIA Triton Inference Server Model Repository Exposed (/v2/repository/index)
 category: AI / LLM Infrastructure Posture

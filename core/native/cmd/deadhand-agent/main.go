@@ -1,4 +1,4 @@
-// SPECTRE Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`spectre-agent` v0.1.0, ABI 1000)
+// DEADHAND Ultra-Light Outbound mTLS 1.3 + Ed25519-Pinned Fleet Sensor (`deadhand-agent` v0.1.0, ABI 1000)
 // SPDX-License-Identifier: MIT
 // Zero inbound listening sockets, < 15 MB RSS memory ceiling, 2-phase SHA-256 delta + RFC 8878 zstd push.
 package main
@@ -24,7 +24,7 @@ import (
 	"time"
 )
 
-const SpectreAgentVersion = "0.1.0"
+const DeadHandAgentVersion = "0.1.0"
 
 type AgentInstalledApp struct {
 	DisplayName     string `json:"display_name"`
@@ -241,7 +241,7 @@ func pushDeltaInventoryOnce(cli *http.Client, baseServerURL string, inv FleetAge
 		return "", err
 	}
 	hbReq.Header.Set("Content-Type", "application/json")
-	hbReq.Header.Set("User-Agent", "spectre-agent/"+SpectreAgentVersion)
+	hbReq.Header.Set("User-Agent", "deadhand-agent/"+DeadHandAgentVersion)
 	hbResp, err := cli.Do(hbReq)
 	if err != nil {
 		return "", err
@@ -270,8 +270,8 @@ func pushDeltaInventoryOnce(cli *http.Client, baseServerURL string, inv FleetAge
 	}
 	ingReq.Header.Set("Content-Type", "application/zstd")
 	ingReq.Header.Set("Content-Encoding", "zstd")
-	ingReq.Header.Set("X-Spectre-Inventory-Sha256", inv.InventorySha256)
-	ingReq.Header.Set("User-Agent", "spectre-agent/"+SpectreAgentVersion)
+	ingReq.Header.Set("X-DeadHand-Inventory-Sha256", inv.InventorySha256)
+	ingReq.Header.Set("User-Agent", "deadhand-agent/"+DeadHandAgentVersion)
 	ingResp, err := cli.Do(ingReq)
 	if err != nil {
 		return "", err
@@ -288,7 +288,7 @@ func main() {
 	debug.SetGCPercent(50)
 	debug.SetMemoryLimit(14 * 1024 * 1024)
 
-	serverURL := flag.String("server", "", "Central SPECTRE Fleet mTLS 1.3 receiver https://host:port")
+	serverURL := flag.String("server", "", "Central DEADHAND Fleet mTLS 1.3 receiver https://host:port")
 	certPath := flag.String("cert", "", "Client mTLS X.509 certificate PEM")
 	keyPath := flag.String("key", "", "Client mTLS private key PEM")
 	caPath := flag.String("ca", "", "Trusted Fleet Root CA PEM")
@@ -303,11 +303,11 @@ func main() {
 	jobVerifyPubHex := flag.String("job-verify-pubkey", "", "Hex-encoded Ed25519 public key verifying signed Zone Discovery jobs")
 	intervalSec := flag.Int("interval", 300, "Continuous delta sync interval in seconds")
 	printInv := flag.Bool("print-inventory", false, "Print collected host inventory JSON to stdout and exit")
-	showVer := flag.Bool("version", false, "Print spectre-agent version and exit")
+	showVer := flag.Bool("version", false, "Print deadhand-agent version and exit")
 	flag.Parse()
 
 	if *showVer {
-		fmt.Printf("spectre-agent v%s ABI=1000 mTLS=1.3 InboundPorts=0\n", SpectreAgentVersion)
+		fmt.Printf("deadhand-agent v%s ABI=1000 mTLS=1.3 InboundPorts=0\n", DeadHandAgentVersion)
 		return
 	}
 
@@ -316,7 +316,7 @@ func main() {
 		if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
 			effHost = strings.TrimSpace(h)
 		} else {
-			effHost = "spectre-node"
+			effHost = "deadhand-node"
 		}
 	}
 	effID := strings.TrimSpace(*agentID)
@@ -333,7 +333,7 @@ func main() {
 	}
 
 	if strings.TrimSpace(*serverURL) == "" || strings.TrimSpace(*certPath) == "" || strings.TrimSpace(*keyPath) == "" || strings.TrimSpace(*caPath) == "" {
-		fmt.Fprintln(os.Stderr, "spectre-agent requires -server, -cert, -key, and -ca (or -print-inventory)")
+		fmt.Fprintln(os.Stderr, "deadhand-agent requires -server, -cert, -key, and -ca (or -print-inventory)")
 		os.Exit(2)
 	}
 
@@ -362,7 +362,7 @@ func main() {
 		if len(shaPreview) > 16 {
 			shaPreview = shaPreview[:16]
 		}
-		fmt.Printf("SPECTRE_AGENT_SYNC_OK status=%s sha256=%s pkgs=%d\n", st, shaPreview, inv.PackageCount)
+		fmt.Printf("DEADHAND_AGENT_SYNC_OK status=%s sha256=%s pkgs=%d\n", st, shaPreview, inv.PackageCount)
 		return nil
 	}
 

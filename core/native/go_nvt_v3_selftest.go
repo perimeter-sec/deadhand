@@ -1,4 +1,4 @@
-// SPECTRE Go Wire Self-Tests #50-#51: HostKB Detect->Gate->Verify NVT v3 DAG & LSC Banner Suppression
+// DEADHAND Go Wire Self-Tests #50-#51: HostKB Detect->Gate->Verify NVT v3 DAG & LSC Banner Suppression
 // SPDX-License-Identifier: MIT
 package main
 

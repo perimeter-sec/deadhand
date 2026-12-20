@@ -1,6 +1,6 @@
 //go:build windows
 
-// SPECTRE Windows Loopback Token & File Ownership Guards (ABI=1000)
+// DEADHAND Windows Loopback Token & File Ownership Guards (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 

@@ -14,13 +14,13 @@ from core.http_engine import (
     _SENSITIVE_AUTH_HEADERS,
     _UNSAFE_METADATA_HOSTNAMES,
     _canonical_http_origin,
-    SpectreConnectionError,
-    SpectreConnectTimeout,
-    SpectreHttpError,
-    SpectreHttpSession,
-    SpectreInvalidURL,
-    SpectreReadTimeout,
-    SpectreTooManyRedirects,
+    DeadHandConnectionError,
+    DeadHandConnectTimeout,
+    DeadHandHttpError,
+    DeadHandHttpSession,
+    DeadHandInvalidURL,
+    DeadHandReadTimeout,
+    DeadHandTooManyRedirects,
     execute_via_go_http_exchange,
     get_project_js_cache_dir,
     is_unsafe_redirect_target,
@@ -46,10 +46,10 @@ from agents import (
     runtime_and_network, schema_and_iam, surface_prober,
 )
 
-_ORIG_SOCKET_GETADDRINFO = getattr(socket, "_spectre_orig_getaddrinfo", socket.getaddrinfo)
+_ORIG_SOCKET_GETADDRINFO = getattr(socket, "_deadhand_orig_getaddrinfo", socket.getaddrinfo)
 _VIRTUAL_HOST_IP_MAP: dict[str, str] = {}
 _SCOPED_VHOST_MAPS: dict[str, dict[str, str]] = {}
-_ACTIVE_VHOST_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("spectre_vhost_scope", default="default")
+_ACTIVE_VHOST_SCOPE: contextvars.ContextVar[str] = contextvars.ContextVar("deadhand_vhost_scope", default="default")
 _VHOST_MAP_LOCK = threading.RLock()
 
 def set_virtual_host_scope(scope_id: str = "default") -> contextvars.Token:
@@ -79,7 +79,7 @@ def _lookup_scoped_vhost_ip(h_key: str) -> str:
         s_map = _SCOPED_VHOST_MAPS.get(_ACTIVE_VHOST_SCOPE.get())
         return s_map[h_key] if (s_map and h_key in s_map) else _VIRTUAL_HOST_IP_MAP.get(h_key, "")
 
-def _spectre_vhost_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+def _deadhand_vhost_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     h_key = (host.decode("utf-8", errors="ignore") if isinstance(host, bytes) else str(host or "")).strip().lower().strip("[]")
     mapped_ip = _lookup_scoped_vhost_ip(h_key)
     if mapped_ip and mapped_ip != h_key:
@@ -96,9 +96,9 @@ def _spectre_vhost_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
         raise
 
 
-if not hasattr(socket, "_spectre_orig_getaddrinfo"):
-    socket._spectre_orig_getaddrinfo = _ORIG_SOCKET_GETADDRINFO
-    socket.getaddrinfo = _spectre_vhost_getaddrinfo
+if not hasattr(socket, "_deadhand_orig_getaddrinfo"):
+    socket._deadhand_orig_getaddrinfo = _ORIG_SOCKET_GETADDRINFO
+    socket.getaddrinfo = _deadhand_vhost_getaddrinfo
 
 
 class _ScopedHttpCache(collections.OrderedDict):
@@ -115,7 +115,7 @@ class _ScopedHttpCache(collections.OrderedDict):
         return super().__contains__(key)
 
 
-class SpectreReconEngine:
+class DeadHandReconEngine:
     """
     Phase 1 Engine: Autonomous Reconnaissance & Attack Surface Mapper.
     YAML Registry dagi barcha CLI vositalarni va ichki (built-in) razvedka
@@ -170,11 +170,11 @@ class SpectreReconEngine:
         default_reg = Path(__file__).resolve().parent.parent / "config" / "tools_registry.yaml"
         self._explicit_registry = registry_path is not None
         self.registry_path = Path(registry_path) if registry_path else default_reg
-        self.session = SpectreHttpSession()
+        self.session = DeadHandHttpSession()
         self.session.headers.update({
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         })
-        self.osint_session = SpectreHttpSession()
+        self.osint_session = DeadHandHttpSession()
         self.osint_session.headers.update({
             "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         })
@@ -195,7 +195,7 @@ class SpectreReconEngine:
                 )
             return _orig_osint_get(url, **kw)
 
-        _native_osint_get._spectre_unpatched = True
+        _native_osint_get._deadhand_unpatched = True
         self.osint_session.get = _native_osint_get
         self._active_scope: ScopeGuard | None = None
         self._http_get_cache: _ScopedHttpCache = _ScopedHttpCache()
@@ -227,7 +227,7 @@ class SpectreReconEngine:
                         prep.headers.pop(hk, None)
             return prep
 
-        _guarded_prepare._spectre_unpatched = True
+        _guarded_prepare._deadhand_unpatched = True
         self.session.prepare_request = _guarded_prepare
 
         def _guard_call(fn, url, **kwargs):
@@ -241,10 +241,10 @@ class SpectreReconEngine:
             for hop in range(max_hops + 1):
                 h_extracted = ScopeGuard.extract_host(cur_url)
                 if not h_extracted:
-                    raise SpectreInvalidURL(f"Blocked malformed URL: {cur_url}")
+                    raise DeadHandInvalidURL(f"Blocked malformed URL: {cur_url}")
                 p_u = urllib.parse.urlparse(cur_url)
                 if (p_u.scheme or "").lower() not in ("http", "https"):
-                    raise SpectreInvalidURL(f"Blocked unsupported scheme: {cur_url}")
+                    raise DeadHandInvalidURL(f"Blocked unsupported scheme: {cur_url}")
                 h_only = h_extracted.lower()
                 if hop == 0:
                     px_on = bool(self.session.proxies)
@@ -254,14 +254,14 @@ class SpectreReconEngine:
                         hop0_ips = [ipaddress.ip_address(h_only)]
                     except ValueError:
                         if h_only in _UNSAFE_METADATA_HOSTNAMES:
-                            raise SpectreInvalidURL(f"Blocked cloud metadata host: {cur_url}")
+                            raise DeadHandInvalidURL(f"Blocked cloud metadata host: {cur_url}")
                         if h_only == "localhost" or h_only.endswith((".localhost", ".internal")):
                             if not (has_explicit_in_scope and sc_cur.is_in_scope(cur_url)[0]):
-                                raise SpectreInvalidURL(f"Blocked internal/metadata host: {cur_url}")
+                                raise DeadHandInvalidURL(f"Blocked internal/metadata host: {cur_url}")
                         hop0_ips = [] if px_on else (sc_cur or ScopeGuard("", ""))._resolve_host_ips(h_only)
                     for ip0 in hop0_ips:
                         if ScopeGuard.is_cloud_metadata_or_nonroutable_ip(ip0):
-                            raise SpectreInvalidURL(f"Blocked cloud metadata/non-routable IP ({ip0}): {cur_url}")
+                            raise DeadHandInvalidURL(f"Blocked cloud metadata/non-routable IP ({ip0}): {cur_url}")
                         eff_ip0 = ScopeGuard._unwrap_ip(ip0)
                         if eff_ip0.is_loopback or eff_ip0.is_link_local or eff_ip0.is_multicast or eff_ip0.is_unspecified:
                             explicit_ok = has_explicit_in_scope and (
@@ -270,14 +270,14 @@ class SpectreReconEngine:
                                 or (eff_ip0.is_loopback and h_only == "localhost" and sc_cur.is_in_scope(cur_url)[0])
                             )
                             if not explicit_ok:
-                                raise SpectreInvalidURL(f"Blocked loopback/link-local/metadata IP ({ip0}): {cur_url}")
+                                raise DeadHandInvalidURL(f"Blocked loopback/link-local/metadata IP ({ip0}): {cur_url}")
                 _, cur_orig = _canonical_http_origin(cur_url)
                 if hop > 0 and cur_orig != init_orig:
                     crossed_origin = True
                 h_key = cur_orig or (f"{p_u.scheme}://{p_u.netloc}".lower() if p_u.netloc else h_only)
                 with self._cache_lock:
                     if h_key and h_key in self._dead_hosts:
-                        raise SpectreConnectTimeout(f"Circuit-Breaker: {h_key} unreachable")
+                        raise DeadHandConnectTimeout(f"Circuit-Breaker: {h_key} unreachable")
 
                 hop_kw = dict(kwargs)
                 hop_kw["allow_redirects"] = False
@@ -367,9 +367,9 @@ class SpectreReconEngine:
                         cur_url = nxt_url
                         continue
                     return resp
-                except (SpectreInvalidURL, SpectreTooManyRedirects):
+                except (DeadHandInvalidURL, DeadHandTooManyRedirects):
                     raise
-                except (SpectreConnectTimeout, SpectreConnectionError, SpectreReadTimeout, OSError) as exc:
+                except (DeadHandConnectTimeout, DeadHandConnectionError, DeadHandReadTimeout, OSError) as exc:
                     if type(exc).__name__ in ("InvalidURL", "TooManyRedirects"):
                         raise
                     if h_key:
@@ -379,7 +379,7 @@ class SpectreReconEngine:
                             if cnt >= 4:
                                 self._dead_hosts.add(h_key)
                     raise
-            raise SpectreTooManyRedirects(f"Redirect limit exceeded: {url}")
+            raise DeadHandTooManyRedirects(f"Redirect limit exceeded: {url}")
 
         def _cached_session_get(url, **kwargs):
             bypass_cache = bool(kwargs.pop("_bypass_cache", False))
@@ -413,10 +413,10 @@ class SpectreReconEngine:
         def _guarded_options(url, **kw):
             return _guard_call(_orig_options, url, **kw)
 
-        _cached_session_get._spectre_unpatched = True
-        _guarded_post._spectre_unpatched = True
-        _guarded_head._spectre_unpatched = True
-        _guarded_options._spectre_unpatched = True
+        _cached_session_get._deadhand_unpatched = True
+        _guarded_post._deadhand_unpatched = True
+        _guarded_head._deadhand_unpatched = True
+        _guarded_options._deadhand_unpatched = True
         self.session.get = _cached_session_get
         self.session.post = _guarded_post
         self.session.head = _guarded_head
@@ -443,35 +443,35 @@ class SpectreReconEngine:
             log_fn("[ABORT] Barcha faol razvedka jarayonlari foydalanuvchi tomonidan to'xtatildi.")
 
     _SOVEREIGN_CAPABILITY_ALIASES: dict[str, str] = {
-        "osint_mesh": "spectre_osint_mesh",
-        "go_recon_dns": "spectre_dns_resolver",
-        "go_tls_san": "spectre_ct_san_correlator",
-        "go_dns_axfr": "spectre_dns_axfr_verifier",
-        "go_tls_posture": "spectre_tls_asn_intel",
-        "cpp_epoll_tcp": "spectre_epoll_portscan",
-        "udp_wire_probe": "spectre_udp_datagram_prober",
-        "go_service_demux": "spectre_proto_demux",
-        "cidr_aggregate": "spectre_cidr_aggregator",
-        "go_smb_ssh_wire": "spectre_smb_ssh_wire",
-        "go_kerberos_kdc": "spectre_kerberos_kdc_wire",
-        "go_ldap_posture": "spectre_ldap_posture",
-        "go_http_probe": "spectre_http_prober",
-        "go_http_cpe_probe": "spectre_cpe_fingerprinter",
-        "rust_cpe_consolidate": "spectre_cpe_fingerprinter",
-        "go_waf_classifier": "spectre_cdn_waf_classifier",
-        "go_http2_bfs": "spectre_http2_bfs",
-        "go_archive_cdx": "spectre_archive_cdx",
-        "go_openapi_schema": "spectre_openapi_schema",
-        "go_route_cataloger": "spectre_route_cataloger",
-        "go_config_verifier": "spectre_config_artifact_verifier",
-        "go_param_bisect": "spectre_param_miner",
-        "rust_dom_route_lexer": "spectre_dom_route_lexer",
-        "rust_js_deconstructor": "spectre_js_ast_intel",
-        "go_cloud_storage_acl": "spectre_cloud_storage",
-        "go_nvt_cluster": "spectre_nvt_cluster",
-        "go_yaml_nvt_v2": "spectre_yaml_nvt_v2",
-        "go_reflection_ast": "spectre_reflection_ast",
-        "rust_secret_vault": "spectre_secret_vault",
+        "osint_mesh": "deadhand_osint_mesh",
+        "go_recon_dns": "deadhand_dns_resolver",
+        "go_tls_san": "deadhand_ct_san_correlator",
+        "go_dns_axfr": "deadhand_dns_axfr_verifier",
+        "go_tls_posture": "deadhand_tls_asn_intel",
+        "cpp_epoll_tcp": "deadhand_epoll_portscan",
+        "udp_wire_probe": "deadhand_udp_datagram_prober",
+        "go_service_demux": "deadhand_proto_demux",
+        "cidr_aggregate": "deadhand_cidr_aggregator",
+        "go_smb_ssh_wire": "deadhand_smb_ssh_wire",
+        "go_kerberos_kdc": "deadhand_kerberos_kdc_wire",
+        "go_ldap_posture": "deadhand_ldap_posture",
+        "go_http_probe": "deadhand_http_prober",
+        "go_http_cpe_probe": "deadhand_cpe_fingerprinter",
+        "rust_cpe_consolidate": "deadhand_cpe_fingerprinter",
+        "go_waf_classifier": "deadhand_cdn_waf_classifier",
+        "go_http2_bfs": "deadhand_http2_bfs",
+        "go_archive_cdx": "deadhand_archive_cdx",
+        "go_openapi_schema": "deadhand_openapi_schema",
+        "go_route_cataloger": "deadhand_route_cataloger",
+        "go_config_verifier": "deadhand_config_artifact_verifier",
+        "go_param_bisect": "deadhand_param_miner",
+        "rust_dom_route_lexer": "deadhand_dom_route_lexer",
+        "rust_js_deconstructor": "deadhand_js_ast_intel",
+        "go_cloud_storage_acl": "deadhand_cloud_storage",
+        "go_nvt_cluster": "deadhand_nvt_cluster",
+        "go_yaml_nvt_v2": "deadhand_yaml_nvt_v2",
+        "go_reflection_ast": "deadhand_reflection_ast",
+        "rust_secret_vault": "deadhand_secret_vault",
     }
 
     def _find_binary(self, binary_name: str) -> str | None:
@@ -479,7 +479,7 @@ class SpectreReconEngine:
         b_low = b_raw.lower()
         if b_low in ("builtin", "native") or b_low.startswith(("builtin:", "native:")):
             return "builtin"
-        if b_low.startswith("spectre_"):
+        if b_low.startswith("deadhand_"):
             return f"native:{b_low}"
         canon = self._SOVEREIGN_CAPABILITY_ALIASES.get(b_low)
         if canon:
@@ -635,7 +635,7 @@ class SpectreReconEngine:
         bound_s = max(4.0, min(float(timeout), 25.0))
         log_fn(f"[NATIVE-CAP] native:{cap_id} ({target_url or target_dom or 'local'})")
 
-        if cap_id in ("spectre_dns_resolver", "spectre_ct_san_correlator", "spectre_dns_axfr_verifier", "spectre_dns_permutation") and target_dom:
+        if cap_id in ("deadhand_dns_resolver", "deadhand_ct_san_correlator", "deadhand_dns_axfr_verifier", "deadhand_dns_permutation") and target_dom:
             apex_d = ScopeGuard.extract_apex_domain(target_dom) or target_dom
             rep_d = fast_go_recon_dns(
                 {
@@ -644,8 +644,8 @@ class SpectreReconEngine:
                     "max_wordlist_items": 60,
                     "proxy_url": prx_env,
                     "timeout_ms": 2500,
-                    "enable_tls_inspect": (cap_id == "spectre_ct_san_correlator"),
-                    "enable_axfr": (cap_id == "spectre_dns_axfr_verifier" and not prx_env),
+                    "enable_tls_inspect": (cap_id == "deadhand_ct_san_correlator"),
+                    "enable_axfr": (cap_id == "deadhand_dns_axfr_verifier" and not prx_env),
                 },
                 timeout_s=bound_s,
             )
@@ -654,7 +654,7 @@ class SpectreReconEngine:
                     d_nm = str(nd["domain"]).strip().lower()
                     ips = nd.get("ipv4") or []
                     out_lines.append(f"{d_nm} [A] [{ips[0]}]" if ips else d_nm)
-        elif cap_id in ("spectre_http2_bfs", "spectre_js_ast_intel") and target_url:
+        elif cap_id in ("deadhand_http2_bfs", "deadhand_js_ast_intel") and target_url:
             depth_n = 3 if ("-d" in tokens and "3" in tokens) else 2
             apex_d = ScopeGuard.extract_apex_domain(target_dom) or target_dom
             rep_c = fast_go_crawl_bfs(
@@ -691,12 +691,12 @@ class SpectreReconEngine:
                     },
                     timeout_s=min(bound_s, 14.0),
                 )
-            if cap_id == "spectre_js_ast_intel":
+            if cap_id == "deadhand_js_ast_intel":
                 out_lines.extend(js_found)
             else:
                 out_lines.extend(str(ep.get("url") or "") for ep in (rep_c.get("endpoints") or []) if isinstance(ep, dict) and ep.get("url"))
                 out_lines.extend(js_found)
-        elif cap_id in ("spectre_http_prober", "spectre_cpe_fingerprinter", "spectre_cdn_waf_classifier") and (target_url or target_dom):
+        elif cap_id in ("deadhand_http_prober", "deadhand_cpe_fingerprinter", "deadhand_cdn_waf_classifier") and (target_url or target_dom):
             u_p = target_url or f"https://{target_dom}"
             pu = urllib.parse.urlparse(u_p)
             sch = (pu.scheme or "https").lower()
@@ -723,9 +723,9 @@ class SpectreReconEngine:
             live_b = Path(cf_h).read_text(encoding="utf-8", errors="ignore") if (cf_h and Path(cf_h).is_file() and not Path(cf_h).is_symlink()) else str(live_hit.get("body") or "")
             surf_h = fast_rust_extract_html_surface(live_b[:80000]) if live_b else {}
             techs = list(dict.fromkeys([str(x) for x in (svc0.get("tech_stack") or []) if x] + [str(x) for x in (surf_h.get("dom_tech_versions") or []) if x]))
-            if cap_id == "spectre_cdn_waf_classifier" and svc0.get("waf"):
+            if cap_id == "deadhand_cdn_waf_classifier" and svc0.get("waf"):
                 out_lines.append(f"The site {u_p} is behind {svc0['waf']}")
-            elif cap_id == "spectre_http_prober" and svc0.get("url"):
+            elif cap_id == "deadhand_http_prober" and svc0.get("url"):
                 out_lines.append(str(svc0["url"]))
             elif svc0:
                 import json as _json_rc
@@ -733,7 +733,7 @@ class SpectreReconEngine:
 
         if project_id > 0:
             self.db.log_task(
-                project_id, "SPECTRE-Recon", cap_id, "COMPLETED",
+                project_id, "DEADHAND-Recon", cap_id, "COMPLETED",
                 f"native:{cap_id} {(target_url or target_dom)[:120]}".strip(),
                 f"Native Go/Rust execution yielded {len(out_lines)} records",
             )
@@ -819,12 +819,12 @@ class SpectreReconEngine:
         existing_set = {d["domain"] for d in all_dom_rows}
         perm_candidates -= existing_set
         if perm_candidates:
-            log_fn(f"[SPECTRE Smart Mutator & Sub-Zone Engine] {len(perm_candidates)} ta mutatsiya va 3-darajali sub-zonalar ({len(subzones)} sub-zones) tekshirilmoqda...")
+            log_fn(f"[DEADHAND Smart Mutator & Sub-Zone Engine] {len(perm_candidates)} ta mutatsiya va 3-darajali sub-zonalar ({len(subzones)} sub-zones) tekshirilmoqda...")
             recon_stage12_native.run_native_go_stage1_dns(
                 self, project_id, base_domain, scope, log_fn,
                 max_wordlist_items=0, extra_candidates=perm_candidates, only_unresolved=True,
             )
-        self.db.log_task(project_id, "SPECTRE-Recon", "spectre_dns_permutation", "COMPLETED", f"native:go_dns_permutation {apex_domain}", f"Checked {len(candidates)} candidates & {len(perm_candidates)} permutations")
+        self.db.log_task(project_id, "DEADHAND-Recon", "deadhand_dns_permutation", "COMPLETED", f"native:go_dns_permutation {apex_domain}", f"Checked {len(candidates)} candidates & {len(perm_candidates)} permutations")
 
 
     def _stage2_shodan_internetdb(self, project_id: int, scope: ScopeGuard, log_fn):
@@ -846,7 +846,7 @@ class SpectreReconEngine:
 
         if not ip_to_hosts:
             return
-        log_fn(f"[SPECTRE Stage 2] Shodan InternetDB orqali {len(ip_to_hosts)} ta noyob IP (portlar, CPE va CVE) parallel tekshirilmoqda...")
+        log_fn(f"[DEADHAND Stage 2] Shodan InternetDB orqali {len(ip_to_hosts)} ta noyob IP (portlar, CPE va CVE) parallel tekshirilmoqda...")
 
         def _host_rank(h_name: str) -> int:
             if h_name.startswith(("ns1.", "ns2.", "ns.", "www.ns")):
@@ -924,7 +924,7 @@ class SpectreReconEngine:
                 sh_asset = f"{shodan_cve_hits[0][1]} (+{len(shodan_cve_hits) - 1} origin IPs)"
                 sh_ev = f"Origin IPs ({len(shodan_cve_hits)}), Unique CVEs ({len(uniq_cves)}): {per_ip_s}"
             self.db.upsert_finding(
-                project_id, "SPECTRE-Recon", sh_title,
+                project_id, "DEADHAND-Recon", sh_title,
                 "Vulnerable Components (CVE)", "Medium", 6.5, "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:L",
                 "CWE-1104", "A06:2021 - Vulnerable and Outdated Components", sh_asset, sh_ev,
                 "Shodan InternetDB passiv indeksiga ko'ra ushbu IP dagi xizmat versiyalarida ehtimoliy CVE yozuvlari qayd etilgan (jonli xizmat banneri bilan solishtirish tavsiya etiladi).",
@@ -1312,7 +1312,7 @@ class SpectreReconEngine:
             if interesting_comments:
                 seen_comment_hosts.add(domain)
                 self.db.upsert_finding(
-                    project_id, "SPECTRE-Web (HTML-Miner)", f"Developer Comments / Hints in HTML Source ({domain})",
+                    project_id, "DEADHAND-Web (HTML-Miner)", f"Developer Comments / Hints in HTML Source ({domain})",
                     "Information Disclosure", "Low", 3.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
                     "CWE-615", "A05:2021 - Security Misconfiguration", page_url,
                     f"Comments: {' | '.join(interesting_comments[:4])}",
@@ -1644,7 +1644,7 @@ class SpectreReconEngine:
         if discovered_chunks:
             new_chunks = sorted(discovered_chunks - set(clean_js_urls))[:30]
             if new_chunks:
-                log_fn(f"[SPECTRE Chunk Hunter] JS ichidan {len(new_chunks)} ta yashirin (unlinked) JS chunk topildi, tahlil qilinmoqda...")
+                log_fn(f"[DEADHAND Chunk Hunter] JS ichidan {len(new_chunks)} ta yashirin (unlinked) JS chunk topildi, tahlil qilinmoqda...")
                 _run_js_batch(new_chunks, 12.0)
                 all_analyzed_js.extend(new_chunks)
         return all_analyzed_js
@@ -1665,7 +1665,7 @@ class SpectreReconEngine:
             persist_go_web_posture_report,
         )
 
-        if "spectre_js_ast_intel" in active_ids:
+        if "deadhand_js_ast_intel" in active_ids:
             b_js = self.db.get_project_bundle(project_id)
             done_js = {
                 str(j.get("js_url") or "").strip()
@@ -1707,7 +1707,7 @@ class SpectreReconEngine:
             "/debug/", "/phpinfo", "/info.php", ".bak", ".sql", ".zip", ".kdbx",
             "docker-compose", "appsettings", "application.yml", "package.json", "composer.",
         )
-        fuzz_prefixes = ("spectre_route_", "spectre_config_")
+        fuzz_prefixes = ("deadhand_route_", "deadhand_config_")
         delta_by_origin: dict[str, list[str]] = {}
         for ep_d in b_post.get("endpoints") or []:
             eu_d = str(ep_d.get("url") or "").strip()
@@ -1721,7 +1721,7 @@ class SpectreReconEngine:
             p_low_d = pu_d.path.lower()
             is_fuzz_hit = src_d.startswith(fuzz_prefixes) and sc_d not in (404, 429, 502, 503)
             is_exp_path = any(tok in p_low_d for tok in exp_tokens)
-            if not (is_fuzz_hit or (src_d in ("spectre_http2_bfs", "js_intelligence", "service_worker", "native_dom_surface") and is_exp_path)):
+            if not (is_fuzz_hit or (src_d in ("deadhand_http2_bfs", "js_intelligence", "service_worker", "native_dom_surface") and is_exp_path)):
                 continue
             orig_d = f"{pu_d.scheme}://{pu_d.netloc}"
             lst_d = delta_by_origin.setdefault(orig_d, [])
@@ -1778,7 +1778,7 @@ class SpectreReconEngine:
                 open_ports_by_ip.setdefault(pip, set()).add(pnum)
             src_r = str(pt.get("source") or "")
             if src_r and src_r != "shodan_internetdb":
-                if src_r in ("cpp_epoll_v10", "cpp_epoll", "spectre_socket"):
+                if src_r in ("cpp_epoll_v10", "cpp_epoll", "deadhand_socket"):
                     has_active_sweep = True
                 for pk_h in (pt.get("ip"), pt.get("host")):
                     if pk_h:
@@ -1987,7 +1987,7 @@ class SpectreReconEngine:
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] SPECTRE v0.1.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] DEADHAND v0.1.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":
@@ -2038,11 +2038,11 @@ class SpectreReconEngine:
                 recon_stage12_native.run_native_go_stage1_dns(self, project_id, raw_primary, scope, log_fn)
             else:
                 _prog(0.15, "Stage 1/6: 8-Source Passive OSINT Mesh, Wire DNS & AXFR...")
-                if "spectre_osint_mesh" in active_ids:
+                if "deadhand_osint_mesh" in active_ids:
                     self._stage1_crtsh(project_id, apex_domain, scope, log_fn)
                 cli_orchestrator.run_deep_subdomain_tools(self, project_id, apex_domain, scope, active_ids, log_fn)
                 _prog(0.30, "Stage 1/6: SecLists DNS Enum, Go Wire Resolver & Smart Permutations...")
-                if "spectre_dns_resolver" in active_ids and not has_proxy_recon:
+                if "deadhand_dns_resolver" in active_ids and not has_proxy_recon:
                     self._stage1_dns_enum(project_id, primary_host, scope, log_fn)
 
         # Stage 2: Transport, C++17 Epoll Ports, TLS Posture & Socket Demux
@@ -2057,24 +2057,24 @@ class SpectreReconEngine:
             if target_kind == "cidr":
                 _prog(0.45, f"Stage 2/6: C++17 Epoll CIDR Sweep & Native Socket Demux ({raw_primary})...")
                 cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
-                if "spectre_tls_asn_intel" in active_ids:
+                if "deadhand_tls_asn_intel" in active_ids:
                     self._stage2_shodan_internetdb(project_id, scope, log_fn)
                     cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
             else:
                 _prog(0.45, "Stage 2/6: X.509 TLS SAN, Shodan InternetDB & ASN/ISP...")
-                if "spectre_tls_asn_intel" in active_ids:
+                if "deadhand_tls_asn_intel" in active_ids:
                     tls_info = self._stage2_tls_inspect(project_id, primary_host, scope, log_fn, tls_port=tls_port_hint)
                     self._stage2_shodan_internetdb(project_id, scope, log_fn)
                     cli_orchestrator.enrich_asn_and_isp_intel(self.db, project_id, log_fn)
-                    self.db.log_task(project_id, "SPECTRE-Recon", "spectre_tls_asn_intel", "COMPLETED", f"native:go_tls_posture {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
+                    self.db.log_task(project_id, "DEADHAND-Recon", "deadhand_tls_asn_intel", "COMPLETED", f"native:go_tls_posture {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
                 _prog(0.55, f"Stage 2/6: C++17 Epoll TCP/UDP & 83-Protocol Socket Demux ({primary_host})...")
                 cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
             if not has_proxy_recon and not (target_kind == "ip" and primary_host.startswith("127.")):
                 run_plugin_safely(self.db, project_id, "r1_subnet_ptr", origin_and_spa.sweep_subnet_neighbors_and_ptr, self.db, project_id, apex_domain, scope, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-            if "spectre_http_prober" in active_ids:
+            if "deadhand_http_prober" in active_ids:
                 run_plugin_safely(self.db, project_id, "r1_custom_web_ports", surface_prober.probe_nonstandard_web_ports, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
             if target_kind == "domain":
-                if "spectre_http_prober" in active_ids:
+                if "deadhand_http_prober" in active_ids:
                     run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
                 run_plugin_safely(self.db, project_id, "r1_ipv6_dual_stack", runtime_and_network.resolve_and_probe_ipv6_dual_stack, self.db, self.session, project_id, apex_domain, primary_host, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             has_cpp_udp = any(pt.get("source") == "cpp_udp_v10" for pt in self.db.get_project_bundle(project_id).get("ports", []))
@@ -2269,7 +2269,7 @@ class SpectreReconEngine:
                     probed_domains.add(d_p)
 
                 used_go_batch = False
-                if "spectre_http_prober" in active_ids:
+                if "deadhand_http_prober" in active_ids:
                     if batch_to_probe and not self._is_aborted(project_id) and is_native_eligible_session(self.session) and get_go_indexer_bin() is not None:
                         from agents import recon_stage36_native
                         go_host_specs: list[dict] = []
@@ -2311,7 +2311,7 @@ class SpectreReconEngine:
                         self.db, self.session, project_id, apex_domain, primary_host, log_fn,
                         log_fn=log_fn, phase=ScanPhase.ACT_VERIFY,
                     )
-                    if "spectre_openapi_schema" in active_ids:
+                    if "deadhand_openapi_schema" in active_ids:
                         self._probe_api_only_stub_services(project_id, probe_results, scope, log_fn)
 
                 # Phase B: Deep Inspection on top-priority unique live web services (with Smart Clone Deduplication & Tarpit Circuit-Breaker)
@@ -2342,7 +2342,7 @@ class SpectreReconEngine:
                         try:
                             r_alive = self._raw_session_get(url, timeout=(2.5, 3.5), verify=False, allow_redirects=False, stream=True)
                             r_alive.close()
-                        except (SpectreHttpError, OSError):
+                        except (DeadHandHttpError, OSError):
                             with self._cache_lock:
                                 self._dead_hosts.add(cb_origin)
                             if cb_ip_origin:
@@ -2376,7 +2376,7 @@ class SpectreReconEngine:
                             scanned_app_sigs[("reality_decoy", "telegram_web")] = dom
                             self.db.log_task(
                                 project_id,
-                                "SPECTRE-Intel",
+                                "DEADHAND-Intel",
                                 "reality_decoy",
                                 "COMPLETED",
                                 url,
@@ -2411,7 +2411,7 @@ class SpectreReconEngine:
                         run_plugin_safely(
                             self.db, project_id, "r1_stage4_html_bfs", self._stage4_html_and_wayback,
                             project_id, url, html, dom, scope, log_fn,
-                            ("spectre_archive_cdx" in active_ids), ("spectre_openapi_schema" in active_ids),
+                            ("deadhand_archive_cdx" in active_ids), ("deadhand_openapi_schema" in active_ids),
                             log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO,
                         ) or []
                     )[:60]
@@ -2419,7 +2419,7 @@ class SpectreReconEngine:
                         self, project_id, url, dom, primary_host, is_high_val, scope, active_ids, js_list, log_fn,
                         phase="crawl_only", allow_archive=allow_archive, prof_spec=prof_cfg,
                     )
-                    if "spectre_js_ast_intel" in active_ids:
+                    if "deadhand_js_ast_intel" in active_ids:
                         js_list = (
                             run_plugin_safely(
                                 self.db, project_id, "r1_stage6_js_deconstruct", self._stage6_js_analyzer,
@@ -2429,10 +2429,10 @@ class SpectreReconEngine:
                         )
                     if is_high_val:
                         _prog(base_frac + step_span * 0.45, f"Host {deep_scanned_count}/{total_deep_cap} ({dom}): Parallel OpenAPI, ActiveWeb, Protocol, Schema & Runtime Suites...")
-                        if "spectre_openapi_schema" in active_ids:
+                        if "deadhand_openapi_schema" in active_ids:
                             self._prefetch_go_web_posture_suite(project_id, apex_domain, url, html, scope, log_fn, js_urls=list(js_list))
                         suite_jobs = []
-                        if "spectre_openapi_schema" in active_ids:
+                        if "deadhand_openapi_schema" in active_ids:
                             suite_jobs.append(("r1_stage5_openapi", self._stage5_openapi_discovery, (project_id, url, scope, log_fn), ScanPhase.ACT_GATHER_INFO))
                             suite_jobs.append(("r1_active_web_suite", active_web_auditor.run_active_web_suite, (self, project_id, apex_domain, url, list(js_list), log_fn), ScanPhase.ACT_VERIFY))
                         suite_jobs.extend([
@@ -2509,15 +2509,15 @@ class SpectreReconEngine:
             if not skip_stage6b and not self._is_aborted(project_id):
                 _prog(0.92, "Stage 6B/6: Adaptive Brain, SPA Manifests, Catch-Up JS/Exposures, Secrets & OSINT...")
                 run_plugin_safely(self.db, project_id, "r1_adaptive_brain", origin_and_spa.run_adaptive_brain_strategy, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-                if "spectre_js_ast_intel" in active_ids:
+                if "deadhand_js_ast_intel" in active_ids:
                     run_plugin_safely(self.db, project_id, "r1_spa_manifests", origin_and_spa.deconstruct_spa_manifests_and_ssr_state, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
                 run_plugin_safely(self.db, project_id, "r1_post_discovery_catchup", self._run_post_discovery_catchup, project_id, apex_domain, scope, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-                if "spectre_js_ast_intel" in active_ids:
+                if "deadhand_js_ast_intel" in active_ids:
                     run_plugin_safely(self.db, project_id, "r1_deep_secrets", origin_and_spa.hunt_deep_secrets_and_uz_ecosystem, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
                 run_plugin_safely(self.db, project_id, "r1_well_known", origin_and_spa.mine_well_known_and_mobile_links, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
                 run_plugin_safely(self.db, project_id, "r1_oauth_redirects", origin_and_spa.trace_redirect_chains_and_oauth_flows, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
                 run_plugin_safely(self.db, project_id, "r1_doc_metadata", origin_and_spa.extract_document_metadata_osint, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
-                if "spectre_archive_cdx" in active_ids:
+                if "deadhand_archive_cdx" in active_ids:
                     run_plugin_safely(self.db, project_id, "r1_ghost_apis", surface_prober.probe_api_versions_and_ghost_endpoints, self.db, project_id, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
                 run_plugin_safely(self.db, project_id, "r1_auth_portals", surface_prober.classify_auth_portals_and_schema, self.db, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
                 run_plugin_safely(self.db, project_id, "r1_badsecrets", surface_prober.analyze_badsecrets_and_cookies, self.db, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
@@ -2545,7 +2545,7 @@ class SpectreReconEngine:
         unique_ips = sorted({d["ip"] for d in b_final["domains"] if d.get("ip")})
         api_eps = [e["url"] for e in b_final["endpoints"] if e.get("category") in ("api_endpoint", "high_value_endpoint")]
         log_fn("-" * 74)
-        log_fn(f"[SPECTRE SURFACE SUMMARY] ({apex_domain})")
+        log_fn(f"[DEADHAND SURFACE SUMMARY] ({apex_domain})")
         log_fn(f"  - Subdomenlar: {len(b_final['domains'])} ta | Noyob IP/Serverlar: {len(unique_ips)} ta ({', '.join(unique_ips[:4])})")
         log_fn(f"  - Ochiq Portlar: {len(b_final['ports'])} ta | Faol Web Servislar: {len(b_final['http_services'])} ta")
         log_fn(f"  - Jami Endpointlar: {len(b_final['endpoints'])} ta | Yuqori qiymatli API'lar: {len(api_eps)} ta | JS Fayllar: {len(b_final['js_assets'])} ta")
@@ -2554,7 +2554,7 @@ class SpectreReconEngine:
         log_fn("-" * 74)
 
         self.db.update_project_status(project_id, "RECON_COMPLETED")
-        log_fn("--- [PHASE 1] SPECTRE DEEP RECON YAKUNLANDI ---")
+        log_fn("--- [PHASE 1] DEADHAND DEEP RECON YAKUNLANDI ---")
 
     def run_single_subdomain_deep_recon(self, project_id: int, target_host: str, log_fn, progress_fn=None):
         tok_vh = set_virtual_host_scope(str(project_id))
@@ -2713,5 +2713,5 @@ class SpectreReconEngine:
         log_fn(f"--- [SINGLE-HOST DEEP RECON YAKUNLANDI] {target_host} ---")
 
 
-ReconSuperAgent = SpectreReconEngine
+ReconSuperAgent = DeadHandReconEngine
 

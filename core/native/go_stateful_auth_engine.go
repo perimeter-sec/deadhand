@@ -1,4 +1,4 @@
-// SPECTRE Standalone Go Stateful Auth, 4-Role BOLA/BFLA Matrix,
+// DEADHAND Standalone Go Stateful Auth, 4-Role BOLA/BFLA Matrix,
 // OAuth2/OIDC Active Verifier & Synchronized Barrier Concurrency Engine (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
@@ -554,7 +554,7 @@ func (r *statefulAuthzRunner) execSingleRoleHttp(
 	if err != nil {
 		return nil, err
 	}
-	hReq.Header.Set("User-Agent", "SPECTRE-AuthzEngine/0.1.0")
+	hReq.Header.Set("User-Agent", "DEADHAND-AuthzEngine/0.1.0")
 	hReq.Header.Set("Accept", "application/json,text/html;q=0.8,*/*;q=0.5")
 	if contentType != "" {
 		hReq.Header.Set("Content-Type", contentType)
@@ -880,7 +880,7 @@ func (r *statefulAuthzRunner) tryRefreshRoleSession(sess *authzRoleSession, obse
 	if err != nil {
 		return false
 	}
-	hReq.Header.Set("User-Agent", "SPECTRE-AuthzEngine/0.1.0")
+	hReq.Header.Set("User-Agent", "DEADHAND-AuthzEngine/0.1.0")
 	hReq.Header.Set("Accept", "application/json,*/*;q=0.5")
 	if spec.Body != "" {
 		trimB := strings.TrimSpace(spec.Body)
@@ -1090,8 +1090,8 @@ func (r *statefulAuthzRunner) getOriginSoft200(u *url.URL) dastSoft200Cal {
 	}
 	r.mu.Unlock()
 	cal := dastSoft200Cal{calibrated: true}
-	p1 := orig + "/api/spectre-nonexistent-authz-99182"
-	p2 := orig + "/api/spectre-nonexistent-authz-74521"
+	p1 := orig + "/api/deadhand-nonexistent-authz-99182"
+	p2 := orig + "/api/deadhand-nonexistent-authz-74521"
 	resp1, e1 := r.doRoleRequest("GET", p1, "", nil, nil, nil, false)
 	if e1 != nil {
 		return dastSoft200Cal{}
@@ -1279,7 +1279,7 @@ func synthesizeAuthzDtoPayloadGo(method string, ep ActiveDastEndpointInput) ([]b
 		if isSchemaIdentifierFieldGo(f) {
 			dto[f] = "1"
 		} else {
-			dto[f] = "spectre_diag"
+			dto[f] = "deadhand_diag"
 		}
 	}
 	jb, err := json.Marshal(dto)
@@ -1531,7 +1531,7 @@ func (r *statefulAuthzRunner) verifyTenantHeaderIsolationGo(
 		return
 	}
 	r.emitFinding(ActiveDastFinding{
-		Agent:       "SPECTRE-Schema",
+		Agent:       "DEADHAND-Schema",
 		Title:       fmt.Sprintf("[CONFIRMED] Cross-Tenant Header Isolation Discrepancy via '%s' (%s)", tenantHdr, targetU),
 		Category:    "Broken Object / Tenant Level Authorization (BOLA)",
 		Severity:    "High",
@@ -1582,7 +1582,7 @@ func (r *statefulAuthzRunner) evalSingleRouteRBAC(ep ActiveDastEndpointInput) {
 		} else if isSchemaIdentifierFieldGo(hn) {
 			baseExtraHdrs[hn] = "1"
 		} else {
-			baseExtraHdrs[hn] = "spectre_diag"
+			baseExtraHdrs[hn] = "deadhand_diag"
 		}
 	}
 	isPriv := isPrivilegedAdminRouteGo(pu.Path, method)
@@ -1698,7 +1698,7 @@ func (r *statefulAuthzRunner) verifyOidcAndAuthorizeSurface(baseURL string) {
 		if sc := strings.TrimSpace(origQ.Get("scope")); sc != "" {
 			diagQ.Set("scope", sc)
 		}
-		diagQ.Set("redirect_uri", "https://oauth-diag.spectre.invalid/cb")
+		diagQ.Set("redirect_uri", "https://oauth-diag.deadhand.invalid/cb")
 		diagQ.Set("state", "spdiag1")
 		diagU := aeBase + "?" + diagQ.Encode()
 		var sessForOidc *authzRoleSession
@@ -1710,7 +1710,7 @@ func (r *statefulAuthzRunner) verifyOidcAndAuthorizeSurface(baseURL string) {
 			continue
 		}
 		locU, errL := url.Parse(resp.Location)
-		if errL != nil || !strings.EqualFold(locU.Hostname(), "oauth-diag.spectre.invalid") {
+		if errL != nil || !strings.EqualFold(locU.Hostname(), "oauth-diag.deadhand.invalid") {
 			continue
 		}
 		qParams, _ := url.ParseQuery(locU.RawQuery)
@@ -1720,7 +1720,7 @@ func (r *statefulAuthzRunner) verifyOidcAndAuthorizeSurface(baseURL string) {
 			fParams.Get("code") != "" || fParams.Get("access_token") != "" || fParams.Get("id_token") != ""
 		if !hasErr && hasGrant {
 			r.emitFinding(ActiveDastFinding{
-				Agent:       "SPECTRE-Schema",
+				Agent:       "DEADHAND-Schema",
 				Title:       fmt.Sprintf("[CONFIRMED] Unvalidated OAuth2 redirect_uri Code Issuance (%s)", aeBase),
 				Category:    "OAuth2 / OIDC Redirect Validation",
 				Severity:    "High",
@@ -1849,7 +1849,7 @@ func (r *statefulAuthzRunner) verifyIdempotencyBarrierCandidate(rc AuthzRaceCand
 
 	if ok2xx >= 2 && conflict4xx >= 1 {
 		r.emitFinding(ActiveDastFinding{
-			Agent:       "SPECTRE-Runtime",
+			Agent:       "DEADHAND-Runtime",
 			Title:       fmt.Sprintf("[CONFIRMED] Non-Atomic State Transition Under Concurrent Barrier (%s)", targetU),
 			Category:    "Concurrency / TOCTOU State Integrity",
 			Severity:    "High",

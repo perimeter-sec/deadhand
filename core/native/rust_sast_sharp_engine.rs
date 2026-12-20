@@ -1,4 +1,4 @@
-// SPECTRE 6-Language Polyglot SAST Sharp-Edges, Taint & Fail-Open Kernel (ABI v1000)
+// DEADHAND 6-Language Polyglot SAST Sharp-Edges, Taint & Fail-Open Kernel (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Memory-safe, zero-dependency static analysis engine covering:
 //   1. 6-Language Fail-Open Defaults & Hardcoded Fallback Secrets (CWE-1188 / CWE-636)

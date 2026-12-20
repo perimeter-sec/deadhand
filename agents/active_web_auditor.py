@@ -1,5 +1,5 @@
 """
-SPECTRE — Active Web Surface, API Parameter & Client-Side Security Modules
+DEADHAND — Active Web Surface, API Parameter & Client-Side Security Modules
 """
 
 from __future__ import annotations
@@ -95,11 +95,11 @@ def _ensure_go_web_suite_host_data(
         return None
     proj_active = (getattr(session, "_active_ids_by_proj", None) or {}).get(int(project_id))
     _web_suite_tool_ids = {
-        "spectre_openapi_schema", "spectre_param_miner", "spectre_websocket_cswsh",
-        "spectre_cloud_enum", "spectre_acl_bypass", "spectre_cors_preflight",
-        "spectre_client_supply_chain", "spectre_web_suite",
+        "deadhand_openapi_schema", "deadhand_param_miner", "deadhand_websocket_cswsh",
+        "deadhand_cloud_enum", "deadhand_acl_bypass", "deadhand_cors_preflight",
+        "deadhand_client_supply_chain", "deadhand_web_suite",
     }
-    if proj_active is not None and len(proj_active) > 0 and not (set(proj_active) & _web_suite_tool_ids) and "spectre_openapi_schema" not in proj_active:
+    if proj_active is not None and len(proj_active) > 0 and not (set(proj_active) & _web_suite_tool_ids) and "deadhand_openapi_schema" not in proj_active:
         # Preserve explicit opt-out when a test restricts _active_ids_by_proj to non-web tools only
         return None
     norm_u = str(base_url or "").rstrip("/")
@@ -195,7 +195,7 @@ def _ensure_go_web_suite_host_data(
 
 def _get_unauth_session(session: Any) -> Any:
     unauth = RateLimitedHttpEngine(max_rps_per_host=8.0).session
-    unauth.headers.update({"User-Agent": "SPECTRE-Public-Registry-Check/0.1.0"})
+    unauth.headers.update({"User-Agent": "DEADHAND-Public-Registry-Check/0.1.0"})
     px_map = dict(getattr(session, "proxies", None) or {})
     if px_map:
         px_u = str(px_map.get("https") or px_map.get("http") or px_map.get("all") or next(iter(px_map.values()), "")).strip()
@@ -317,7 +317,7 @@ def _persist_favicon_observation(
     desc_extra = f" | Origin IP Match: {', '.join(matched_origins)}" if matched_origins else ""
     if matched_origins:
         db.upsert_finding(
-            project_id, "SPECTRE-Web (Favicon-MMH3)",
+            project_id, "DEADHAND-Web (Favicon-MMH3)",
             f"Favicon MurmurHash3 Origin Match ({fav_hash})" + (f" — {matched_tech}" if matched_tech else ""),
             "Reconnaissance & Shadow Asset Intelligence",
             "Medium", 5.3,
@@ -330,7 +330,7 @@ def _persist_favicon_observation(
     else:
         db.log_task(
             project_id,
-            "SPECTRE-Intel",
+            "DEADHAND-Intel",
             "favicon_mmh3",
             "COMPLETED",
             base_url,
@@ -739,7 +739,7 @@ def unpack_js_sourcemaps(
 
     if discovered_pnpm_pkgs and out_root.is_dir() and not out_root.is_symlink():
         try:
-            meta_f = out_root / "_spectre_sourcemap_deps.json"
+            meta_f = out_root / "_deadhand_sourcemap_deps.json"
             existing_pkgs: list[dict[str, str]] = []
             if meta_f.is_file() and not meta_f.is_symlink():
                 existing_pkgs = json.loads(meta_f.read_text(encoding="utf-8", errors="ignore") or "[]")
@@ -764,7 +764,7 @@ def unpack_js_sourcemaps(
         map_names = ", ".join(urllib.parse.urlparse(u).path.split("/")[-1] for u, _, _ in unpacked_summaries[:6])
         pkg_note = f" | Extracted npm Packages: {len(discovered_pnpm_pkgs)}" if discovered_pnpm_pkgs else ""
         db.upsert_finding(
-            project_id, "SPECTRE-Web (SourceMap-Unpacker)",
+            project_id, "DEADHAND-Web (SourceMap-Unpacker)",
             sm_title,
             "Source Code Exposure", "High", 7.5,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-540", "A05:2021 - Security Misconfiguration",
@@ -803,15 +803,15 @@ def audit_reverse_proxy_acl_misconfigs(db, session, project_id: int, base_url: s
         home_hash = hashlib.sha256(rh.text.encode("utf-8", errors="ignore")).hexdigest()
         home_shash = fast_structural_hash(rh.text[:16384])
         home_tol = max(500, int(home_len * 0.12))
-        rn = session.get(urllib.parse.urljoin(base_url, "/spectre-acl-nonexistent-91827"), timeout=5, verify=False, allow_redirects=False)
-        rn2 = session.get(urllib.parse.urljoin(base_url, "/spectre-acl-nonexistent-48219"), timeout=5, verify=False, allow_redirects=False)
+        rn = session.get(urllib.parse.urljoin(base_url, "/deadhand-acl-nonexistent-91827"), timeout=5, verify=False, allow_redirects=False)
+        rn2 = session.get(urllib.parse.urljoin(base_url, "/deadhand-acl-nonexistent-48219"), timeout=5, verify=False, allow_redirects=False)
         notfound_status = int(rn.status_code)
         notfound_len = (len(rn.text) + len(rn2.text)) // 2
         base_jitter = abs(len(rn.text) - len(rn2.text))
         nf_tol = max(500, base_jitter * 4, int(notfound_len * 0.12))
         notfound_hash = hashlib.sha256(rn.text.encode("utf-8", errors="ignore")).hexdigest()
         notfound_shash = fast_structural_hash(rn.text[:16384])
-        rx_cal = session.get(base_url, headers={"X-Original-URL": "/spectre-acl-nonexistent-91827"}, timeout=5, verify=False, allow_redirects=False)
+        rx_cal = session.get(base_url, headers={"X-Original-URL": "/deadhand-acl-nonexistent-91827"}, timeout=5, verify=False, allow_redirects=False)
         if rx_cal.status_code in (400, 403, 404):
             supports_x_orig = True
     except Exception:
@@ -859,7 +859,7 @@ def audit_reverse_proxy_acl_misconfigs(db, session, project_id: int, base_url: s
                         with acl_lock:
                             confirmed += 1
                         db.upsert_finding(
-                            project_id, "SPECTRE-Web",
+                            project_id, "DEADHAND-Web",
                             f"[CONFIRMED] Reverse-Proxy ACL Normalization Discrepancy ({path})",
                             "Broken Access Control", "High", 8.2,
                             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-436", "A01:2021 - Broken Access Control",
@@ -951,7 +951,7 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
                 r2 = session.get(target_u, timeout=3.8, verify=False, allow_redirects=False, _bypass_cache=True)
             except TypeError:
                 r2 = session.get(target_u, timeout=3.8, verify=False, allow_redirects=False)
-            r_cal = session.get(f"{target_u}?spectre_cal_991=spcal991v", timeout=3.8, verify=False, allow_redirects=False)
+            r_cal = session.get(f"{target_u}?deadhand_cal_991=spcal991v", timeout=3.8, verify=False, allow_redirects=False)
             base_status = r1.status_code
             base_len = len(r1.text)
             base_title = _extract_title_norm(r1.text)
@@ -992,7 +992,7 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
 
             if 0 < len(found_for_url) <= 5:
                 discovered_total += len(found_for_url)
-                db.upsert_endpoint(project_id, target_u, method="GET", params=found_for_url, category="high_value_endpoint", risk_tags=["hidden_params"], source="spectre_param_miner")
+                db.upsert_endpoint(project_id, target_u, method="GET", params=found_for_url, category="high_value_endpoint", risk_tags=["hidden_params"], source="deadhand_param_miner")
                 param_hits.append((target_u, list(found_for_url)))
                 log_fn(f"  [PARAM-MINER] {target_u} -> Yashirin parametrlar topildi: {', '.join(found_for_url)}")
         except Exception:
@@ -1009,7 +1009,7 @@ def mine_hidden_query_parameters(db, session, project_id: int, base_url: str, lo
             p_title = f"Hidden Query Parameters Discovered ({len(param_hits)} Routes on {urllib.parse.urlparse(u0).hostname or u0})"
             p_ev = f"Reactive Parameters: {', '.join(all_p)} | Sample Routes: {routes_s}"
         db.upsert_finding(
-            project_id, "SPECTRE-Web (Param-Miner)", p_title,
+            project_id, "DEADHAND-Web (Param-Miner)", p_title,
             "Hidden Attack Surface", "Low", 3.7,
             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-200", "A04:2021 - Insecure Design",
             u0, p_ev,
@@ -1047,8 +1047,8 @@ def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: 
         "Connection": "Upgrade",
         "Upgrade": "websocket",
         "Sec-WebSocket-Version": "13",
-        "Sec-WebSocket-Key": base64.b64encode(b"spectre-ws-key16").decode(),
-        "Origin": "https://evil.spectre-audit.org",
+        "Sec-WebSocket-Key": base64.b64encode(b"deadhandws-key16").decode(),
+        "Origin": "https://evil.deadhand-audit.org",
     }
     non_exempt_cookies: list[str] = []
     try:
@@ -1086,13 +1086,13 @@ def audit_websocket_endpoints_and_cswsh(db, session, project_id: int, base_url: 
                         is_ws101 = int(r_un.status_code) != 101
                     except Exception:
                         is_ws101 = False
-            if is_ws101 or (is_sio and acao == "https://evil.spectre-audit.org" and acac and (has_session_cookies or has_set_cookie)):
+            if is_ws101 or (is_sio and acao == "https://evil.deadhand-audit.org" and acac and (has_session_cookies or has_set_cookie)):
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web (WebSocket-CSWSH)",
+                    project_id, "DEADHAND-Web (WebSocket-CSWSH)",
                     f"[CONFIRMED] Cross-Origin WebSocket / Socket.IO Handshake Allowed ({urllib.parse.urlparse(wt).path})",
                     "Cross-Site WebSocket Hijacking (CSWSH)", "High", 7.4,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:H/I:L/A:N", "CWE-1385", "A01:2021 - Broken Access Control",
-                    wt, f"Status: HTTP {r.status_code} | Origin: https://evil.spectre-audit.org | ACAO: {acao or 'Accepted'}",
+                    wt, f"Status: HTTP {r.status_code} | Origin: https://evil.deadhand-audit.org | ACAO: {acao or 'Accepted'}",
                     "Autentifikatsiyali WebSocket yoki Socket.IO endpointi tashqi Origin sarlavhasini tekshirmasdan ulanishga ruxsat bermoqda (CSWSH xavfi).",
                     "WebSocket handshake vaqtida Origin sarlavhasini oq ro'yxat (allowlist) asosida tekshiring va CSRF/JWT token talab qiling.",
                 )
@@ -1141,7 +1141,7 @@ def enumerate_multicloud_and_containers(db, session, project_id: int, apex_domai
                 if rf.status_code == 200 and rf.text.strip() not in ("null", "") and "Permission denied" not in rf.text:
                     hits += 1
                     db.upsert_finding(
-                        project_id, "SPECTRE-Web (Cloud-Enum)",
+                        project_id, "DEADHAND-Web (Cloud-Enum)",
                         f"[CONFIRMED] Publicly Readable Firebase Database ({fb_name}.firebaseio.com)",
                         "Cloud Storage Misconfiguration", "Critical", 9.1,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", "CWE-284", "A05:2021 - Security Misconfiguration",
@@ -1168,7 +1168,7 @@ def enumerate_multicloud_and_containers(db, session, project_id: int, apex_domai
                 if rh.status_code == 200 and "octet-stream" in rh.headers.get("Content-Type", "").lower() and int(rh.headers.get("Content-Length", "0") or 0) > 100000:
                     hits += 1
                     db.upsert_finding(
-                        project_id, "SPECTRE-Web (Infra-Auditor)", f"[CONFIRMED] {title}",
+                        project_id, "DEADHAND-Web (Infra-Auditor)", f"[CONFIRMED] {title}",
                         "Infrastructure Exposure", sev, cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                         "CWE-200", "A05:2021 - Security Misconfiguration", u,
                         f"Content-Type: {rh.headers.get('Content-Type')} | Size: {rh.headers.get('Content-Length')} bytes",
@@ -1191,8 +1191,8 @@ def enumerate_multicloud_and_containers(db, session, project_id: int, apex_domai
                 if not matched_minio:
                     continue
                 from core.native_bridge import fast_structural_hash
-                rb1 = session.get(urllib.parse.urljoin(base_url, "/spectre-cal-minio-8821"), timeout=4.0, verify=False, allow_redirects=False)
-                rb2 = session.get(urllib.parse.urljoin(base_url, "/spectre-cal-minio-9932"), timeout=4.0, verify=False, allow_redirects=False)
+                rb1 = session.get(urllib.parse.urljoin(base_url, "/deadhand-cal-minio-8821"), timeout=4.0, verify=False, allow_redirects=False)
+                rb2 = session.get(urllib.parse.urljoin(base_url, "/deadhand-cal-minio-9932"), timeout=4.0, verify=False, allow_redirects=False)
                 if rb1.status_code == 200:
                     b1_t = rb1.text or ""
                     b_jit = abs(len(b1_t) - len(rb2.text or ""))
@@ -1211,7 +1211,7 @@ def enumerate_multicloud_and_containers(db, session, project_id: int, apex_domai
             if r.status_code == 200 and marker and marker.lower() in body_txt.lower():
                 hits += 1
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web (Infra-Auditor)", f"[CONFIRMED] {title}",
+                    project_id, "DEADHAND-Web (Infra-Auditor)", f"[CONFIRMED] {title}",
                     "Infrastructure Exposure", sev, cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-200", "A05:2021 - Security Misconfiguration", u,
                     f"Matched signature '{marker}' in {u} ({len(r.text)}B)",
@@ -1230,7 +1230,7 @@ def enumerate_multicloud_and_containers(db, session, project_id: int, apex_domai
             for cp_res in cp_list:
                 hits += 1
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web (Cloud-Enum)",
+                    project_id, "DEADHAND-Web (Cloud-Enum)",
                     f"[CONFIRMED] {cp_res.get('title') or 'Public Cloud Object Storage Listing'}",
                     "Cloud Storage Misconfiguration", str(cp_res.get("severity") or "High"), float(cp_res.get("cvss") or 8.2),
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N", str(cp_res.get("cwe") or "CWE-285"),
@@ -1301,7 +1301,7 @@ def introspect_graphql_field_suggestions(db, session, project_id: int, base_url:
                     matched_gql_ids = []
                 if not matched_gql_ids:
                     db.upsert_finding(
-                        project_id, "SPECTRE-Web (GraphQL-Introspect)",
+                        project_id, "DEADHAND-Web (GraphQL-Introspect)",
                         f"[CONFIRMED] GraphQL Introspection Enabled{' with Privileged Mutations' if priv_muts else ''} ({gp})",
                         "API Schema Disclosure", sev_i, cvss_i,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N", "CWE-200", "A05:2021 - Security Misconfiguration",
@@ -1315,7 +1315,7 @@ def introspect_graphql_field_suggestions(db, session, project_id: int, base_url:
             r_ide = session.get(gurl, headers={"Accept": "text/html"}, timeout=4.0, verify=False, allow_redirects=False)
             if r_ide.status_code == 200 and any(ide_k in r_ide.text[:16384] for ide_k in ("GraphiQL", "GraphQL Playground", "Apollo Sandbox")):
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web (GraphQL-IDE)",
+                    project_id, "DEADHAND-Web (GraphQL-IDE)",
                     f"[CONFIRMED] Exposed Interactive GraphQL IDE in Production ({gp})",
                     "Debug / Development Interface Exposure", "Low", 3.7,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-489", "A05:2021 - Security Misconfiguration",
@@ -1336,7 +1336,7 @@ def introspect_graphql_field_suggestions(db, session, project_id: int, base_url:
             r_batch = session.post(gurl, json=[{"query": "{__typename}"}, {"query": "{__typename}"}], timeout=4.5, verify=False)
             if r_batch.status_code == 200 and r_batch.text.lstrip().startswith("[") and r_batch.text.count("__typename") >= 2:
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web (GraphQL-Batching)",
+                    project_id, "DEADHAND-Web (GraphQL-Batching)",
                     f"[CONFIRMED] GraphQL Query Array Batching Enabled ({gp})",
                     "API Rate-Limit Bypass / DoS", "Medium", 5.3,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:L", "CWE-770", "A04:2021 - Insecure Design",
@@ -1349,7 +1349,7 @@ def introspect_graphql_field_suggestions(db, session, project_id: int, base_url:
             if discovered_fields:
                 fld_list = sorted(discovered_fields)
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web (GraphQL-Suggest)",
+                    project_id, "DEADHAND-Web (GraphQL-Suggest)",
                     f"[CONFIRMED] GraphQL Schema Leaked via Field Suggestions ({gp})",
                     "API Schema Disclosure", "Medium", 5.3,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-209", "A05:2021 - Security Misconfiguration",
@@ -1420,7 +1420,7 @@ def hunt_dependency_confusion_risks(db, session, project_id: int, js_urls: list[
                 if r_npm.status_code == 404:
                     unclaimed += 1
                     db.upsert_finding(
-                        project_id, "SPECTRE-Web (Dep-Confusion)",
+                        project_id, "DEADHAND-Web (Dep-Confusion)",
                         f"[CONFIRMED] Unclaimed Private NPM Package ({pkg}) — Dependency Confusion",
                         "Supply-Chain / Dependency Confusion", "Critical", 9.8,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H", "CWE-427", "A08:2021 - Software and Data Integrity Failures",
@@ -1526,7 +1526,7 @@ def harvest_and_audit_jwt_tokens(db, session, project_id: int, apex_domain: str,
 
             if matched_secret or alg.lower() == "none":
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web (JWT-Auditor)",
+                    project_id, "DEADHAND-Web (JWT-Auditor)",
                     f"[CONFIRMED] Critical JWT Cryptographic Weakness (alg={alg}" + (f", key='{matched_secret}')" if matched_secret else ")"),
                     "Cryptographic Failures", "Critical", 9.8,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N", "CWE-347", "A02:2021 - Cryptographic Failures",
@@ -1541,7 +1541,7 @@ def harvest_and_audit_jwt_tokens(db, session, project_id: int, apex_domain: str,
                 cvss_j = 8.1 if jwk_inject_hdrs else 7.5
                 cwe_j = "CWE-347" if jwk_inject_hdrs else "CWE-312"
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web (JWT-Auditor)",
+                    project_id, "DEADHAND-Web (JWT-Auditor)",
                     f"JWT Header Key-Injection / Sensitive Claim Risk ({','.join(jwk_inject_hdrs or sens_claim_keys)})",
                     "Cryptographic / Token Posture", sev_j, cvss_j,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", cwe_j, "A02:2021 - Cryptographic Failures",
@@ -1554,7 +1554,7 @@ def harvest_and_audit_jwt_tokens(db, session, project_id: int, apex_domain: str,
                 risky_hdrs = [h for h in ("kid",) if h in hdr]
                 if not has_exp or risky_hdrs:
                     db.upsert_finding(
-                        project_id, "SPECTRE-Web (JWT-Auditor)",
+                        project_id, "DEADHAND-Web (JWT-Auditor)",
                         f"Discovered JWT Token Structure (alg={alg}, exp={'Yes' if has_exp else 'MISSING'})" + (f" [Headers: {','.join(risky_hdrs)}]" if risky_hdrs else ""),
                         "Authentication Intelligence", "Medium", 5.3,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N", "CWE-613", "A07:2021 - Identification and Authentication Failures",
@@ -1565,7 +1565,7 @@ def harvest_and_audit_jwt_tokens(db, session, project_id: int, apex_domain: str,
                 else:
                     db.log_task(
                         project_id,
-                        "SPECTRE-Intel",
+                        "DEADHAND-Intel",
                         "jwt_structure",
                         "COMPLETED",
                         base_url,
@@ -1590,7 +1590,7 @@ def _persist_missing_sri_scripts(db, project_id: int, base_url: str, missing_sri
     if not is_new_sri:
         return 0
     db.upsert_finding(
-        project_id, "SPECTRE-Web",
+        project_id, "DEADHAND-Web",
         f"External Third-Party Scripts Without Subresource Integrity ({len(missing_sri_urls)} scripts)",
         "Software and Data Integrity Failures", "Low", 3.7,
         "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N", "CWE-353", "A08:2021 - Software and Data Integrity Failures",
@@ -1650,7 +1650,7 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
                     seen_sri.add(sri_sig)
             if is_new_sri:
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web",
+                    project_id, "DEADHAND-Web",
                     f"External Third-Party Scripts Without Subresource Integrity ({len(missing_sri_urls)} scripts)",
                     "Software and Data Integrity Failures", "Low", 3.7,
                     "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N", "CWE-353", "A08:2021 - Software and Data Integrity Failures",
@@ -1691,7 +1691,7 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
             if shost.lower() in nx_hosts:
                 issues += 1
                 db.upsert_finding(
-                    project_id, "SPECTRE-Web (Script-Hijack)",
+                    project_id, "DEADHAND-Web (Script-Hijack)",
                     f"[CONFIRMED] Second-Order Script Domain Takeover — NXDOMAIN ({shost})",
                     "Second-Order Domain Takeover / Stored XSS", "Critical", 9.6,
                     "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:N", "CWE-829",
@@ -1710,7 +1710,7 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
                 if rg.status_code == 404:
                     issues += 1
                     db.upsert_finding(
-                        project_id, "SPECTRE-Web (Broken-Link)",
+                        project_id, "DEADHAND-Web (Broken-Link)",
                         f"[CONFIRMED] Unclaimed GitHub Organization/Account Link ({gh_u})",
                         "Broken Link Hijacking", "High", 7.1,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:H/A:N", "CWE-350", "A05:2021 - Security Misconfiguration",
@@ -1729,7 +1729,7 @@ def hunt_broken_external_links_and_script_hijack(db, session, project_id: int, b
                 if rt.status_code == 200 and "tgme_page_extra" not in rt.text and "tgme_page_title" not in rt.text:
                     issues += 1
                     db.upsert_finding(
-                        project_id, "SPECTRE-Web (Broken-Link)",
+                        project_id, "DEADHAND-Web (Broken-Link)",
                         f"[CONFIRMED] Unclaimed Telegram Handle Linked on Site (@{tg_h})",
                         "Broken Link / Social Hijacking", "Medium", 6.5,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:H/A:N", "CWE-350", "A05:2021 - Security Misconfiguration",
@@ -1777,7 +1777,7 @@ def run_active_web_suite(agent, project_id: int, apex_domain: str, base_url: str
     run_plugin_safely(db, project_id, "aw_dep_confusion", hunt_dependency_confusion_risks, db, session, project_id, js_urls, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "aw_jwt_audit", harvest_and_audit_jwt_tokens, db, session, project_id, apex_domain, base_url, js_urls, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
     run_plugin_safely(db, project_id, "aw_broken_links", hunt_broken_external_links_and_script_hijack, db, session, project_id, base_url, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
-    db.log_task(project_id, "SPECTRE-Web", "active_web_suite", "COMPLETED", f"active_web_suite {base_url}", f"Executed 10 web/API modules on {base_url} ({len(js_urls)} JS bundles)")
+    db.log_task(project_id, "DEADHAND-Web", "active_web_suite", "COMPLETED", f"active_web_suite {base_url}", f"Executed 10 web/API modules on {base_url} ({len(js_urls)} JS bundles)")
 
 
 

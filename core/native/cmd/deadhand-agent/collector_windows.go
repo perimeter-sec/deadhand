@@ -1,6 +1,6 @@
 //go:build windows
 
-// SPECTRE Pure-Go Direct Win32 Registry & CBS Fleet Collector (Zero shell/script spawns)
+// DEADHAND Pure-Go Direct Win32 Registry & CBS Fleet Collector (Zero shell/script spawns)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -264,7 +264,7 @@ func enumerateCbsInstalledKbs() []string {
 func collectPlatformInventoryGo(agentID string, hostname string, _ string) FleetAgentInventory {
 	inv := FleetAgentInventory{
 		ABI:          1000,
-		AgentVersion: SpectreAgentVersion,
+		AgentVersion: DeadHandAgentVersion,
 		AgentID:      agentID,
 		Hostname:     hostname,
 		OSType:       "windows",

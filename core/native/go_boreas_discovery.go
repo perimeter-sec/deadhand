@@ -1,4 +1,4 @@
-// SPECTRE Native Go Boreas-Class Subnet Alive Discovery & Identity Signal Extractor (ABI=1000)
+// DEADHAND Native Go Boreas-Class Subnet Alive Discovery & Identity Signal Extractor (ABI=1000)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -400,7 +400,7 @@ func peekSshBannerOrHostKeyBoreasGo(conn net.Conn, dur time.Duration) (string, s
 	}
 
 	// Opportunistic read-only SSH_MSG_KEXINIT + ECDH_INIT hostkey fingerprint peek if peer supports curve25519
-	_, _ = conn.Write([]byte("SSH-2.0-SPECTRE_Audit_22.0\r\n"))
+	_, _ = conn.Write([]byte("SSH-2.0-DEADHAND_Audit_0.1\r\n"))
 	tc := &sshTransportConnGo{conn: conn, blockSz: 8, deadline: dur}
 	var cookie [16]byte
 	_, _ = rand.Read(cookie[:])

@@ -99,7 +99,7 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
 
     if not targets:
         return
-    log_fn(f"[SPECTRE Non-Standard Web Prober] {len(targets)} ta nostandart ochiq portda HTTP/HTTPS panellar tekshirilmoqda...")
+    log_fn(f"[DEADHAND Non-Standard Web Prober] {len(targets)} ta nostandart ochiq portda HTTP/HTTPS panellar tekshirilmoqda...")
     found_hits: list[dict] = []
     hits_lock = threading.Lock()
 
@@ -182,7 +182,7 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
         sv = distinct_svcs[0]
         als_note = f" | VHost Clones: {', '.join(sv['aliases'][:5])}" if sv["aliases"] else ""
         db.upsert_finding(
-            project_id, "SPECTRE-Recon", f"Exposed Web Interface on Non-Standard Port ({sv['url']})",
+            project_id, "DEADHAND-Recon", f"Exposed Web Interface on Non-Standard Port ({sv['url']})",
             "Exposed Management / Web Port", sv["sev"], sv["cvss"], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
             "CWE-284", "A05:2021 - Security Misconfiguration", sv["url"],
             f"HTTP {sv['code']} | Title: '{sv['title']}' | Server: {sv['server']} | Size: {sv['size']}B{als_note}",
@@ -198,7 +198,7 @@ def probe_nonstandard_web_ports(db, session, project_id: int, log_fn, target_hos
         ]
         ports_csv = ", ".join(sorted({str(s["port"]) for s in distinct_svcs}, key=int))
         db.upsert_finding(
-            project_id, "SPECTRE-Recon",
+            project_id, "DEADHAND-Recon",
             f"Exposed Web Interface on Non-Standard Port (Across {len(distinct_svcs)} Non-Standard Services)",
             "Exposed Management / Web Port", top_sev, top_cvss, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
             "CWE-284", "A05:2021 - Security Misconfiguration",
@@ -240,7 +240,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
             f"{scheme}://{fmt_ip}/",
             headers={
                 "Host": host_hdr,
-                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) SPECTRE/0.1.0",
+                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) DEADHAND/0.1.0",
                 "Accept": "text/html,*/*",
             },
             verify_tls=False,
@@ -259,7 +259,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
     if not live_vh_ips:
         return
 
-    log_fn(f"[SPECTRE VHost Hunter] {len(live_vh_ips)} ta faol veb-IP serverda DNS'da yo'q yashirin VirtualHost'lar parallel tekshirilmoqda...")
+    log_fn(f"[DEADHAND VHost Hunter] {len(live_vh_ips)} ta faol veb-IP serverda DNS'da yo'q yashirin VirtualHost'lar parallel tekshirilmoqda...")
     for ip in live_vh_ips:
         ip_open_pts = set((open_web_by_ip.get(ip) or {}).keys())
         cand_vh_schemes = tuple(s for s, p in (("https", 443), ("http", 80)) if p in ip_open_pts) or ("https", "http")
@@ -311,7 +311,7 @@ def hunt_virtual_hosts(db, session, project_id: int, apex_domain: str, log_fn):
                     register_virtual_host_ip(cand_vhost, ip, scope_id=str(project_id))
                     db.upsert_domain(project_id, cand_vhost, ip=ip, source="vhost_fuzz")
                     db.upsert_finding(
-                        project_id, "SPECTRE-Origin", f"Hidden VirtualHost Discovered ({cand_vhost} on {ip})",
+                        project_id, "DEADHAND-Origin", f"Hidden VirtualHost Discovered ({cand_vhost} on {ip})",
                         "Hidden Infrastructure (VHost)", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                         "CWE-200", "A05:2021 - Security Misconfiguration", f"{ip} (Host: {cand_vhost})",
                         f"HTTP {st_c} | Len: {len(b_c)} (Baseline: {base_len}) | Title: {title[:50]}",
@@ -417,7 +417,7 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
                     cloud_xml_Payloads.append({"asset": url, "kind": "bucket_xml", "content": chunk})
                 if not is_cloud_api and ("<Contents>" in chunk or "<Blob>" in chunk):
                     db.upsert_finding(
-                        project_id, "SPECTRE-Recon", f"[CONFIRMED] Open Cloud Bucket Object Listing ({url})",
+                        project_id, "DEADHAND-Recon", f"[CONFIRMED] Open Cloud Bucket Object Listing ({url})",
                         "Storage / Bucket Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                         "CWE-284", "A05:2021 - Security Misconfiguration", url,
                         "Response contains verified S3/MinIO/Azure XML object listing (<Contents>/<Blob>).",
@@ -428,7 +428,7 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
                 return
             if status_c == 200 and re.search(r"<(?:title|h1)[^>]*>\s*(?:Index of /|Directory listing for)", chunk, re.I):
                 db.upsert_finding(
-                    project_id, "SPECTRE-Recon", f"Open Directory / Bucket Listing ({url})",
+                    project_id, "DEADHAND-Recon", f"Open Directory / Bucket Listing ({url})",
                     "Storage / Bucket Exposure", "High", 7.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
                     "CWE-548", "A05:2021 - Security Misconfiguration", url,
                     "Response contains open directory autoindex listing.",
@@ -452,7 +452,7 @@ def hunt_cloud_and_storage_buckets(db, session, project_id: int, apex_domain: st
             cwe = str(cf.get("cwe") or "CWE-284")
             db.upsert_finding(
                 project_id,
-                "SPECTRE-Recon",
+                "DEADHAND-Recon",
                 f"[CONFIRMED] {rid.replace('_', ' ').title()} ({cf.get('asset', '')})",
                 "Cloud Storage / ACL Misconfiguration",
                 sev,
@@ -520,7 +520,7 @@ def analyze_badsecrets_and_cookies(db, project_id: int, apex_domain: str, log_fn
         u0, raw0 = wildcard_samples[0]
         extra_note = f" (+{len(wildcard_samples) - 1} hosts)" if len(wildcard_samples) > 1 else ""
         db.upsert_finding(
-            project_id, "SPECTRE-Schema", f"Cross-Subdomain Wildcard Cookie Scope (.{apex_domain})",
+            project_id, "DEADHAND-Schema", f"Cross-Subdomain Wildcard Cookie Scope (.{apex_domain})",
             "Session Management / Subdomain Risk", "Medium", 6.1, "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
             "CWE-565", "A07:2021 - Identification and Authentication Failures", apex_domain,
             f"Sample Host: {u0}{extra_note} | Cookie shared across all *.{apex_domain} subdomains: {raw0}",
@@ -563,7 +563,7 @@ def build_custom_wordlist_and_params(db, project_id: int, apex_domain: str, log_
         w_path.write_text("\n".join(combined), encoding="utf-8")
     if p_clean and not p_path.is_symlink():
         p_path.write_text("\n".join(p_clean), encoding="utf-8")
-    log_fn(f"[SPECTRE Wordlist Miner] Nishonga xos {len(combined)} ta unikal so'z va parametr lug'ati yaratildi: {w_path}")
+    log_fn(f"[DEADHAND Wordlist Miner] Nishonga xos {len(combined)} ta unikal so'z va parametr lug'ati yaratildi: {w_path}")
     return str(w_path)
 
 
@@ -577,7 +577,7 @@ def harvest_emails_and_osint(db, project_id: int, apex_domain: str, text_blobs: 
     if found_emails:
         sorted_em = sorted(found_emails)
         db.upsert_finding(
-            project_id, "SPECTRE-Recon", f"Corporate Email Addresses Harvested ({len(sorted_em)} emails)",
+            project_id, "DEADHAND-Recon", f"Corporate Email Addresses Harvested ({len(sorted_em)} emails)",
             "OSINT / Reconnaissance", "Low", 2.0, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
             "CWE-200", "A05:2021 - Security Misconfiguration", apex_domain,
             f"Emails: {', '.join(sorted_em[:15])}",
@@ -618,7 +618,7 @@ def log_incremental_diff(before: dict, db, project_id: int, log_fn):
     new_ports = sorted(curr_ports - before["ports"])
     new_eps = sorted(curr_eps - before["endpoints"])
     if new_doms or new_ports or new_eps:
-        log_fn(f"[SPECTRE Persistent Diff vs {before.get('snapshot_date')}] Yangi subdomenlar: +{len(new_doms)} | Yangi portlar: +{len(new_ports)} | Yangi endpointlar: +{len(new_eps)}")
+        log_fn(f"[DEADHAND Persistent Diff vs {before.get('snapshot_date')}] Yangi subdomenlar: +{len(new_doms)} | Yangi portlar: +{len(new_ports)} | Yangi endpointlar: +{len(new_eps)}")
         for nd in new_doms[:8]:
             log_fn(f"  [NEW-SUBDOMAIN] {nd}")
         for nh, np in new_ports[:8]:
@@ -725,7 +725,7 @@ def build_target_dossier(db, project_id: int, selected_domain: str = "") -> str:
     intel_logs = []
     seen_ilg: set[str] = set()
     for lg in b.get("task_logs", []):
-        if lg.get("agent") != "SPECTRE-Intel":
+        if lg.get("agent") != "DEADHAND-Intel":
             continue
         cmd_s = str(lg.get("command") or "")
         if (not selected_domain) or (selected_domain in cmd_s) or (apex_sel and cmd_s == apex_sel) or cmd_s.startswith("project:"):
@@ -755,16 +755,16 @@ def build_target_dossier(db, project_id: int, selected_domain: str = "") -> str:
     lines.append("─" * 68)
     port_nums = {int(p["port"]) for p in host_ports}
     if 21 in port_nums:
-        lines.append(f"  1. [FTP 21/tcp] Cleartext va anonim kirish holatini tekshirish: spectre_proto_demux -> {ip or selected_domain}:21")
+        lines.append(f"  1. [FTP 21/tcp] Cleartext va anonim kirish holatini tekshirish: deadhand_proto_demux -> {ip or selected_domain}:21")
     if 445 in port_nums or 137 in port_nums:
-        lines.append(f"  2. [SMB 445/tcp] SMBv2/v3 imzo talabi va NTLMSSP atributlarini tekshirish: spectre_smb_ssh_wire -> {ip or selected_domain}:445")
+        lines.append(f"  2. [SMB 445/tcp] SMBv2/v3 imzo talabi va NTLMSSP atributlarini tekshirish: deadhand_smb_ssh_wire -> {ip or selected_domain}:445")
     if port_nums & WEB_CANDIDATE_PORTS:
         custom_p = sorted(port_nums & WEB_CANDIDATE_PORTS)
         lines.append(f"  3. [Boshqaruv Portlari {custom_p}] Admin panellar ekspozitsiyasini ko‘zdan kechirish")
     api_list = [e["url"] for e in endpoints if e.get("category") in ("api_endpoint", "high_value_endpoint")][:4]
     if api_list:
         lines.append(f"  4. [API BOLA/AuthZ] 4-rolli Stateful BOLA/Repeater orqali avtorizatsiyani sinash: {', '.join(api_list[:2])}")
-    lines.append(f"  5. [Marshrut Diagnostikasi] spectre_route_cataloger -> https://{selected_domain}/ (Dual-Baseline catch-all kalibratsiyasi bilan)")
+    lines.append(f"  5. [Marshrut Diagnostikasi] deadhand_route_cataloger -> https://{selected_domain}/ (Dual-Baseline catch-all kalibratsiyasi bilan)")
     return "\n".join(lines)
 
 
@@ -784,7 +784,7 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
     wayback_eps = [e["url"] for e in endpoints if e.get("source") == "wayback" and not e["url"].endswith(".js")][:15]
     if not shadow_candidates and not wayback_eps:
         return
-    log_fn(f"[SPECTRE API Shadow & Ghost Prober] {len(shadow_candidates)} ta API versiya egizaklari va {len(wayback_eps)} ta tarixiy URL tekshirilmoqda...")
+    log_fn(f"[DEADHAND API Shadow & Ghost Prober] {len(shadow_candidates)} ta API versiya egizaklari va {len(wayback_eps)} ta tarixiy URL tekshirilmoqda...")
 
     from core.native_bridge import (
         fast_go_run_web_posture_batch,
@@ -855,10 +855,10 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
         origin = f"{p_u.scheme}://{p_u.netloc}"
         if origin and p_u.netloc and origin not in host_cal:
             try:
-                with http_client.get(f"{origin}/spectre-nonexistent-99182", headers=req_hdrs, timeout=3.0, verify=False, allow_redirects=False, stream=True) as rc:
+                with http_client.get(f"{origin}/deadhand-nonexistent-99182", headers=req_hdrs, timeout=3.0, verify=False, allow_redirects=False, stream=True) as rc:
                     cal_b, cal_h, cal_sk = _read_capped(rc)
                     st_c = rc.status_code
-                with http_client.get(f"{origin}/spectre-nonexistent-88271", headers=req_hdrs, timeout=3.0, verify=False, allow_redirects=False, stream=True) as rc2:
+                with http_client.get(f"{origin}/deadhand-nonexistent-88271", headers=req_hdrs, timeout=3.0, verify=False, allow_redirects=False, stream=True) as rc2:
                     cal_b2, _, _ = _read_capped(rc2)
                 cal_jit = abs(len(cal_b) - len(cal_b2))
                 host_cal[origin] = (st_c, len(cal_b), cal_h, cal_sk, cal_jit)
@@ -885,7 +885,7 @@ def probe_api_versions_and_ghost_endpoints(db, project_id: int, log_fn, session:
                     return
                 db.upsert_endpoint(project_id, mut_url, method="GET", category="api_endpoint", risk_tags=["API_Shadow_Twin"], status_code=code, source="shadow_twin")
                 db.upsert_finding(
-                    project_id, "SPECTRE-Schema", f"Active Shadow / Alternate API Version ({mut_url})",
+                    project_id, "DEADHAND-Schema", f"Active Shadow / Alternate API Version ({mut_url})",
                     "API Version Exposure", "Medium", 6.5, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:L/A:N",
                     "CWE-200", "A09:2021 - Security Logging and Monitoring Failures", mut_url,
                     f"HTTP {code} on alternate version of {orig_url} | Sample: {chunk[:100]}",
@@ -973,7 +973,7 @@ def classify_auth_portals_and_schema(db, project_id: int, log_fn):
     if len(portal_hits) == 1:
         u0, t0, s0 = portal_hits[0]
         db.upsert_finding(
-            project_id, "SPECTRE-Recon", f"Authentication / Login Portal Identified ({u0})",
+            project_id, "DEADHAND-Recon", f"Authentication / Login Portal Identified ({u0})",
             "Entry Point / Auth Surface", "Low", 3.0, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
             "CWE-287", "A07:2021 - Identification and Authentication Failures", u0,
             f"URL: {u0} | Title: '{t0}' | Server: {s0}",
@@ -984,7 +984,7 @@ def classify_auth_portals_and_schema(db, project_id: int, log_fn):
         u0 = portal_hits[0][0]
         ev_p = " | ".join(f"{u_i} ('{t_i[:40]}')" for u_i, t_i, _ in portal_hits[:8])
         db.upsert_finding(
-            project_id, "SPECTRE-Recon", f"Authentication / Login Portals Identified ({len(portal_hits)} Hosts)",
+            project_id, "DEADHAND-Recon", f"Authentication / Login Portals Identified ({len(portal_hits)} Hosts)",
             "Entry Point / Auth Surface", "Low", 3.0, "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N",
             "CWE-287", "A07:2021 - Identification and Authentication Failures", u0,
             f"Portals ({len(portal_hits)}): {ev_p}",
@@ -1007,7 +1007,7 @@ def classify_auth_portals_and_schema(db, project_id: int, log_fn):
         sorted_pk = sorted(priv_keys)
         p_targ = bundle.get("project", {}).get("primary_target", "") or f"project:{project_id}"
         db.log_task(
-            project_id, "SPECTRE-Intel", "mass_assignment_schema", "COMPLETED", p_targ,
+            project_id, "DEADHAND-Intel", "mass_assignment_schema", "COMPLETED", p_targ,
             f"Privileged DTO Keys ({len(sorted_pk)}): {', '.join(sorted_pk[:15])}",
         )
         log_fn(f"  [SCHEMA-MINER] {len(sorted_pk)} ta imtiyozli DTO kaliti qayd etildi: {', '.join(sorted_pk[:10])}")

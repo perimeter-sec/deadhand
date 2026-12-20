@@ -1,4 +1,4 @@
-// SPECTRE Rust 3rd-Party Installed Software -> CPE 2.3 & Multi-Branch SemVer/CU LSC Evaluator (ABI v1000)
+// DEADHAND Rust 3rd-Party Installed Software -> CPE 2.3 & Multi-Branch SemVer/CU LSC Evaluator (ABI v1000)
 // SPDX-License-Identifier: MIT
 // Enforces Dual Vendor + Product word-boundary verification (0% vendor-collision FP) across Windows, macOS, DB & Hypervisor LSC.
 

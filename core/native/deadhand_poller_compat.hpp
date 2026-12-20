@@ -1,5 +1,5 @@
 //go:build ignore
-// SPECTRE Cross-Platform C++17 Non-Blocking Socket & Poller Abstraction (ABI=1000)
+// DEADHAND Cross-Platform C++17 Non-Blocking Socket & Poller Abstraction (ABI=1000)
 // SPDX-License-Identifier: MIT
 // Native Linux epoll passthrough, macOS/BSD kqueue translation, and Windows WinSock2 WSAPoll translation.
 #pragma once
@@ -69,7 +69,7 @@ struct epoll_event {
 };
 #endif
 
-inline void spectre_init_net_once() {
+inline void deadhand_init_net_once() {
 #if defined(_WIN32)
     static std::once_flag flag;
     std::call_once(flag, []() {
@@ -79,7 +79,7 @@ inline void spectre_init_net_once() {
 #endif
 }
 
-inline int spectre_close_socket(int fd) {
+inline int deadhand_close_socket(int fd) {
     if (fd < 0) return 0;
 #if defined(_WIN32)
     return closesocket(static_cast<SOCKET>(fd));
@@ -88,8 +88,8 @@ inline int spectre_close_socket(int fd) {
 #endif
 }
 
-inline int spectre_socket_nonblock(int domain, int sock_type, int proto) {
-    spectre_init_net_once();
+inline int deadhand_socket_nonblock(int domain, int sock_type, int proto) {
+    deadhand_init_net_once();
 #if defined(__linux__)
     return socket(domain, sock_type | SOCK_NONBLOCK | SOCK_CLOEXEC, proto);
 #elif defined(_WIN32)
@@ -125,7 +125,7 @@ inline int spectre_socket_nonblock(int domain, int sock_type, int proto) {
 #endif
 }
 
-inline int spectre_sock_errno() {
+inline int deadhand_sock_errno() {
 #if defined(_WIN32)
     int werr = WSAGetLastError();
     if (werr == WSAEWOULDBLOCK || werr == WSAEINPROGRESS) return EINPROGRESS;
@@ -137,7 +137,7 @@ inline int spectre_sock_errno() {
 #endif
 }
 
-inline bool spectre_sock_in_progress() {
+inline bool deadhand_sock_in_progress() {
 #if defined(_WIN32)
     int werr = WSAGetLastError();
     return werr == WSAEWOULDBLOCK || werr == WSAEINPROGRESS;
@@ -146,7 +146,7 @@ inline bool spectre_sock_in_progress() {
 #endif
 }
 
-inline bool spectre_sock_would_block() {
+inline bool deadhand_sock_would_block() {
 #if defined(_WIN32)
     int werr = WSAGetLastError();
     return werr == WSAEWOULDBLOCK;
@@ -155,7 +155,7 @@ inline bool spectre_sock_would_block() {
 #endif
 }
 
-inline int spectre_getsockopt_error(int fd, int& out_err) {
+inline int deadhand_getsockopt_error(int fd, int& out_err) {
     out_err = 0;
     socklen_t elen = static_cast<socklen_t>(sizeof(out_err));
 #if defined(_WIN32)
@@ -238,26 +238,26 @@ inline int epoll_wait(int kq, struct epoll_event* events, int maxevents, int tim
     return n;
 }
 #elif defined(_WIN32)
-struct SpectreWinPollerEntry {
+struct DeadHandWinPollerEntry {
     int fd;
     uint32_t events;
     epoll_data_t data;
 };
 
-struct SpectreWinPollerTable {
+struct DeadHandWinPollerTable {
     std::mutex mu;
-    std::vector<std::vector<SpectreWinPollerEntry>> instances;
+    std::vector<std::vector<DeadHandWinPollerEntry>> instances;
     std::vector<bool> active;
 };
 
-inline SpectreWinPollerTable& spectre_win_poller_table() {
-    static SpectreWinPollerTable tbl;
+inline DeadHandWinPollerTable& deadhand_win_poller_table() {
+    static DeadHandWinPollerTable tbl;
     return tbl;
 }
 
 inline int epoll_create1(int /*flags*/) {
-    spectre_init_net_once();
-    auto& tbl = spectre_win_poller_table();
+    deadhand_init_net_once();
+    auto& tbl = deadhand_win_poller_table();
     std::lock_guard<std::mutex> lk(tbl.mu);
     for (size_t i = 0; i < tbl.active.size(); ++i) {
         if (!tbl.active[i]) {
@@ -271,9 +271,9 @@ inline int epoll_create1(int /*flags*/) {
     return static_cast<int>(tbl.instances.size());
 }
 
-inline int spectre_close_poller(int epfd) {
+inline int deadhand_close_poller(int epfd) {
     if (epfd <= 0) return 0;
-    auto& tbl = spectre_win_poller_table();
+    auto& tbl = deadhand_win_poller_table();
     std::lock_guard<std::mutex> lk(tbl.mu);
     size_t idx = static_cast<size_t>(epfd - 1);
     if (idx < tbl.active.size()) {
@@ -285,7 +285,7 @@ inline int spectre_close_poller(int epfd) {
 
 inline int epoll_ctl(int epfd, int op, int fd, struct epoll_event* ev) {
     if (epfd <= 0) return -1;
-    auto& tbl = spectre_win_poller_table();
+    auto& tbl = deadhand_win_poller_table();
     std::lock_guard<std::mutex> lk(tbl.mu);
     size_t idx = static_cast<size_t>(epfd - 1);
     if (idx >= tbl.active.size() || !tbl.active[idx]) return -1;
@@ -311,9 +311,9 @@ inline int epoll_ctl(int epfd, int op, int fd, struct epoll_event* ev) {
 
 inline int epoll_wait(int epfd, struct epoll_event* events, int maxevents, int timeout_ms) {
     if (epfd <= 0 || !events || maxevents <= 0) return 0;
-    std::vector<SpectreWinPollerEntry> snap;
+    std::vector<DeadHandWinPollerEntry> snap;
     {
-        auto& tbl = spectre_win_poller_table();
+        auto& tbl = deadhand_win_poller_table();
         std::lock_guard<std::mutex> lk(tbl.mu);
         size_t idx = static_cast<size_t>(epfd - 1);
         if (idx >= tbl.active.size() || !tbl.active[idx]) return -1;
@@ -352,7 +352,7 @@ inline int epoll_wait(int epfd, struct epoll_event* events, int maxevents, int t
 #endif
 
 #if !defined(_WIN32)
-inline int spectre_close_poller(int epfd) {
+inline int deadhand_close_poller(int epfd) {
     return (epfd >= 0) ? close(epfd) : 0;
 }
 #endif

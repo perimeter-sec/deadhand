@@ -1,4 +1,4 @@
-// SPECTRE Native Go Port-Agnostic & 64-Port Verifier (Part 2: Binary DBs, Mail, LDAP, VNC, RPC & Brokers)
+// DEADHAND Native Go Port-Agnostic & 64-Port Verifier (Part 2: Binary DBs, Mail, LDAP, VNC, RPC & Brokers)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -56,7 +56,7 @@ func verifyFtpSocketGo(host string, disp string, port int, cp int, tms int, useT
 
 func verifySmtpSocketGo(host string, disp string, port int, cp int, tms int, useTLS bool) *SocketProbeResult {
 	ap := joinDispHostPortGo(disp, port)
-	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("EHLO spectre.local\r\n"), []byte("QUIT\r\n")}, tms, true, useTLS)
+	raw, err := tcpExchangeMultiSniGo(host, disp, cp, [][]byte{[]byte("EHLO deadhand.local\r\n"), []byte("QUIT\r\n")}, tms, true, useTLS)
 	if err != nil {
 		return nil
 	}

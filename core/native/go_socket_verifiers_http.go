@@ -1,4 +1,4 @@
-// SPECTRE Native Go 64-Port Verifier (Part 3: HTTP/HTTPS Cluster, DB & Registry Endpoints)
+// DEADHAND Native Go 64-Port Verifier (Part 3: HTTP/HTTPS Cluster, DB & Registry Endpoints)
 // SPDX-License-Identifier: MIT
 package main
 

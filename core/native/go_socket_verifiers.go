@@ -1,4 +1,4 @@
-// SPECTRE Native Go 64-Port Concurrent Active Socket Protocol Verifier (Part 1: Core + DB/Mail/SSH/LDAP/VNC)
+// DEADHAND Native Go 64-Port Concurrent Active Socket Protocol Verifier (Part 1: Core + DB/Mail/SSH/LDAP/VNC)
 // SPDX-License-Identifier: MIT
 package main
 
@@ -550,7 +550,7 @@ func httpSocketProbeWithHdrSniGo(
 	if sni != "" && !strings.EqualFold(sni, cleanHost) {
 		req.Host = normalizeHttpHostHeaderGo(sni, scheme, port)
 	}
-	req.Header.Set("User-Agent", "SPECTRE-Audit/0.1.0")
+	req.Header.Set("User-Agent", "DEADHAND-Audit/0.1.0")
 	for hk, hv := range extraHdrs {
 		if hk != "" && hv != "" {
 			if strings.EqualFold(hk, "Host") {
@@ -668,7 +668,7 @@ func verifySshSocketGo(host string, disp string, port int, cp int, tms int) *Soc
 	if n, _ := conn.Read(tmp); n > 0 {
 		buf.Write(tmp[:n])
 	}
-	_, _ = conn.Write([]byte("SSH-2.0-SPECTRE_Audit_12.0\r\n"))
+	_, _ = conn.Write([]byte("SSH-2.0-DEADHAND_Audit_0.1\r\n"))
 	for i := 0; i < 3; i++ {
 		if parsedOk, _, _ := parseSSHKexInitDetailGo(buf.Bytes()); parsedOk {
 			break
