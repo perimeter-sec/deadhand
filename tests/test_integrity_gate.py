@@ -215,6 +215,16 @@ def run_integrity_gate() -> list[str]:
         errors.append("[SCOPE GUARD BROKEN] IPv6 CIDR / bracket literal scope check failed")
     if ScopeGuard("gov.uz", "").is_in_scope("portal.gov.uz")[0]:
         errors.append("[SCOPE GUARD BROKEN] Bare 2nd-level TLD gov.uz must not act as wildcard scope")
+    if not ScopeGuard("gov.uz", "").is_in_scope("gov.uz")[0] or ScopeGuard("*.gov.uz", "").is_in_scope("gov.uz")[0]:
+        errors.append("[SCOPE GUARD BROKEN] Exact multi-label PSL portal gov.uz rejected or wildcard *.gov.uz accepted")
+    if ScopeGuard.normalize_project_target("gov.uz") != ("gov.uz", "gov.uz"):
+        errors.append("[SCOPE GUARD BROKEN] normalize_project_target emitted wildcard scope for multi-label PSL")
+    if (
+        ScopeGuard.extract_seed_url('"https://gov.uz/oz/adliya?tab=news"') != "https://gov.uz/oz/adliya?tab=news"
+        or ScopeGuard.extract_seed_path_query("gov.uz/oz/adliya") != "/oz/adliya"
+        or not ScopeGuard("gov.uz", "").is_in_scope("https://gov.uz/oz/adliya")[0]
+    ):
+        errors.append("[SCOPE GUARD BROKEN] Deep URL seed extraction or multi-label PSL subpath scope check failed")
     if any(sg_roe.is_in_scope(bad)[0] for bad in ("1.18.0", "192.168.1", "10.0.0.999")) or not sg_roe.is_in_scope("//cdn.example.com/app.js")[0]:
         errors.append("[SCOPE GUARD BROKEN] Numeric TLD accepted or protocol-relative // URL rejected")
     sg_wc = ScopeGuard("https://*.dev.example.com", "")

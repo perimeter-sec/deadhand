@@ -765,16 +765,20 @@ class DeadHandNativeWindow(Gtk.Window):
         if not target:
             self.log_msg("[ERR] Noto'g'ri nishon formati (Domain / IP / CIDR / oci:// / oci-registry:// / ssh:// kiriting)!")
             return
+        seed_u = ScopeGuard.extract_seed_url(norm_in_target)
+        seed_pq = ScopeGuard.extract_seed_path_query(norm_in_target)
         self._since_git_ref = git_ref
         self._lsc_target = eff_lsc
         eff_prof = self._profile_id or "external_easm"
         if target in ("repo-audit.local", "oci-audit.local", "netos-audit.local") and eff_prof == "external_easm":
             eff_prof = "credentialed_compliance"
             self._profile_id = eff_prof
-        name = str(msg.get("name") or "").strip() or (Path(code_p).name if (target == "repo-audit.local" and code_p) else target)
+        def_disp = f"{target}{seed_pq.split('?', 1)[0][:48]}" if seed_pq else target
+        name = str(msg.get("name") or "").strip() or (Path(code_p).name if (target == "repo-audit.local" and code_p) else def_disp)
         in_sc = str(msg.get("in_scope") or "").strip() or default_in_sc
         out_sc = str(msg.get("out_scope") or "").strip()
-        notes_s = json.dumps({"lsc_target": eff_lsc, "since_git_ref": git_ref}, ensure_ascii=False) if (eff_lsc or git_ref) else ""
+        notes_meta = {k: v for k, v in (("lsc_target", eff_lsc), ("since_git_ref", git_ref), ("seed_url", seed_u)) if v}
+        notes_s = json.dumps(notes_meta, ensure_ascii=False) if notes_meta else ""
         pid = self.db.create_project(name, target, in_sc, out_sc, code_p, notes=notes_s, scan_profile=eff_prof)
         self.current_project_id = pid
         self._last_data_sig = None
@@ -901,6 +905,11 @@ class DeadHandNativeWindow(Gtk.Window):
                         cancel_event=cancel_event,
                         resume_skip_completed=bool(resume),
                     )
+                    post_rec_st = str((self.db.get_project(pid) or {}).get("status") or "").strip().upper()
+                    if post_rec_st in ("SCOPE_BLOCKED", "ABORTED"):
+                        self.log_msg(f"[HALT] Razvedka pre-flight himoyasi tomonidan to'xtatildi ({post_rec_st}).")
+                        update_prog(0.0, f"To'xtatildi: {post_rec_st}")
+                        return
                     if not cancel_event.is_set():
                         done_phases.append("recon")
                         self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")

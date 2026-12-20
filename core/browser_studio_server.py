@@ -346,6 +346,11 @@ class BrowserStudioBackend:
                         progress_fn=_prog,
                         cancel_event=cancel_ev,
                     )
+                    post_rec_st = str((self.db.get_project(pid) or {}).get("status") or "").strip().upper()
+                    if post_rec_st in ("SCOPE_BLOCKED", "ABORTED"):
+                        self.log_msg(f"[HALT] Scan stopped by pre-flight guard ({post_rec_st}).")
+                        _prog(0.0, f"Stopped: {post_rec_st}")
+                        return
                 if eff_lsc and phase in ("all", "vuln") and not cancel_ev.is_set():
                     from core.credentialed_auditor import run_credentialed_ssh_audit
 
@@ -424,22 +429,22 @@ class BrowserStudioBackend:
                 eff_lsc = exp_lsc or derived_lsc
                 target, def_in = ScopeGuard.normalize_project_target(norm_t)
                 if target:
+                    seed_u = ScopeGuard.extract_seed_url(norm_t)
+                    seed_pq = ScopeGuard.extract_seed_path_query(norm_t)
                     self._since_git_ref = git_ref
                     self._lsc_target = eff_lsc
                     eff_prof = self._profile_id or "external_easm"
                     if target in ("repo-audit.local", "oci-audit.local", "netos-audit.local") and eff_prof == "external_easm":
                         eff_prof = "credentialed_compliance"
                         self._profile_id = eff_prof
+                    def_disp = f"{target}{seed_pq.split('?', 1)[0][:48]}" if seed_pq else target
                     nm = str(msg.get("name") or "").strip() or (
-                        Path(code_p).name if (target == "repo-audit.local" and code_p) else target
+                        Path(code_p).name if (target == "repo-audit.local" and code_p) else def_disp
                     )
                     in_sc = str(msg.get("in_scope") or "").strip() or def_in
                     out_sc = str(msg.get("out_scope") or "").strip()
-                    notes_s = (
-                        json.dumps({"lsc_target": eff_lsc, "since_git_ref": git_ref}, ensure_ascii=False)
-                        if (eff_lsc or git_ref)
-                        else ""
-                    )
+                    notes_meta = {k: v for k, v in (("lsc_target", eff_lsc), ("since_git_ref", git_ref), ("seed_url", seed_u)) if v}
+                    notes_s = json.dumps(notes_meta, ensure_ascii=False) if notes_meta else ""
                     pid = self.db.create_project(nm, target, in_sc, out_sc, code_p, notes=notes_s, scan_profile=eff_prof)
                     self.current_project_id = pid
                     _push("projects", {"projects": self.db.get_projects(), "current_id": pid})

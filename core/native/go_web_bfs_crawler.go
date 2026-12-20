@@ -388,13 +388,16 @@ func isHostInScopeWebBfsGo(hostRaw string, req *WebBfsCrawlRequest, baseHost str
 		return true
 	}
 	for _, ins := range req.InScopeHosts {
-		if matchScopeRuleWebBfsGo(h, parsedIP, ins) {
+		if matchInScopeRuleReconGo(h, parsedIP, ins) {
 			return true
 		}
 	}
 	if len(req.InScopeHosts) == 0 {
 		apex := strings.ToLower(strings.TrimSpace(req.ApexDomain))
 		if apex != "" && net.ParseIP(apex) == nil && !strings.Contains(apex, "/") {
+			if LookupPslBinaryGo(apex) || blockedPublicTldSingleLabelsGo[apex] {
+				return !blockedPublicTldSingleLabelsGo[apex] && h == apex
+			}
 			if h == apex || strings.HasSuffix(h, "."+apex) {
 				return true
 			}

@@ -219,9 +219,19 @@ class ScopeGuard:
     _SINGLE_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?$")
     _INTERNAL_TLD_SUFFIXES = (".local", ".internal", ".corp", ".lan", ".htb", ".intranet", ".home", ".localdomain")
 
+    @staticmethod
+    def _clean_user_target_token(target: str) -> str:
+        raw = str(target or "").strip()
+        while len(raw) >= 2 and (
+            (raw[0] == raw[-1] and raw[0] in ("'", '"', "`"))
+            or (raw[0] == "<" and raw[-1] == ">")
+        ):
+            raw = raw[1:-1].strip()
+        return raw.rstrip(",;")
+
     @classmethod
     def extract_port(cls, target: str) -> int | None:
-        raw = (target or "").strip()
+        raw = cls._clean_user_target_token(target)
         if not raw or "/" in raw and "://" not in raw and not raw.startswith("//"):
             try:
                 ipaddress.ip_network(raw, strict=False)
@@ -254,7 +264,7 @@ class ScopeGuard:
 
     @classmethod
     def _extract_cidr_network(cls, target: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
-        raw = (target or "").strip().lower()
+        raw = cls._clean_user_target_token(target).lower()
         if not raw or "/" not in raw or "://" in raw or raw.startswith("//"):
             return None
         candidate = raw.split("?", 1)[0].split("#", 1)[0].strip()
@@ -266,7 +276,7 @@ class ScopeGuard:
 
     @classmethod
     def extract_host(cls, target: str, _allow_wildcard_rule: bool = False) -> str:
-        raw = (target or "").strip().lower()
+        raw = cls._clean_user_target_token(target).lower()
         if not raw or "\\" in raw or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in raw):
             return ""
         if raw.startswith("//"):
@@ -426,8 +436,14 @@ class ScopeGuard:
 
         is_wildcard = raw_rule.startswith("*.") or "://*." in raw_rule or raw_rule.startswith("//*.")
         rule_host = self.extract_host(raw_rule, _allow_wildcard_rule=True)
-        if not rule_host or self._is_multi_label_psl(rule_host):
+        if not rule_host:
             return False
+        if self._is_multi_label_psl(rule_host):
+            if is_out_of_scope:
+                return host == rule_host or host.endswith("." + rule_host)
+            if is_wildcard:
+                return False
+            return host == rule_host
 
         if host_net is not None:
             try:
@@ -564,12 +580,16 @@ class ScopeGuard:
                 return ""
             if is_out and s_it.startswith("/") and not s_it.startswith("//"):
                 return s_it
+            was_wc = s_it.startswith("*.") or "://*." in s_it or s_it.startswith("//*.")
             if s_it.startswith("*."):
                 s_it = s_it[2:]
             info = self.classify_target(s_it)
             if info.get("kind") == "cidr":
                 return str(info.get("cidr") or s_it)
-            return str(info.get("host") or s_it).lower().strip("[]")
+            h_val = str(info.get("host") or s_it).lower().strip("[]")
+            if not is_out and was_wc and self._is_multi_label_psl(h_val):
+                return ""
+            return h_val
 
         in_l = [x for x in (_norm_item(s, is_out=False) for s in (self.in_scope or [])) if x]
         out_l = [x for x in (_norm_item(s, is_out=True) for s in (self.out_of_scope or [])) if x]
@@ -682,6 +702,56 @@ class ScopeGuard:
         return out
 
     @classmethod
+    def extract_seed_path_query(cls, raw_target: str) -> str:
+        from urllib.parse import quote
+
+        cleaned = cls._clean_user_target_token(raw_target)
+        if not cleaned or cls._extract_cidr_network(cleaned) is not None:
+            return ""
+        cand = cleaned
+        if cand.startswith("//"):
+            cand = "https:" + cand
+        elif "://" not in cand:
+            if "/" not in cand and "?" not in cand:
+                return ""
+            cand = "https://" + cand
+        try:
+            sp = urlsplit(cand)
+        except Exception:
+            return ""
+        if (sp.scheme or "").lower() not in ("http", "https"):
+            return ""
+        raw_path = sp.path or ""
+        raw_query = sp.query or ""
+        if (not raw_path or raw_path == "/") and not raw_query:
+            return ""
+        safe_path = quote(unquote(raw_path or "/"), safe="/:@!$&'()*+,;=-._~")
+        if not safe_path.startswith("/"):
+            safe_path = "/" + safe_path
+        safe_query = quote(unquote(raw_query), safe="/?:@!$&'()*+,;=-._~") if raw_query else ""
+        return f"{safe_path}?{safe_query}" if safe_query else safe_path
+
+    @classmethod
+    def extract_seed_url(cls, raw_target: str) -> str:
+        pq = cls.extract_seed_path_query(raw_target)
+        if not pq:
+            return ""
+        info = cls.classify_target(raw_target)
+        kind = str(info.get("kind") or "invalid")
+        if kind not in ("domain", "ip"):
+            return ""
+        host = str(info.get("host") or "")
+        if not host:
+            return ""
+        url_host = cls.format_url_host(host)
+        port = info.get("explicit_port")
+        raw_sch = str(info.get("scheme") or "").lower()
+        sch = raw_sch if raw_sch in ("http", "https") else ("http" if port == 80 else "https")
+        default_p = 443 if sch == "https" else 80
+        port_part = f":{port}" if (port and int(port) != default_p) else ""
+        return f"{sch}://{url_host}{port_part}{pq}"
+
+    @classmethod
     def normalize_project_target(cls, raw_target: str) -> tuple[str, str]:
         info = cls.classify_target(raw_target)
         kind = str(info.get("kind") or "invalid")
@@ -709,7 +779,10 @@ class ScopeGuard:
         apex = str(info.get("apex") or host)
         base_p = f"{host}:{port}" if port else host
         primary = f"{scheme}://{base_p}" if keep_scheme else base_p
-        scope_items = [host, apex, f"*.{apex}"] if "." in apex else [host, apex]
+        if cls._is_multi_label_psl(apex):
+            scope_items = [host]
+        else:
+            scope_items = [host, apex, f"*.{apex}"] if "." in apex else [host, apex]
         return primary, "\n".join(dict.fromkeys(scope_items))
 
     @classmethod

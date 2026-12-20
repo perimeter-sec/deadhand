@@ -204,6 +204,27 @@ func matchScopeRuleReconGo(hostClean string, parsedIP net.IP, rawRule string) bo
 	return hostClean == r || strings.HasSuffix(hostClean, "."+r)
 }
 
+func matchInScopeRuleReconGo(hostClean string, parsedIP net.IP, rawRule string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(rawRule))
+	isWildcard := strings.HasPrefix(trimmed, "*.") || strings.Contains(trimmed, "://*.") || strings.HasPrefix(trimmed, "//*.")
+	r := cleanScopeRuleHostReconGo(rawRule)
+	if r == "" {
+		return false
+	}
+	if parseNormalizedIPGo(r) == nil && !strings.Contains(r, "/") {
+		if blockedPublicTldSingleLabelsGo[r] {
+			return false
+		}
+		if LookupPslBinaryGo(r) {
+			if isWildcard {
+				return false
+			}
+			return hostClean == r
+		}
+	}
+	return matchScopeRuleReconGo(hostClean, parsedIP, rawRule)
+}
+
 func isLoopbackExplicitlyAllowedReconGo(inScope []string) bool {
 	loV4 := net.ParseIP("127.0.0.1")
 	loV6 := net.ParseIP("::1")
@@ -436,7 +457,7 @@ func isHostInScopeReconGo(hostRaw string, inScope []string, outScope []string) b
 		return true
 	}
 	for _, ins := range inScope {
-		if matchScopeRuleReconGo(h, parsedIP, ins) {
+		if matchInScopeRuleReconGo(h, parsedIP, ins) {
 			return true
 		}
 	}
@@ -1260,7 +1281,13 @@ func RunReconHttpProbeBatchGo(req *ReconHttpBatchReqGo) (*ReconHttpBatchReportGo
 				)
 				if st > 0 {
 					acc.lastStatus = st
-					if cand.Port > 0 && !acc.lastHttpToHttps400 {
+					candSubpath404 := false
+					if (st == 404 || st == 410) && htmlBody == "" {
+						if cuP, eCu := url.Parse(cand.URL); eCu == nil && cuP != nil && ((cuP.Path != "" && cuP.Path != "/") || cuP.RawQuery != "") {
+							candSubpath404 = true
+						}
+					}
+					if cand.Port > 0 && !acc.lastHttpToHttps400 && !candSubpath404 {
 						respondedPorts[cand.Port] = true
 					}
 					if strings.EqualFold(cand.Scheme, "https") && len(acc.services) > 1 {

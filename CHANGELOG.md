@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+- **Exact Multi-Label PSL Portal Scope & Pre-Flight Pipeline Halt Guard (`core/scope_guard.py`, `core/native/go_recon_http_prober.go`, `go_web_bfs_crawler.go`, `go_web_posture_batch.go`, `agents/recon_agent.py`, `agents/recon_stage12_native.py`, `deadhand_gtk_app.py`, `deadhand_cli.py`, `core/browser_studio_server.py`):** Allowed exact-host authorization on multi-label Public Suffix web portals (such as `gov.uz` or `gov.uk`) while strictly forbidding wildcard `*.<psl>` rules, cross-tenant subdomain bleed in Go HTTP/BFS crawlers, and third-party subdomain brute-forcing; halted GUI/CLI/Browser pipelines cleanly with persisted `task_logs` when pre-flight guards return `SCOPE_BLOCKED` or `ABORTED` instead of advancing empty phases to `AUDIT_READY_FOR_REPORT`.
+
 ## [0.1.0] - 2026-12-20
 
 ### Added

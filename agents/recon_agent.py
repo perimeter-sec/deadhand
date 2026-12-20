@@ -1370,7 +1370,9 @@ class DeadHandReconEngine:
 
         d_cls = ScopeGuard.classify_target(domain)
         if enable_wayback and d_cls.get("kind") == "domain" and not bool(d_cls.get("is_private")):
-            wb_url = f"https://web.archive.org/cdx/search/cdx?url={urllib.parse.quote(domain, safe='')}/*&output=json&fl=original&collapse=urlkey&limit=60"
+            bu_path = (urllib.parse.urlparse(base_url).path or "").rstrip("/")
+            wb_target = f"{domain}{bu_path}" if (bu_path and ScopeGuard._is_multi_label_psl(domain)) else domain
+            wb_url = f"https://web.archive.org/cdx/search/cdx?url={urllib.parse.quote(wb_target, safe='/')}/*&output=json&fl=original&collapse=urlkey&limit=60"
             try:
                 r = self.osint_session.get(wb_url, timeout=6)
                 if r.status_code == 200:
@@ -1870,12 +1872,24 @@ class DeadHandReconEngine:
         self.osint_session.proxies = dict(getattr(self.session, "proxies", None) or {})
         has_proxy_recon = bool(getattr(self.session, "proxies", None))
         raw_primary = (proj.get("primary_target") or "").strip()
+        seed_url_note = ""
+        raw_notes_j = str(proj.get("notes") or "").strip()
+        if raw_notes_j.startswith("{") and raw_notes_j.endswith("}"):
+            with contextlib.suppress(Exception):
+                import json as _json_rn
+                n_obj = _json_rn.loads(raw_notes_j)
+                if isinstance(n_obj, dict):
+                    seed_url_note = str(n_obj.get("seed_url") or "").strip()
+        seed_url_eff = seed_url_note or ScopeGuard.extract_seed_url(raw_primary)
+        seed_path_query = ScopeGuard.extract_seed_path_query(seed_url_eff or raw_primary)
         target_info = ScopeGuard.classify_target(raw_primary)
         target_kind = str(target_info.get("kind") or "domain")
         primary_host = str(target_info.get("host") or ScopeGuard.extract_host(raw_primary))
         ok, reason = scope.is_in_scope(raw_primary if target_kind == "cidr" else primary_host)
         if not ok:
-            log_fn(f"[SCOPE BLOCK] Asosiy nishon '{raw_primary}' ruxsat berilgan scope ichida emas: {reason}")
+            msg_sb = f"[SCOPE BLOCK] Asosiy nishon '{raw_primary}' ruxsat berilgan scope ichida emas: {reason}"
+            log_fn(msg_sb)
+            self.db.log_task(project_id, "DEADHAND-Recon", "scope_guard", "BLOCKED", f"verify_scope {raw_primary}", msg_sb)
             self.db.update_project_status(project_id, "SCOPE_BLOCKED")
             _prog(0.0, "Scope Blocked")
             return
@@ -1890,7 +1904,9 @@ class DeadHandReconEngine:
         )
         if target_kind == "cidr":
             if not self._active_cidr_ips:
-                log_fn(f"[SCOPE BLOCK] CIDR '{raw_primary}' ichida ruxsat etilgan in-scope host qolmadi.")
+                msg_cb = f"[SCOPE BLOCK] CIDR '{raw_primary}' ichida ruxsat etilgan in-scope host qolmadi."
+                log_fn(msg_cb)
+                self.db.log_task(project_id, "DEADHAND-Recon", "scope_guard", "BLOCKED", f"verify_cidr {raw_primary}", msg_cb)
                 self.db.update_project_status(project_id, "SCOPE_BLOCKED")
                 _prog(0.0, "Scope Blocked")
                 return
@@ -1982,18 +1998,29 @@ class DeadHandReconEngine:
                 pf_it0 = pf_items[0] if (pf_items and isinstance(pf_items[0], dict)) else {}
                 apex_exists = not (bool(pf_it0.get("nxdomain")) and not bool(pf_it0.get("exists")))
                 if not apex_exists:
-                    log_fn(f"[DNS-NXDOMAIN-BLOCK] '{apex_domain}' domeni tizim va global DNS da mavjud emas (ehtimoliy imlo xatosi / typo).")
+                    msg_nx = f"[DNS-NXDOMAIN-BLOCK] '{apex_domain}' domeni tizim va global DNS da mavjud emas (ehtimoliy imlo xatosi / typo)."
+                    log_fn(msg_nx)
+                    self.db.log_task(project_id, "DEADHAND-Recon", "preflight_dns_guard", "ABORTED", f"verify_dns {apex_domain}", msg_nx)
                     self.db.update_project_status(project_id, "ABORTED")
                     _prog(0.0, f"NXDOMAIN: {apex_domain} topilmadi")
                     return
 
-        log_fn(f"--- [PHASE 1] DEADHAND v0.1.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {raw_primary} | Kind: {target_kind.upper()}) ---")
+        log_fn(f"--- [PHASE 1] DEADHAND v0.1.0 AUTONOMOUS RECON [{recon_mode.upper()}] (Target: {seed_url_eff or raw_primary} | Kind: {target_kind.upper()}) ---")
         if target_kind == "ip":
             self.db.upsert_domain(project_id, primary_host, ip=primary_host, source="primary_target")
         elif target_kind == "domain":
             self.db.upsert_domain(project_id, primary_host, source="primary_target")
             if apex_domain != primary_host and scope.is_in_scope(apex_domain)[0]:
                 self.db.upsert_domain(project_id, apex_domain, source="apex_domain")
+        if seed_url_eff and scope.is_in_scope(seed_url_eff)[0]:
+            sp_seed = urllib.parse.urlsplit(seed_url_eff)
+            seed_q_keys = list(dict.fromkeys(k for k, _ in urllib.parse.parse_qsl(sp_seed.query, keep_blank_values=True) if k))
+            if seed_q_keys:
+                clean_ep_u = urllib.parse.urlunsplit((sp_seed.scheme, sp_seed.netloc, sp_seed.path or "/", "", ""))
+                self.db.upsert_endpoint(
+                    project_id, clean_ep_u, "GET", params=seed_q_keys,
+                    category="user_seed_url", status_code=0, source="primary_seed_url",
+                )
 
         ckpt_init = (
             self.db.get_project_checkpoint(project_id)
@@ -2025,9 +2052,13 @@ class DeadHandReconEngine:
             px_chk_u = cli_orchestrator._get_session_proxy_url(self)
             if not px_chk_u or not cli_orchestrator._verify_proxy_fail_closed(px_chk_u):
                 px_disp = cli_orchestrator._redact_proxy_for_msg(px_chk_u) if px_chk_u else "invalid"
-                log_fn(f"[PROXY-FAIL-CLOSED] Sozlangan proksi ({px_disp}) mavjud emas — razvedka to'xtatildi.")
+                msg_px = f"[PROXY-FAIL-CLOSED] Sozlangan proksi ({px_disp}) mavjud emas — razvedka to'xtatildi."
+                log_fn(msg_px)
+                self.db.log_task(project_id, "DEADHAND-Recon", "proxy_opsec_guard", "ABORTED", "verify_proxy_fail_closed", msg_px)
                 self.db.update_project_status(project_id, "ABORTED")
                 return
+
+        is_psl_apex_portal = bool(target_kind == "domain" and ScopeGuard._is_multi_label_psl(apex_domain))
 
         # Stage 1: Subdomains & OSINT (or IP/CIDR Native Preparation)
         if skip_stage12:
@@ -2038,9 +2069,10 @@ class DeadHandReconEngine:
                 recon_stage12_native.run_native_go_stage1_dns(self, project_id, raw_primary, scope, log_fn)
             else:
                 _prog(0.15, "Stage 1/6: 8-Source Passive OSINT Mesh, Wire DNS & AXFR...")
-                if "deadhand_osint_mesh" in active_ids:
-                    self._stage1_crtsh(project_id, apex_domain, scope, log_fn)
-                cli_orchestrator.run_deep_subdomain_tools(self, project_id, apex_domain, scope, active_ids, log_fn)
+                if not is_psl_apex_portal:
+                    if "deadhand_osint_mesh" in active_ids:
+                        self._stage1_crtsh(project_id, apex_domain, scope, log_fn)
+                    cli_orchestrator.run_deep_subdomain_tools(self, project_id, apex_domain, scope, active_ids, log_fn)
                 _prog(0.30, "Stage 1/6: SecLists DNS Enum, Go Wire Resolver & Smart Permutations...")
                 if "deadhand_dns_resolver" in active_ids and not has_proxy_recon:
                     self._stage1_dns_enum(project_id, primary_host, scope, log_fn)
@@ -2069,12 +2101,12 @@ class DeadHandReconEngine:
                     self.db.log_task(project_id, "DEADHAND-Recon", "deadhand_tls_asn_intel", "COMPLETED", f"native:go_tls_posture {primary_host}", "TLS SAN + Shodan InternetDB + ASN/ISP completed")
                 _prog(0.55, f"Stage 2/6: C++17 Epoll TCP/UDP & 83-Protocol Socket Demux ({primary_host})...")
                 cli_orchestrator.run_deep_network_and_ad_tools(self, project_id, primary_host, active_ids, log_fn)
-            if not has_proxy_recon and not (target_kind == "ip" and primary_host.startswith("127.")):
+            if not has_proxy_recon and not is_psl_apex_portal and not (target_kind == "ip" and primary_host.startswith("127.")):
                 run_plugin_safely(self.db, project_id, "r1_subnet_ptr", origin_and_spa.sweep_subnet_neighbors_and_ptr, self.db, project_id, apex_domain, scope, log_fn, self.session, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             if "deadhand_http_prober" in active_ids:
                 run_plugin_safely(self.db, project_id, "r1_custom_web_ports", surface_prober.probe_nonstandard_web_ports, self.db, self.session, project_id, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
             if target_kind == "domain":
-                if "deadhand_http_prober" in active_ids:
+                if "deadhand_http_prober" in active_ids and not is_psl_apex_portal:
                     run_plugin_safely(self.db, project_id, "r1_vhost_hunter", surface_prober.hunt_virtual_hosts, self.db, self.session, project_id, apex_domain, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_SCANNER)
                 run_plugin_safely(self.db, project_id, "r1_ipv6_dual_stack", runtime_and_network.resolve_and_probe_ipv6_dual_stack, self.db, self.session, project_id, apex_domain, primary_host, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_GATHER_INFO)
             has_cpp_udp = any(pt.get("source") == "cpp_udp_v10" for pt in self.db.get_project_bundle(project_id).get("ports", []))
@@ -2182,6 +2214,7 @@ class DeadHandReconEngine:
                         if seen_dw > 1:
                             return None
                     cand_urls: list[tuple[str, str, int]] = []
+                    host_seed_pq = seed_path_query if (dom_item == primary_host and seed_path_query) else ""
                     if dom_item == primary_host and explicit_port:
                         exp_schemes = (
                             (explicit_scheme,)
@@ -2189,11 +2222,15 @@ class DeadHandReconEngine:
                             else (("https", "http") if explicit_port in (443, 8443, 9443) else ("http", "https"))
                         )
                         for sch_e in exp_schemes:
+                            if host_seed_pq:
+                                cand_urls.append((sch_e, f"{sch_e}://{url_host}:{explicit_port}{host_seed_pq}", int(explicit_port)))
                             cand_urls.append((sch_e, f"{sch_e}://{url_host}:{explicit_port}", int(explicit_port)))
                     std_schemes = ("http", "https") if (80 in (live_pts or known_pts) and 443 not in (live_pts or known_pts)) else ("https", "http")
                     for sch in std_schemes:
                         std_p = 443 if sch == "https" else 80
                         if not (dom_item == primary_host and explicit_port == std_p):
+                            if host_seed_pq:
+                                cand_urls.append((sch, f"{sch}://{url_host}{host_seed_pq}", std_p))
                             cand_urls.append((sch, f"{sch}://{url_host}", std_p))
                     raw_alt_set = ((known_pts & alt_web_ports_static) | dyn_pts) - {80, 443}
                     sorted_alt_pts = sorted(
@@ -2237,7 +2274,9 @@ class DeadHandReconEngine:
                             domain_ip=dip, is_hv_host=is_hv_dom, known_port_live=(p_cand in live_pts),
                         )
                         last_st = int(getattr(self._probe_tls, "last_status", 0) or 0)
-                        if last_st > 0 and not (sch == "http" and last_st == 400):
+                        sp_uc = urllib.parse.urlsplit(u_cand)
+                        subpath_404 = bool((not h_body) and last_st in (404, 410) and ((sp_uc.path and sp_uc.path != "/") or sp_uc.query))
+                        if last_st > 0 and not (sch == "http" and last_st == 400) and not subpath_404:
                             responded_ports.add(p_cand)
                         if h_body:
                             with probe_results_lock:

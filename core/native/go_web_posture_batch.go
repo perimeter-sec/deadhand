@@ -524,7 +524,7 @@ func isURLAllowedByRunnerScopeGo(
 		return origKey != "" && explicitOrigins[origKey]
 	}
 	for _, inR := range inScope {
-		if matchScopeRuleReconGo(hostClean, parsedIP, inR) || matchScopeRuleWebBfsGo(hostClean, parsedIP, inR) {
+		if matchInScopeRuleReconGo(hostClean, parsedIP, inR) {
 			return true
 		}
 	}

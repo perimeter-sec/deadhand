@@ -235,26 +235,29 @@ def run_native_go_stage1_dns(
                 if ec_l and ec_l not in already_res and scope.is_in_scope(ec_l)[0]:
                     cand_set.add(ec_l)
 
+    is_psl_apex = ScopeGuard._is_multi_label_psl(apex)
+    if is_psl_apex:
+        cand_set = {c for c in cand_set if c and scope.is_in_scope(c)[0]}
     wl_cands = (
         ROOT_DIR / "intel" / "wordlists" / "subdomains_seclists.txt",
         resolve_writable_runtime_dir(ROOT_DIR) / "intel" / "wordlists" / "subdomains_seclists.txt",
         ROOT_DIR / "intel" / "wordlists" / "subdomains.txt",
     )
     wl_path = next((p for p in wl_cands if p.is_file()), wl_cands[0])
-    eff_wl = 0 if only_unresolved else min(int(max_wordlist_items), 450)
+    eff_wl = 0 if (only_unresolved or is_psl_apex) else min(int(max_wordlist_items), 450)
     req_payload = {
         "apex_domain": apex,
         "candidate_subdomains": sorted(cand_set)[:600],
         "known_ips": [] if only_unresolved else pre_origin_ips[:8],
         "proxy_url": proxy_u,
-        "wordlist_path": str(wl_path) if (wl_path.is_file() and not only_unresolved and not proxy_u) else "",
-        "max_wordlist_items": 0 if proxy_u else eff_wl,
+        "wordlist_path": str(wl_path) if (wl_path.is_file() and not only_unresolved and not is_psl_apex and not proxy_u) else "",
+        "max_wordlist_items": 0 if (proxy_u or is_psl_apex) else eff_wl,
         "qps_limit": 260,
         "timeout_ms": 950,
         "enable_tls_inspect": not only_unresolved,
-        "enable_vhost_fuzz": (not only_unresolved) and (not bool(proxy_u)),
-        "enable_axfr": (not only_unresolved) and (not bool(proxy_u)),
-        "enable_ptr_sweep": (not only_unresolved) and (not bool(proxy_u)),
+        "enable_vhost_fuzz": (not only_unresolved) and (not is_psl_apex) and (not bool(proxy_u)),
+        "enable_axfr": (not only_unresolved) and (not is_psl_apex) and (not bool(proxy_u)),
+        "enable_ptr_sweep": (not only_unresolved) and (not is_psl_apex) and (not bool(proxy_u)),
     }
     go_rep = fast_go_recon_dns(req_payload, timeout_s=35.0)
     if not go_rep:

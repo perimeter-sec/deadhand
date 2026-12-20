@@ -1251,13 +1251,17 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
         if not target:
             print("[ERR] Invalid --target specified.", file=sys.stderr)
             return 1
+        seed_u_cli = ScopeGuard.extract_seed_url(norm_in_tgt)
+        seed_pq_cli = ScopeGuard.extract_seed_path_query(norm_in_tgt)
         skip_net_recon = target in ("repo-audit.local", "oci-audit.local", "netos-audit.local") or eff_lsc_target.lower().startswith(("oci://", "oci-registry://"))
         prof_id = args.profile.strip() or ("credentialed_compliance" if (skip_net_recon or eff_lsc_target) else "external_easm")
         prof_spec = get_scan_profile(prof_id)
         eff_mode = str(prof_spec["recon_mode"]) if args.profile.strip() else args.mode
         in_sc = args.in_scope.strip() or default_in_sc
-        notes_cli = json.dumps({"lsc_target": eff_lsc_target, "since_git_ref": args.since_git_ref.strip()}, ensure_ascii=False) if (eff_lsc_target or args.since_git_ref.strip()) else ""
-        pid = db.create_project(args.name or target, target, in_sc, args.out_of_scope, args.source_path, notes=notes_cli, scan_profile=str(prof_spec["id"]))
+        notes_meta_cli = {k: v for k, v in (("lsc_target", eff_lsc_target), ("since_git_ref", args.since_git_ref.strip()), ("seed_url", seed_u_cli)) if v}
+        notes_cli = json.dumps(notes_meta_cli, ensure_ascii=False) if notes_meta_cli else ""
+        def_nm_cli = f"{target}{seed_pq_cli.split('?', 1)[0][:48]}" if seed_pq_cli else target
+        pid = db.create_project(args.name or def_nm_cli, target, in_sc, args.out_of_scope, args.source_path, notes=notes_cli, scan_profile=str(prof_spec["id"]))
 
     reg_pf = RUNTIME_DIR / "config" / "tools_registry.yaml"
     if not reg_pf.is_file():
@@ -1302,6 +1306,10 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
                 recon_mode=eff_mode,
                 resume_skip_completed=bool(int(args.resume_project or 0) > 0),
             )
+            post_rec_st = str((db.get_project(pid) or {}).get("status") or "").strip().upper()
+            if post_rec_st in ("SCOPE_BLOCKED", "ABORTED"):
+                _log(f"[HALT] Razvedka pre-flight himoyasi tomonidan to'xtatildi ({post_rec_st}).")
+                return 2
             completed_phases.append("recon")
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
         if eff_lsc_target and "ssh_lsc" not in completed_phases:
