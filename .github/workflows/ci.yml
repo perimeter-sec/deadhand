@@ -1,0 +1,123 @@
+name: DEADHAND Polyglot Security CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  polyglot-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install native and Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            curl g++ libssl-dev \
+            python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-gdkpixbuf-2.0 gir1.2-webkit2-4.1 \
+            python3-cryptography python3-urllib3 python3-yaml
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
+
+      - name: Compile C++17, Rust tree-sitter, and Go native engines (ABI 1000)
+        run: |
+          g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
+            -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
+            -lssl -lcrypto -o core/native/libdeadhand_accel.so
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.so core/native/libdeadhand_rust_core.so
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o deadhand-agent ./cmd/deadhand-agent)
+          (cd core/native && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags="-s -w" -o deadhand-agent-windows-amd64.exe ./cmd/deadhand-agent)
+
+      - name: Run DEADHAND doctor, integrity, and loopback benchmark gates
+        run: |
+          python3 deadhand_cli.py --doctor
+          env PATH="" /usr/bin/python3 deadhand_cli.py --doctor
+          if [ -f workspaces/skills/content_filter_shield_skill.py ]; then python3 workspaces/skills/content_filter_shield_skill.py; fi
+          python3 deadhand_cli.py --benchmark
+          python3 tests/test_integrity_gate.py
+          python3 tests/test_audit_remediation_suite.py
+          python3 tests/test_local_benchmark.py
+
+  cross-platform-matrix:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Compile Rust tree-sitter and Go native engines on macOS ARM64
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          command -v go >/dev/null 2>&1 || brew install go
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          clang++ -O3 -Werror -Wall -Wextra -std=c++17 -dynamiclib -fPIC \
+            -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \
+            core/native/*.cpp -lssl -lcrypto -o core/native/libdeadhand_accel.dylib
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.dylib core/native/libdeadhand_rust_core.dylib
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent ./cmd/deadhand-agent)
+          python3 -m pip install --break-system-packages --quiet pyyaml cryptography urllib3 || python3 -m pip install --quiet pyyaml cryptography urllib3
+          python3 deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer doctor
+
+      - name: Compile C++17, Rust tree-sitter, and Go native engines on Windows AMD64
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ -x /c/msys64/usr/bin/pacman.exe ] && [ ! -f /c/msys64/mingw64/include/openssl/evp.h ]; then
+            /c/msys64/usr/bin/pacman.exe -Sy --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
+          fi
+          export PATH="/c/msys64/mingw64/bin:/c/mingw64/bin:$PATH"
+          g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
+            -Wl,-Bstatic -lssl -lcrypto -lwinpthread -Wl,-Bdynamic -lws2_32 -lcrypt32 -lgdi32 \
+            -o core/native/deadhand_accel.dll || \
+          g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
+            -lssl -lcrypto -lws2_32 -lcrypt32 -lgdi32 -o core/native/deadhand_accel.dll
+          test -f core/native/deadhand_accel.dll
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir "$RUNNER_TEMP/deadhand_cargo"
+          cp "$RUNNER_TEMP/deadhand_cargo/release/deadhand_rust_core.dll" core/native/deadhand_rust_core.dll
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer.exe .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent-windows-amd64.exe ./cmd/deadhand-agent)
+          python -m pip install pyyaml cryptography urllib3
+          python deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer.exe doctor

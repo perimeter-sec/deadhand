@@ -1,0 +1,210 @@
+name: DEADHAND Multi-OS Prebuilt Release & Threat-Intel DB Pipeline
+
+on:
+  push:
+    tags:
+      - 'v0.*'
+      - 'v[1-9]*'
+
+permissions:
+  contents: read
+
+jobs:
+  build-archives:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target_id: linux-amd64
+            archive_ext: tar.gz
+          - os: ubuntu-24.04-arm
+            target_id: linux-arm64
+            archive_ext: tar.gz
+          - os: macos-15
+            target_id: darwin-arm64
+            archive_ext: tar.gz
+          - os: macos-15-intel
+            target_id: darwin-amd64
+            archive_ext: tar.gz
+          - os: windows-latest
+            target_id: windows-amd64
+            archive_ext: zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Build precompiled Linux bundle, Debian package, and Threat-Intel DB
+        if: runner.os == 'Linux'
+        env:
+          TARGET_ID: ${{ matrix.target_id }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            curl dpkg-dev fakeroot g++ libssl-dev python3-cryptography python3-urllib3 python3-yaml
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
+          g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
+            -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
+            -lssl -lcrypto -o core/native/libdeadhand_accel.so
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.so core/native/libdeadhand_rust_core.so
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent ./cmd/deadhand-agent)
+          mkdir -p intel
+          ./core/native/deadhand-intel-indexer sync-db --intel-db intel/deadhand_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
+          python3 deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer doctor
+          python3 -c 'b=open("intel/deadhand_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
+          mkdir -p dist-assets release-out/deadhand/intel
+          cp intel/deadhand_intel.db release-out/deadhand/intel/deadhand_intel.db
+          if [ "$TARGET_ID" = "linux-amd64" ]; then
+            ./core/native/deadhand-intel-indexer bundle-db --out dist-assets/deadhand-intel-db.sqlite.gz
+            chmod +x build_deb.sh && ./build_deb.sh
+            cp dist/deadhand*_amd64.deb dist-assets/
+          fi
+          cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
+            THIRD_PARTY_LICENSES.md deadhand_gtk_app.py install.sh launch_studio.sh launch_deadhand.sh \
+            deadhand_cli.py deadhand_studio.py requirements.txt release-out/deadhand/
+          tar -C release-out -czf "dist-assets/deadhand-${TARGET_ID}.tar.gz" deadhand
+          (cd dist-assets && sha256sum "deadhand-${TARGET_ID}.tar.gz" > "deadhand-${TARGET_ID}.tar.gz.sha256")
+
+      - name: Build precompiled macOS (ARM64 & Intel AMD64) bundle
+        if: runner.os == 'macOS'
+        env:
+          TARGET_ID: ${{ matrix.target_id }}
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+        run: |
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          command -v go >/dev/null 2>&1 || brew install go
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
+          OPENSSL_PREFIX="$(brew --prefix openssl@3)"
+          clang++ -O3 -Werror -Wall -Wextra -std=c++17 -dynamiclib -fPIC \
+            -I"${OPENSSL_PREFIX}/include" -L"${OPENSSL_PREFIX}/lib" \
+            core/native/*.cpp -lssl -lcrypto -o core/native/libdeadhand_accel.dylib
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.dylib core/native/libdeadhand_rust_core.dylib
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent ./cmd/deadhand-agent)
+          python3 -m pip install --break-system-packages --quiet pyyaml cryptography urllib3 || python3 -m pip install --quiet pyyaml cryptography urllib3
+          mkdir -p intel
+          ./core/native/deadhand-intel-indexer sync-db --intel-db intel/deadhand_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
+          python3 deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer doctor
+          python3 -c 'b=open("intel/deadhand_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
+          mkdir -p dist-assets release-out/deadhand/intel
+          cp intel/deadhand_intel.db release-out/deadhand/intel/deadhand_intel.db
+          cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
+            THIRD_PARTY_LICENSES.md deadhand_gtk_app.py install.sh launch_studio.sh launch_deadhand.sh \
+            deadhand_cli.py deadhand_studio.py requirements.txt release-out/deadhand/
+          tar -C release-out -czf "dist-assets/deadhand-${TARGET_ID}.tar.gz" deadhand
+          (cd dist-assets && shasum -a 256 "deadhand-${TARGET_ID}.tar.gz" > "deadhand-${TARGET_ID}.tar.gz.sha256")
+
+      - name: Build precompiled Windows AMD64 bundle
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          if [ -x /c/msys64/usr/bin/pacman.exe ] && [ ! -f /c/msys64/mingw64/include/openssl/evp.h ]; then
+            /c/msys64/usr/bin/pacman.exe -Sy --noconfirm --needed mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl
+          fi
+          export PATH="/c/msys64/mingw64/bin:/c/mingw64/bin:$PATH"
+          g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
+            -Wl,-Bstatic -lssl -lcrypto -lwinpthread -Wl,-Bdynamic -lws2_32 -lcrypt32 -lgdi32 \
+            -o core/native/deadhand_accel.dll || \
+          g++ -O3 -std=c++17 -shared -static-libgcc -static-libstdc++ core/native/*.cpp \
+            -lssl -lcrypto -lws2_32 -lcrypt32 -lgdi32 -o core/native/deadhand_accel.dll
+          test -f core/native/deadhand_accel.dll
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir "$RUNNER_TEMP/deadhand_cargo"
+          cp "$RUNNER_TEMP/deadhand_cargo/release/deadhand_rust_core.dll" core/native/deadhand_rust_core.dll
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer.exe .)
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-agent-windows-amd64.exe ./cmd/deadhand-agent)
+          python -m pip install pyyaml cryptography urllib3
+          mkdir -p intel
+          ./core/native/deadhand-intel-indexer.exe sync-db --intel-db intel/deadhand_intel.db || echo "[BOOTSTRAP] Using embedded clean-room Threat-Intel seed"
+          python deadhand_cli.py --doctor
+          ./core/native/deadhand-intel-indexer.exe doctor
+          python -c 'b=open("intel/deadhand_intel.db","rb").read(24); assert b[18:20]==b"\x01\x01", list(b[18:20])'
+          mkdir -p dist-assets release-out/deadhand/intel
+          cp intel/deadhand_intel.db release-out/deadhand/intel/deadhand_intel.db
+          cp -R agents config core plugins schemas ui CHANGELOG.md LICENSE README.md \
+            THIRD_PARTY_LICENSES.md deadhand_gtk_app.py install.sh launch_studio.sh launch_deadhand.sh \
+            deadhand_cli.py deadhand_studio.py requirements.txt release-out/deadhand/
+          python -c "import shutil; shutil.make_archive('dist-assets/deadhand-windows-amd64', 'zip', 'release-out', 'deadhand')"
+          (cd dist-assets && sha256sum "deadhand-windows-amd64.zip" > "deadhand-windows-amd64.zip.sha256")
+
+      - name: Upload built release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: deadhand-assets-${{ matrix.target_id }}
+          path: dist-assets/*
+          if-no-files-found: error
+
+  publish-github-release:
+    needs: build-archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Download all multi-OS release artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          path: collected-assets
+          merge-multiple: true
+
+      - name: Stamp exact SHA256 hashes into Homebrew Formula and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REL_TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, re
+          from pathlib import Path
+          assets = Path("collected-assets")
+          formula = Path("Formula/deadhand.rb").read_text(encoding="utf-8")
+          for tid in ("darwin-arm64", "darwin-amd64", "linux-arm64", "linux-amd64"):
+              pf = assets / f"deadhand-{tid}.tar.gz"
+              if pf.is_file():
+                  digest = hashlib.sha256(pf.read_bytes()).hexdigest()
+                  formula = re.sub(
+                      rf'(deadhand-{re.escape(tid)}\.tar\.gz"\s+sha256\s+")[0-9a-fA-F]{{64}}(")',
+                      rf"\g<1>{digest}\g<2>",
+                      formula,
+                  )
+          (assets / "deadhand.rb").write_text(formula, encoding="utf-8")
+          PY
+          cd collected-assets
+          sha256sum deadhand-* > SHA256SUMS.txt
+          if gh release view "$REL_TAG" >/dev/null 2>&1; then
+            gh release upload "$REL_TAG" --clobber *
+          else
+            gh release create "$REL_TAG" --title "DEADHAND $REL_TAG" --generate-notes *
+          fi

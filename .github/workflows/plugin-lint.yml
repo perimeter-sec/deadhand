@@ -1,0 +1,49 @@
+name: DEADHAND Community YAML Plugin Schema & Decoy-FP Linter
+
+on:
+  pull_request:
+    paths:
+      - 'plugins/**'
+      - 'schemas/**'
+      - 'core/plugin_sdk.py'
+      - 'core/native/go_plugin_runner*.go'
+      - 'core/native/rust_declarative_sast_rules.rs'
+
+permissions:
+  contents: read
+
+jobs:
+  plugin-decoy-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Install Go, Rust, and Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            curl g++ libssl-dev python3-cryptography python3-urllib3 python3-yaml
+          export PATH="$HOME/.cargo/bin:$PATH"
+          if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1 || ! python3 -c 'import subprocess,sys; v=subprocess.check_output(["rustc","--version"],text=True).split()[1]; p=[int(x) for x in v.split(".")[:2]]; sys.exit(0 if (p[0],p[1])>=(1,85) else 1)'; then
+            if command -v rustup >/dev/null 2>&1; then
+              rustup toolchain install 1.85.0 --profile minimal && rustup default 1.85.0
+            else
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.85.0
+            fi
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
+          command -v go >/dev/null 2>&1 || sudo apt-get install -y --no-install-recommends golang-go
+          g++ -O3 -Werror -Wall -Wextra -D_FORTIFY_SOURCE=2 -fstack-protector-strong \
+            -std=c++17 -shared -fPIC -pthread core/native/*.cpp \
+            -lssl -lcrypto -o core/native/libdeadhand_accel.so
+          (cd core/native && CGO_ENABLED=0 go build -ldflags="-s -w" -o deadhand-intel-indexer .)
+          cargo build --release --locked --manifest-path core/native/Cargo.toml --target-dir /tmp/deadhand_cargo
+          cp /tmp/deadhand_cargo/release/libdeadhand_rust_core.so core/native/libdeadhand_rust_core.so
+
+      - name: Validate all HTTP/NVT and tree-sitter SAST YAML plugins
+        run: |
+          python3 deadhand_cli.py --validate-plugin plugins

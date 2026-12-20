@@ -1,0 +1,85 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: deadhand-agent
+  namespace: deadhand-security
+  labels:
+    app.kubernetes.io/name: deadhand-agent
+    app.kubernetes.io/part-of: deadhand-enterprise
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: deadhand-agent
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: deadhand-agent
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: deadhand-agent
+          image: ghcr.io/perimeter-sec/deadhand-agent:0.1.0
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: DEADHAND_SERVER_SPKI_SHA256
+              valueFrom:
+                secretKeyRef:
+                  name: deadhand-agent-mtls
+                  key: server_spki_sha256
+                  optional: true
+          args:
+            - "-server=https://deadhand-control-plane.deadhand-security.svc:8444"
+            - "-cert=/etc/deadhand-mtls/tls.crt"
+            - "-key=/etc/deadhand-mtls/tls.key"
+            - "-ca=/etc/deadhand-mtls/ca.crt"
+            - "-pin-spki-sha256=$(DEADHAND_SERVER_SPKI_SHA256)"
+            - "-agent-id=$(NODE_NAME)"
+            - "-hostname=$(NODE_NAME)"
+            - "-root-prefix=/hostfs"
+            - "-interval=300"
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "12Mi"
+            limits:
+              cpu: "50m"
+              memory: "24Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: mtls-certs
+              mountPath: /etc/deadhand-mtls
+              readOnly: true
+            - name: host-os-release
+              mountPath: /hostfs/etc/os-release
+              readOnly: true
+            - name: host-dpkg
+              mountPath: /hostfs/var/lib/dpkg
+              readOnly: true
+      volumes:
+        - name: mtls-certs
+          secret:
+            secretName: deadhand-agent-mtls
+            defaultMode: 256
+        - name: host-os-release
+          hostPath:
+            path: /etc/os-release
+            type: File
+        - name: host-dpkg
+          hostPath:
+            path: /var/lib/dpkg
+            type: Directory

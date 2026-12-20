@@ -1,0 +1,2243 @@
+// DEADHAND 6-Language tree-sitter Compiler CST/AST, Basic-Block CFG, Phi-SSA & Tarjan SCC Engine (ABI v1000)
+// SPDX-License-Identifier: MIT
+// Genuine compiler Concrete Syntax Tree (CST) -> DEADHAND Unified Taint IR -> Intra-Procedural Basic-Block
+// Control-Flow Graph (CFG) -> Join-Point Phi-Node SSA + Reassignment/Dominator Kills -> Inter-Procedural
+// Tarjan Strongly Connected Components (SCC) reverse-topological FunctionSummary solver across
+// Python, TypeScript/TSX/JavaScript, Go, Java, PHP, and C#.
+#![allow(dead_code)]
+
+use std::collections::{HashMap, HashSet};
+
+use crate::rust_k8s_posture_auditor::{parse_j_val, JsonVal};
+use crate::rust_sast_lexer_engine::{strip_comments_for_lang, SourceLang};
+use crate::rust_sast_sharp_engine::json_escape_into;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CfgTerminator {
+    Fallthrough,
+    BranchExit,
+    Return,
+    Throw,
+    ProcessExit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CfgPhiNode {
+    pub var_name: String,
+    pub dst_version: u32,
+    pub incoming_versions: Vec<u32>,
+    pub may_tainted: bool,
+    pub join_line: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct CfgBasicBlock {
+    pub block_id: usize,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub terminator: CfgTerminator,
+    pub succs: Vec<usize>,
+    pub ssa_defs: Vec<(String, u32)>,
+    pub phi_nodes: Vec<CfgPhiNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CfgDominatorGuardKill {
+    pub var_name: String,
+    pub guard_line: usize,
+    pub effective_from_line: usize,
+    pub scope_end_line: usize,
+    pub guard_kind: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrParam {
+    pub name: String,
+    pub index: usize,
+    pub destructured_from: Option<String>,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrCallSite {
+    pub callee: String,
+    pub receiver: Option<String>,
+    pub arg_vars: Vec<Vec<String>>,
+    pub generic_type_args: usize,
+    pub line: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct IrFunctionSummary {
+    pub file_path: String,
+    pub fn_name: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub params: Vec<IrParam>,
+    pub calls: Vec<IrCallSite>,
+    pub return_vars: Vec<String>,
+    pub return_calls: Vec<(String, Vec<String>)>,
+    pub param_to_return_mask: u32,
+    pub sanitized_param_mask: u32,
+    pub sink_param_mask: u32,
+    pub returns_taint_source: bool,
+    pub scc_id: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct FileAstCfgSsaSummary {
+    pub normalized_source: String,
+    pub generic_calls_stripped: usize,
+    pub ast_node_count: usize,
+    pub ast_error_nodes: usize,
+    pub parser_engine: &'static str,
+    pub blocks: Vec<CfgBasicBlock>,
+    pub phi_nodes: Vec<CfgPhiNode>,
+    pub ssa_max_versions: HashMap<String, u32>,
+    pub dominator_kills: Vec<CfgDominatorGuardKill>,
+    pub ssa_reassignment_kills: usize,
+    pub functions: Vec<IrFunctionSummary>,
+}
+
+#[inline]
+fn is_ident_byte(b: u8, allow_dollar: bool) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || (allow_dollar && b == b'$')
+}
+
+fn scan_generic_angle_span(bytes: &[u8], lt_pos: usize) -> Option<usize> {
+    let n = bytes.len();
+    if lt_pos >= n || bytes[lt_pos] != b'<' {
+        return None;
+    }
+    let mut depth = 0i32;
+    let mut i = lt_pos;
+    let mut saw_ident = false;
+    while i < n {
+        let b = bytes[i];
+        if b == b';' || b == b'{' || b == b'}' || b == b'=' || b == b'(' || b == b')' {
+            return None;
+        }
+        if b == b'<' {
+            depth += 1;
+            if depth > 10 {
+                return None;
+            }
+        } else if b == b'>' {
+            depth -= 1;
+            if depth == 0 {
+                if !saw_ident {
+                    return None;
+                }
+                let mut k = i + 1;
+                while k < n && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
+                    k += 1;
+                }
+                if k < n && bytes[k] == b'(' {
+                    return Some(i);
+                }
+                return None;
+            }
+        } else if b.is_ascii_alphabetic() || b == b'_' {
+            saw_ident = true;
+        } else if !matches!(
+            b,
+            b'0'..=b'9' | b' ' | b'\t' | b'\r' | b'\n' | b',' | b'.' | b':' | b'?' | b'[' | b']' | b'&' | b'|'
+        ) {
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
+fn blank_byte_range_preserving_newlines(buf: &mut [u8], start: usize, end_excl: usize) {
+    let hi = end_excl.min(buf.len());
+    if start >= hi {
+        return;
+    }
+    for b in &mut buf[start..hi] {
+        if *b != b'\n' && *b != b'\r' {
+            *b = b' ';
+        }
+    }
+}
+
+fn fallback_strip_generics_lex(src: &str, lang: SourceLang, out: &mut [u8]) -> usize {
+    if matches!(lang, SourceLang::Python | SourceLang::Php) {
+        return 0;
+    }
+    let bytes = src.as_bytes();
+    let n = bytes.len();
+    let mut stripped_cnt = 0usize;
+    let mut i = 0usize;
+    let mut in_sq = false;
+    let mut in_dq = false;
+    let mut in_bt = false;
+    while i < n {
+        let b = bytes[i];
+        if (in_sq || in_dq || in_bt) && b == b'\\' {
+            i += 2;
+            continue;
+        }
+        if !in_dq && !in_bt && b == b'\'' {
+            in_sq = !in_sq;
+            i += 1;
+            continue;
+        }
+        if !in_sq && !in_bt && b == b'"' {
+            in_dq = !in_dq;
+            i += 1;
+            continue;
+        }
+        if !in_sq && !in_dq && b == b'`' {
+            in_bt = !in_bt;
+            i += 1;
+            continue;
+        }
+        if !in_sq && !in_dq && !in_bt && b == b'<' && i > 0 && is_ident_byte(bytes[i - 1], true) {
+            if out[i] == b'<' {
+                if let Some(gt_end) = scan_generic_angle_span(bytes, i) {
+                    blank_byte_range_preserving_newlines(out, i, gt_end + 1);
+                    stripped_cnt += 1;
+                    i = gt_end + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+    stripped_cnt
+}
+
+#[cfg(feature = "treesitter")]
+fn build_ts_parser_for_lang(lang: SourceLang, path_hint: &str, raw_src: &str) -> Option<tree_sitter::Parser> {
+    let mut parser = tree_sitter::Parser::new();
+    let ext = path_hint.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    let ts_lang: tree_sitter::Language = match lang {
+        SourceLang::Python => tree_sitter_python::LANGUAGE.into(),
+        SourceLang::JsTs => {
+            if ext == "tsx" {
+                tree_sitter_typescript::LANGUAGE_TSX.into()
+            } else if matches!(ext.as_str(), "js" | "jsx" | "mjs" | "cjs") {
+                tree_sitter_javascript::LANGUAGE.into()
+            } else if raw_src.contains("</") && raw_src.contains("/>") && !raw_src.contains("<?") {
+                tree_sitter_typescript::LANGUAGE_TSX.into()
+            } else {
+                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into()
+            }
+        }
+        SourceLang::Go => tree_sitter_go::LANGUAGE.into(),
+        SourceLang::Java => tree_sitter_java::LANGUAGE.into(),
+        SourceLang::Php => {
+            if raw_src.contains("<?") {
+                tree_sitter_php::LANGUAGE_PHP.into()
+            } else {
+                tree_sitter_php::LANGUAGE_PHP_ONLY.into()
+            }
+        }
+        SourceLang::CSharp => tree_sitter_c_sharp::LANGUAGE.into(),
+        _ => return None,
+    };
+    if parser.set_language(&ts_lang).is_err() {
+        return None;
+    }
+    Some(parser)
+}
+
+#[cfg(feature = "treesitter")]
+fn strip_generics_via_treesitter(
+    src: &str,
+    lang: SourceLang,
+    tree: &tree_sitter::Tree,
+) -> (String, usize, usize, usize) {
+    let mut out = src.as_bytes().to_vec();
+    let mut stripped = 0usize;
+    let mut node_cnt = 0usize;
+    let mut err_cnt = 0usize;
+    let mut stack = Vec::with_capacity(128);
+    stack.push(tree.root_node());
+    while let Some(node) = stack.pop() {
+        node_cnt += 1;
+        if node.is_error() || node.is_missing() {
+            err_cnt += 1;
+        }
+        let kind = node.kind();
+        let is_call_type_arg = if matches!(kind, "type_arguments" | "type_argument_list") {
+            node.parent().map_or(false, |p| {
+                matches!(
+                    p.kind(),
+                    "call_expression"
+                        | "method_invocation"
+                        | "invocation_expression"
+                        | "generic_name"
+                        | "member_access_expression"
+                        | "object_creation_expression"
+                        | "new_expression"
+                        | "instantiation_expression"
+                )
+            })
+        } else if lang == SourceLang::Go && matches!(kind, "type_arguments" | "index_list_expression") {
+            node.parent().map_or(false, |p| p.kind() == "call_expression")
+        } else {
+            false
+        };
+        if is_call_type_arg {
+            let sb = node.start_byte();
+            let eb = node.end_byte();
+            if sb < eb && eb <= out.len() && out[sb] != b' ' {
+                blank_byte_range_preserving_newlines(&mut out, sb, eb);
+                stripped += 1;
+            }
+        }
+        let mut cursor = node.walk();
+        if cursor.goto_first_child() {
+            loop {
+                if stack.len() < 8192 {
+                    stack.push(cursor.node());
+                }
+                if !cursor.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+    }
+    if err_cnt > 0 && !matches!(lang, SourceLang::Python | SourceLang::Php) {
+        stripped += fallback_strip_generics_lex(src, lang, &mut out);
+    }
+    let norm = String::from_utf8(out).unwrap_or_else(|_| src.to_string());
+    (norm, stripped, node_cnt, err_cnt)
+}
+
+/// Strips balanced generic call type arguments (`repo.query<UserRow>(sql)` -> `repo.query         (sql)`)
+/// using real `tree-sitter` CST `type_arguments` nodes while preserving 1:1 byte/line offsets.
+pub fn normalize_generic_type_args_for_ast(src: &str, lang: SourceLang) -> (String, usize) {
+    if matches!(lang, SourceLang::Python | SourceLang::Php) {
+        return (src.to_string(), 0);
+    }
+    #[cfg(feature = "treesitter")]
+    {
+        if let Some(mut parser) = build_ts_parser_for_lang(lang, "", src) {
+            if let Some(tree) = parser.parse(src, None) {
+                let (norm, cnt, _, _) = strip_generics_via_treesitter(src, lang, &tree);
+                return (norm, cnt);
+            }
+        }
+    }
+    let mut out = src.as_bytes().to_vec();
+    let cnt = fallback_strip_generics_lex(src, lang, &mut out);
+    let norm = String::from_utf8(out).unwrap_or_else(|_| src.to_string());
+    (norm, cnt)
+}
+
+#[inline]
+fn clean_var_ident(raw: &str) -> String {
+    let t = raw.trim().trim_start_matches('$').trim_start_matches('&').trim();
+    t.to_string()
+}
+
+fn is_taint_source_expr_text(txt: &str) -> bool {
+    let low = txt.to_ascii_lowercase();
+    for pat in [
+        "req.query",
+        "req.params",
+        "req.body",
+        "req.headers",
+        "req.cookies",
+        "request.args",
+        "request.form",
+        "request.json",
+        "request.get_json",
+        "request.query_params",
+        "request.getparameter",
+        "request.getheader",
+        "$_get",
+        "$_post",
+        "$_request",
+        "$_cookie",
+        "r.url.query",
+        "r.formvalue",
+        "c.query(",
+        "c.param(",
+        "ctx.query(",
+        "httpcontext.request",
+        "os.environ",
+        "process.env",
+    ] {
+        if low.contains(pat) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_sanitizer_call_name(callee_low: &str, full_txt_low: &str) -> bool {
+    for san in [
+        "strconv.atoi",
+        "strconv.parseint",
+        "strconv.parseuint",
+        "strconv.parsefloat",
+        "integer.parseint",
+        "long.parselong",
+        "uuid.fromstring",
+        "int.parse",
+        "int.tryparse",
+        "long.tryparse",
+        "guid.parse",
+        "guid.tryparse",
+        "intval",
+        "floatval",
+        "absint",
+        "ctype_digit",
+        "preparedstatement",
+    ] {
+        if callee_low == san
+            || callee_low.ends_with(&format!(".{san}"))
+            || callee_low.ends_with(&format!("::{san}"))
+            || callee_low.ends_with(&format!("->{san}"))
+        {
+            return true;
+        }
+    }
+    if matches!(callee_low, "int" | "float" | "bool" | "number" | "bigint") {
+        return true;
+    }
+    if (callee_low == "filter_var" || callee_low.ends_with("\\filter_var"))
+        && full_txt_low.contains("filter_validate_")
+    {
+        return true;
+    }
+    false
+}
+
+fn is_security_sink_callee(callee_low: &str) -> bool {
+    for sk in [
+        "execute",
+        "executeraw",
+        "query",
+        "queryraw",
+        "whereraw",
+        "raw",
+        "exec",
+        "system",
+        "popen",
+        "spawn",
+        "eval",
+        "send_file",
+        "readfile",
+        "readfilesync",
+        "open",
+        "redirect",
+        "render_template_string",
+    ] {
+        if callee_low == sk || callee_low.ends_with(&format!(".{sk}")) || callee_low.ends_with(&format!("->{sk}")) {
+            return true;
+        }
+    }
+    false
+}
+
+fn classify_exit_statement(stmt: &str, _lang: SourceLang) -> Option<CfgTerminator> {
+    let s = stmt.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s == "return"
+        || s == "return;"
+        || s.starts_with("return ")
+        || s.starts_with("return(")
+        || s.starts_with("return\t")
+    {
+        return Some(CfgTerminator::Return);
+    }
+    if s.starts_with("throw ")
+        || s.starts_with("throw;")
+        || s.starts_with("throw new ")
+        || s.starts_with("raise ")
+        || s == "raise"
+    {
+        return Some(CfgTerminator::Throw);
+    }
+    for ex in [
+        "os.Exit(",
+        "sys.exit(",
+        "process.exit(",
+        "exit(",
+        "die(",
+        "abort(",
+        "django.http.Http404",
+        "fastapi.HTTPException",
+        "log.Fatal(",
+        "log.Fatalf(",
+        "panic(",
+    ] {
+        if s.starts_with(ex) || s.contains(&format!(" {ex}")) || s.contains(&format!(";{ex}")) {
+            return Some(CfgTerminator::ProcessExit);
+        }
+    }
+    None
+}
+
+fn strip_outer_balanced_parens(mut s: &str) -> &str {
+    s = s.trim();
+    while s.len() >= 2 && s.starts_with('(') && s.ends_with(')') {
+        let bytes = s.as_bytes();
+        let mut depth = 0i32;
+        let mut wraps_all = true;
+        for (idx, &b) in bytes.iter().enumerate() {
+            if b == b'(' {
+                depth += 1;
+            } else if b == b')' {
+                depth -= 1;
+                if depth == 0 && idx + 1 < bytes.len() {
+                    wraps_all = false;
+                    break;
+                }
+            }
+        }
+        if wraps_all && depth == 0 {
+            s = s[1..s.len() - 1].trim();
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn extract_guard_var_from_condition(
+    cond: &str,
+    _lang: SourceLang,
+    recent_err_origins: &HashMap<String, String>,
+) -> Option<(String, &'static str)> {
+    let c = strip_outer_balanced_parens(cond);
+    if c.is_empty() || c.contains("||") || c.contains(" or ") {
+        return None;
+    }
+    if let Some(semi_pos) = c.find(';') {
+        let init_part = c[..semi_pos].trim();
+        let test_part = c[semi_pos + 1..].trim();
+        if (test_part.contains("!= nil") || test_part.contains("!= null"))
+            && (init_part.contains("Atoi(")
+                || init_part.contains("ParseInt(")
+                || init_part.contains("ParseUint(")
+                || init_part.contains("ParseFloat(")
+                || init_part.contains("uuid.Parse("))
+        {
+            if let Some(lp) = init_part.rfind('(') {
+                if let Some(rp) = init_part[lp + 1..].find(')') {
+                    let arg = clean_var_ident(&init_part[lp + 1..lp + 1 + rp]);
+                    if !arg.is_empty() && arg.bytes().all(|b| is_ident_byte(b, false)) {
+                        return Some((arg, "inline_parse_err_guard"));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ne_pos) = c.find("!= nil") {
+        let err_ident = clean_var_ident(&c[..ne_pos]);
+        if let Some(orig_var) = recent_err_origins.get(&err_ident) {
+            return Some((orig_var.clone(), "two_step_parse_err_guard"));
+        }
+    }
+    if c.starts_with('!') && c.contains(".test(") {
+        if let Some(tp) = c.find(".test(") {
+            let pat_slice = &c[1..tp];
+            if pat_slice.contains('^') && pat_slice.contains('$') {
+                let after = &c[tp + 6..];
+                if let Some(rp) = after.find(')') {
+                    let arg = clean_var_ident(&after[..rp]);
+                    if !arg.is_empty() && arg.bytes().all(|b| is_ident_byte(b, true)) {
+                        return Some((arg, "anchored_regex_allowlist"));
+                    }
+                }
+            }
+        }
+    }
+    for (fn_pat, kind) in [
+        ("!Number.isInteger(", "numeric_type_guard"),
+        ("!Number.isFinite(", "numeric_type_guard"),
+        ("isNaN(", "numeric_type_guard"),
+        ("Number.isNaN(", "numeric_type_guard"),
+        ("!validator.isUUID(", "uuid_allowlist_guard"),
+        ("!validator.isAlphanumeric(", "alnum_allowlist_guard"),
+        ("!ctype_digit(", "numeric_type_guard"),
+        ("!ctype_alnum(", "alnum_allowlist_guard"),
+        ("!is_numeric(", "numeric_type_guard"),
+        ("!preg_match(", "anchored_regex_allowlist"),
+        ("!int.TryParse(", "numeric_type_guard"),
+        ("!long.TryParse(", "numeric_type_guard"),
+        ("!Guid.TryParse(", "uuid_allowlist_guard"),
+        ("not re.fullmatch(", "anchored_regex_allowlist"),
+    ] {
+        if let Some(pos) = c.find(fn_pat) {
+            let after = &c[pos + fn_pat.len()..];
+            let end_p = after.find([',', ')']).unwrap_or(after.len());
+            let cand = if fn_pat == "!preg_match(" || fn_pat == "not re.fullmatch(" {
+                if let Some(comma) = after.find(',') {
+                    let tail = &after[comma + 1..];
+                    let rp = tail.find([',', ')']).unwrap_or(tail.len());
+                    clean_var_ident(&tail[..rp])
+                } else {
+                    String::new()
+                }
+            } else {
+                clean_var_ident(&after[..end_p])
+            };
+            if !cand.is_empty() && cand.bytes().all(|b| is_ident_byte(b, false)) {
+                return Some((cand, kind));
+            }
+        }
+    }
+    if let Some(not_rest) = c.strip_prefix("not ") {
+        for (m_sfx, kind) in [(".isdigit()", "numeric_type_guard"), (".isalnum()", "alnum_allowlist_guard")] {
+            if let Some(v_raw) = not_rest.strip_suffix(m_sfx) {
+                let v = clean_var_ident(v_raw);
+                if !v.is_empty() && v.bytes().all(|b| is_ident_byte(b, false)) {
+                    return Some((v, kind));
+                }
+            }
+        }
+    }
+    if let Some(ni_pos) = c.find(" not in ") {
+        let lhs = clean_var_ident(&c[..ni_pos]);
+        if !lhs.is_empty() && lhs.bytes().all(|b| is_ident_byte(b, false)) {
+            return Some((lhs, "membership_allowlist_guard"));
+        }
+    }
+    for (neg_inc, kind) in [(".includes(", "membership_allowlist_guard"), (".has(", "membership_allowlist_guard")] {
+        if c.starts_with('!') {
+            if let Some(pos) = c.find(neg_inc) {
+                let after = &c[pos + neg_inc.len()..];
+                if let Some(rp) = after.find(')') {
+                    let arg = clean_var_ident(&after[..rp]);
+                    if !arg.is_empty() && arg.bytes().all(|b| is_ident_byte(b, true)) {
+                        return Some((arg, kind));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_positive_guard_var_from_condition(cond: &str) -> Option<(String, &'static str)> {
+    let c = strip_outer_balanced_parens(cond);
+    if c.is_empty() || c.starts_with('!') || c.starts_with("not ") || c.contains("||") {
+        return None;
+    }
+    if let Some(tp) = c.find(".test(") {
+        let pat_slice = &c[..tp];
+        if pat_slice.contains('^') && pat_slice.contains('$') {
+            let after = &c[tp + 6..];
+            if let Some(rp) = after.find(')') {
+                let arg = clean_var_ident(&after[..rp]);
+                if !arg.is_empty() && arg.bytes().all(|b| is_ident_byte(b, true)) {
+                    return Some((arg, "positive_regex_else_exit_guard"));
+                }
+            }
+        }
+    }
+    for (sfx, kind) in [(".isdigit()", "positive_numeric_else_exit_guard"), (".isalnum()", "positive_alnum_else_exit_guard")] {
+        if let Some(v_raw) = c.strip_suffix(sfx) {
+            let v = clean_var_ident(v_raw);
+            if !v.is_empty() && v.bytes().all(|b| is_ident_byte(b, false)) {
+                return Some((v, kind));
+            }
+        }
+    }
+    if let Some(in_pos) = c.find(" in ") {
+        if !c.contains(" not in ") {
+            let lhs = clean_var_ident(&c[..in_pos]);
+            if !lhs.is_empty() && lhs.bytes().all(|b| is_ident_byte(b, false)) {
+                return Some((lhs, "positive_allowlist_else_exit_guard"));
+            }
+        }
+    }
+    None
+}
+
+#[cfg(feature = "treesitter")]
+mod ts_compiler {
+    use super::*;
+    use tree_sitter::Node;
+
+    #[derive(Clone, Default)]
+    struct SsaEnv {
+        ver: HashMap<String, u32>,
+        tainted: HashMap<String, bool>,
+    }
+
+    struct CfgBuilderState<'a> {
+        src: &'a [u8],
+        lang: SourceLang,
+        file_path: &'a str,
+        next_ver: HashMap<String, u32>,
+        blocks: Vec<CfgBasicBlock>,
+        phi_nodes: Vec<CfgPhiNode>,
+        dominator_kills: Vec<CfgDominatorGuardKill>,
+        reassignment_kills: usize,
+        functions: Vec<IrFunctionSummary>,
+        recent_err_origins: HashMap<String, String>,
+    }
+
+    #[inline]
+    fn node_text<'a>(node: Node<'_>, src: &'a [u8]) -> &'a str {
+        let sb = node.start_byte();
+        let eb = node.end_byte();
+        if sb <= eb && eb <= src.len() {
+            std::str::from_utf8(&src[sb..eb]).unwrap_or("")
+        } else {
+            ""
+        }
+    }
+
+    #[inline]
+    fn node_start_line(node: Node<'_>) -> usize {
+        node.start_position().row + 1
+    }
+
+    #[inline]
+    fn node_end_line(node: Node<'_>) -> usize {
+        node.end_position().row + 1
+    }
+
+    fn is_function_cst_kind(kind: &str) -> bool {
+        matches!(
+            kind,
+            "function_definition"
+                | "function_declaration"
+                | "method_declaration"
+                | "method_definition"
+                | "arrow_function"
+                | "function_expression"
+                | "generator_function_declaration"
+                | "func_literal"
+                | "lambda"
+                | "lambda_expression"
+                | "anonymous_function"
+                | "anonymous_method_expression"
+                | "local_function_statement"
+                | "constructor_declaration"
+        )
+    }
+
+    fn is_structural_wrapper_cst_kind(kind: &str) -> bool {
+        matches!(
+            kind,
+            "export_statement"
+                | "decorated_definition"
+                | "class_definition"
+                | "class_declaration"
+                | "struct_declaration"
+                | "record_declaration"
+                | "interface_declaration"
+                | "trait_declaration"
+                | "class_body"
+                | "declaration_list"
+                | "namespace_declaration"
+                | "file_scoped_namespace_declaration"
+                | "namespace_definition"
+                | "else_clause"
+                | "block"
+                | "statement_block"
+                | "compound_statement"
+        )
+    }
+
+    fn is_ident_cst_kind(kind: &str) -> bool {
+        matches!(
+            kind,
+            "identifier"
+                | "variable_name"
+                | "shorthand_property_identifier_pattern"
+                | "shorthand_property_identifier"
+                | "property_identifier"
+                | "field_identifier"
+        )
+    }
+
+    fn is_field_access_cst_kind(kind: &str) -> bool {
+        matches!(
+            kind,
+            "attribute"
+                | "member_expression"
+                | "selector_expression"
+                | "field_access"
+                | "member_access_expression"
+                | "member_access"
+        )
+    }
+
+    fn is_call_cst_kind(kind: &str) -> bool {
+        matches!(
+            kind,
+            "call"
+                | "call_expression"
+                | "method_invocation"
+                | "invocation_expression"
+                | "function_call_expression"
+                | "member_call_expression"
+                | "scoped_call_expression"
+                | "object_creation_expression"
+                | "new_expression"
+        )
+    }
+
+    fn is_pure_literal_cst(node: Node<'_>, src: &[u8]) -> bool {
+        let kind = node.kind();
+        if matches!(
+            kind,
+            "integer"
+                | "float"
+                | "number"
+                | "decimal_integer_literal"
+                | "integer_literal"
+                | "real_literal"
+                | "true"
+                | "false"
+                | "boolean"
+                | "null"
+                | "nil"
+                | "none"
+                | "null_literal"
+        ) {
+            return true;
+        }
+        if matches!(
+            kind,
+            "string"
+                | "string_literal"
+                | "interpreted_string_literal"
+                | "raw_string_literal"
+                | "encapsed_string"
+        ) {
+            let mut st = vec![node];
+            while let Some(cur) = st.pop() {
+                if matches!(
+                    cur.kind(),
+                    "interpolation" | "template_substitution" | "variable_name" | "identifier"
+                ) && cur.id() != node.id()
+                {
+                    return false;
+                }
+                let mut wc = cur.walk();
+                if wc.goto_first_child() {
+                    loop {
+                        if st.len() < 256 {
+                            st.push(wc.node());
+                        }
+                        if !wc.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let txt = node_text(node, src);
+            return !txt.contains("${") && !txt.contains("{$");
+        }
+        false
+    }
+
+    fn normalize_field_expr(node: Node<'_>, src: &[u8]) -> Option<String> {
+        let txt = node_text(node, src).trim();
+        for pfx in ["this.", "self.", "$this->", "cls."] {
+            if let Some(rest) = txt.strip_prefix(pfx) {
+                let fld = rest.split(['(', '[', ' ', '\t', '\n']).next().unwrap_or("");
+                if !fld.is_empty() && fld.bytes().all(|b| is_ident_byte(b, false) || b == b'.') {
+                    let norm_pfx = if pfx == "$this->" { "this." } else { pfx };
+                    return Some(format!("{norm_pfx}{fld}"));
+                }
+            }
+        }
+        None
+    }
+
+    fn collect_expr_vars(node: Node<'_>, src: &[u8], out: &mut Vec<String>) {
+        let mut stack = Vec::with_capacity(32);
+        stack.push(node);
+        while let Some(cur) = stack.pop() {
+            let k = cur.kind();
+            if is_field_access_cst_kind(k) {
+                if let Some(fk) = normalize_field_expr(cur, src) {
+                    if !out.contains(&fk) {
+                        out.push(fk);
+                    }
+                    continue;
+                }
+            }
+            if matches!(k, "identifier" | "variable_name") {
+                if let Some(parent) = cur.parent() {
+                    let pk = parent.kind();
+                    if is_call_cst_kind(pk) {
+                        if let Some(fn_child) = parent.child_by_field_name("function").or_else(|| parent.child_by_field_name("name")) {
+                            if fn_child.id() == cur.id() {
+                                continue;
+                            }
+                        }
+                    }
+                }
+                let v = clean_var_ident(node_text(cur, src));
+                if !v.is_empty()
+                    && !matches!(v.as_str(), "this" | "self" | "true" | "false" | "null" | "None" | "nil" | "err")
+                    && !out.contains(&v)
+                {
+                    out.push(v);
+                }
+            }
+            let mut wc = cur.walk();
+            if wc.goto_first_child() {
+                loop {
+                    if stack.len() < 512 {
+                        stack.push(wc.node());
+                    }
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn extract_lhs_bindings(lhs: Node<'_>, src: &[u8], out: &mut Vec<(String, bool, Option<String>)>) {
+        let k = lhs.kind();
+        if is_field_access_cst_kind(k) {
+            if let Some(fk) = normalize_field_expr(lhs, src) {
+                out.push((fk, true, None));
+                return;
+            }
+        }
+        if is_ident_cst_kind(k) {
+            let v = clean_var_ident(node_text(lhs, src));
+            if !v.is_empty() && v != "_" {
+                out.push((v, false, None));
+            }
+            return;
+        }
+        let mut stack = vec![lhs];
+        while let Some(cur) = stack.pop() {
+            let ck = cur.kind();
+            if ck == "pair_pattern" {
+                let prop_opt = cur.child_by_field_name("key").map(|n| clean_var_ident(node_text(n, src)));
+                if let Some(val_n) = cur.child_by_field_name("value") {
+                    let v = clean_var_ident(node_text(val_n, src));
+                    if !v.is_empty() && v != "_" {
+                        out.push((v, false, prop_opt));
+                    }
+                }
+                continue;
+            }
+            if ck == "shorthand_property_identifier_pattern" || ck == "shorthand_property_identifier" {
+                let v = clean_var_ident(node_text(cur, src));
+                if !v.is_empty() {
+                    out.push((v.clone(), false, Some(v)));
+                }
+                continue;
+            }
+            if matches!(ck, "identifier" | "variable_name") {
+                if let Some(p) = cur.parent() {
+                    if p.kind() == "type_annotation" || p.kind() == "predefined_type" || p.kind() == "type_identifier" {
+                        continue;
+                    }
+                }
+                let v = clean_var_ident(node_text(cur, src));
+                if !v.is_empty() && v != "_" {
+                    out.push((v, false, None));
+                }
+                continue;
+            }
+            let mut wc = cur.walk();
+            if wc.goto_first_child() {
+                loop {
+                    if stack.len() < 256 {
+                        stack.push(wc.node());
+                    }
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn parse_call_node(call_n: Node<'_>, src: &[u8]) -> Option<IrCallSite> {
+        if !is_call_cst_kind(call_n.kind()) {
+            return None;
+        }
+        let mut callee_raw = String::new();
+        let mut receiver = None;
+        if let Some(obj_n) = call_n.child_by_field_name("object") {
+            let r_txt = node_text(obj_n, src).trim();
+            if !r_txt.is_empty() {
+                receiver = Some(r_txt.to_string());
+            }
+            if let Some(name_n) = call_n.child_by_field_name("name") {
+                let m_txt = node_text(name_n, src).trim();
+                callee_raw = format!("{r_txt}.{m_txt}");
+            }
+        }
+        if callee_raw.is_empty() {
+            if let Some(fn_n) = call_n
+                .child_by_field_name("function")
+                .or_else(|| call_n.child_by_field_name("name"))
+                .or_else(|| call_n.child_by_field_name("type"))
+            {
+                let f_txt = node_text(fn_n, src).trim();
+                if let Some((rec, meth)) = f_txt.rsplit_once('.') {
+                    receiver = Some(rec.trim().to_string());
+                    callee_raw = format!("{}.{}", rec.trim(), meth.trim());
+                } else if let Some((rec, meth)) = f_txt.rsplit_once("->") {
+                    receiver = Some(rec.trim().to_string());
+                    callee_raw = format!("{}->{}", rec.trim(), meth.trim());
+                } else {
+                    callee_raw = f_txt.to_string();
+                }
+            }
+        }
+        if callee_raw.is_empty() {
+            let full = node_text(call_n, src).trim();
+            callee_raw = full.split(['(', '<', ' ', '\n']).next().unwrap_or("").to_string();
+        }
+        if callee_raw.is_empty() {
+            return None;
+        }
+        let mut generic_type_args = 0usize;
+        let mut arg_vars = Vec::new();
+        let mut wc = call_n.walk();
+        if wc.goto_first_child() {
+            loop {
+                let ch = wc.node();
+                let ck = ch.kind();
+                if matches!(ck, "type_arguments" | "type_argument_list") {
+                    generic_type_args += 1;
+                } else if matches!(ck, "arguments" | "argument_list") {
+                    let mut ac = ch.walk();
+                    if ac.goto_first_child() {
+                        loop {
+                            let arg_n = ac.node();
+                            if arg_n.is_named() {
+                                let mut vs = Vec::new();
+                                collect_expr_vars(arg_n, src, &mut vs);
+                                arg_vars.push(vs);
+                            }
+                            if !ac.goto_next_sibling() {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !wc.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+        Some(IrCallSite {
+            callee: callee_raw,
+            receiver,
+            arg_vars,
+            generic_type_args,
+            line: node_start_line(call_n),
+        })
+    }
+
+    fn collect_calls_in_subtree(node: Node<'_>, src: &[u8], out: &mut Vec<IrCallSite>) {
+        let mut stack = vec![node];
+        while let Some(cur) = stack.pop() {
+            if cur.id() != node.id() && is_function_cst_kind(cur.kind()) {
+                continue;
+            }
+            if is_call_cst_kind(cur.kind()) {
+                if let Some(cs) = parse_call_node(cur, src) {
+                    out.push(cs);
+                }
+            }
+            let mut wc = cur.walk();
+            if wc.goto_first_child() {
+                loop {
+                    if stack.len() < 1024 {
+                        stack.push(wc.node());
+                    }
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    fn subtree_exits_unconditionally(node: Node<'_>, src: &[u8], lang: SourceLang) -> Option<CfgTerminator> {
+        let k = node.kind();
+        if matches!(k, "return_statement" | "yield_statement") {
+            return Some(CfgTerminator::Return);
+        }
+        if matches!(k, "throw_statement" | "raise_statement") {
+            return Some(CfgTerminator::Throw);
+        }
+        if matches!(
+            k,
+            "block"
+                | "statement_block"
+                | "compound_statement"
+                | "consequence"
+                | "else_clause"
+                | "catch_clause"
+                | "except_clause"
+                | "switch_body"
+        ) {
+            let mut last_named = None;
+            let mut wc = node.walk();
+            if wc.goto_first_child() {
+                loop {
+                    let ch = wc.node();
+                    if ch.is_named() && !matches!(ch.kind(), "comment" | "line_comment" | "block_comment") {
+                        last_named = Some(ch);
+                    }
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                }
+            }
+            if let Some(ln) = last_named {
+                return subtree_exits_unconditionally(ln, src, lang);
+            }
+            return None;
+        }
+        if matches!(k, "if_statement" | "if_expression") {
+            let cons = node.child_by_field_name("consequence").or_else(|| node.named_child(1));
+            let alt = node.child_by_field_name("alternative");
+            if let (Some(c_n), Some(a_n)) = (cons, alt) {
+                if let (Some(t1), Some(_t2)) = (
+                    subtree_exits_unconditionally(c_n, src, lang),
+                    subtree_exits_unconditionally(a_n, src, lang),
+                ) {
+                    return Some(t1);
+                }
+            }
+            return None;
+        }
+        classify_exit_statement(node_text(node, src), lang)
+    }
+
+    impl<'a> CfgBuilderState<'a> {
+        fn bump_ssa(&mut self, var: &str, tainted: bool, env: &mut SsaEnv, defs: &mut Vec<(String, u32)>) -> u32 {
+            let nv = self.next_ver.get(var).copied().unwrap_or(0) + 1;
+            self.next_ver.insert(var.to_string(), nv);
+            env.ver.insert(var.to_string(), nv);
+            env.tainted.insert(var.to_string(), tainted);
+            defs.push((var.to_string(), nv));
+            nv
+        }
+
+        fn eval_stmt_sequence(
+            &mut self,
+            container: Node<'_>,
+            env: &mut SsaEnv,
+            fn_end_line: usize,
+            in_branch_depth: usize,
+            fn_sum: &mut Option<IrFunctionSummary>,
+        ) -> CfgTerminator {
+            let mut cur_defs: Vec<(String, u32)> = Vec::new();
+            let mut blk_start = node_start_line(container);
+            let mut last_line = blk_start;
+            let mut wc = container.walk();
+            if !wc.goto_first_child() {
+                return CfgTerminator::Fallthrough;
+            }
+            loop {
+                let stmt = wc.node();
+                if !stmt.is_named() || matches!(stmt.kind(), "comment" | "line_comment" | "block_comment") {
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                    continue;
+                }
+                let sk = stmt.kind();
+                let s_line = node_start_line(stmt);
+                let e_line = node_end_line(stmt);
+                last_line = e_line;
+
+                if is_function_cst_kind(sk) {
+                    self.analyze_function_cst(stmt, env);
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                    continue;
+                }
+
+                if is_structural_wrapper_cst_kind(sk) {
+                    let sub_term = self.eval_stmt_sequence(stmt, env, fn_end_line, in_branch_depth, fn_sum);
+                    if matches!(sub_term, CfgTerminator::Return | CfgTerminator::Throw | CfgTerminator::ProcessExit) {
+                        return sub_term;
+                    }
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                    continue;
+                }
+
+                if matches!(sk, "if_statement" | "if_expression") {
+                    let head_bid = self.blocks.len();
+                    self.blocks.push(CfgBasicBlock {
+                        block_id: head_bid,
+                        start_line: blk_start.min(s_line),
+                        end_line: s_line,
+                        terminator: CfgTerminator::BranchExit,
+                        succs: Vec::new(),
+                        ssa_defs: std::mem::take(&mut cur_defs),
+                        phi_nodes: Vec::new(),
+                    });
+
+                    let cond_txt = if let Some(cn) = stmt.child_by_field_name("condition") {
+                        let init_txt = stmt
+                            .child_by_field_name("initializer")
+                            .map(|in_n| node_text(in_n, self.src).trim())
+                            .unwrap_or("");
+                        let c_t = node_text(cn, self.src).trim();
+                        if !init_txt.is_empty() {
+                            format!("{init_txt}; {c_t}")
+                        } else {
+                            c_t.to_string()
+                        }
+                    } else {
+                        let full_if = node_text(stmt, self.src);
+                        full_if.lines().next().unwrap_or("").trim_start_matches("if").trim().to_string()
+                    };
+
+                    let cons_opt = stmt.child_by_field_name("consequence").or_else(|| {
+                        let mut c_cur = stmt.walk();
+                        if c_cur.goto_first_child() {
+                            loop {
+                                let n_i = c_cur.node();
+                                if matches!(n_i.kind(), "block" | "statement_block" | "compound_statement") {
+                                    return Some(n_i);
+                                }
+                                if !c_cur.goto_next_sibling() {
+                                    break;
+                                }
+                            }
+                        }
+                        None
+                    });
+                    let alt_opt = stmt.child_by_field_name("alternative").or_else(|| {
+                        let mut a_cur = stmt.walk();
+                        if a_cur.goto_first_child() {
+                            loop {
+                                let n_i = a_cur.node();
+                                if matches!(n_i.kind(), "else_clause" | "elif_clause") {
+                                    return Some(n_i);
+                                }
+                                if !a_cur.goto_next_sibling() {
+                                    break;
+                                }
+                            }
+                        }
+                        None
+                    });
+
+                    let env_before = env.clone();
+                    let mut env_then = env_before.clone();
+                    let then_first_bid = self.blocks.len();
+                    let then_term = if let Some(cons_n) = cons_opt {
+                        let sub_t = subtree_exits_unconditionally(cons_n, self.src, self.lang);
+                        let seq_t = self.eval_stmt_sequence(cons_n, &mut env_then, fn_end_line, in_branch_depth + 1, fn_sum);
+                        sub_t.unwrap_or(seq_t)
+                    } else {
+                        subtree_exits_unconditionally(stmt, self.src, self.lang).unwrap_or(CfgTerminator::Fallthrough)
+                    };
+                    if then_first_bid < self.blocks.len() {
+                        self.blocks[head_bid].succs.push(then_first_bid);
+                    }
+
+                    let mut env_else = env_before.clone();
+                    let has_else = alt_opt.is_some();
+                    let else_first_bid = self.blocks.len();
+                    let else_term = if let Some(alt_n) = alt_opt {
+                        let sub_e = subtree_exits_unconditionally(alt_n, self.src, self.lang);
+                        let seq_e = self.eval_stmt_sequence(alt_n, &mut env_else, fn_end_line, in_branch_depth + 1, fn_sum);
+                        sub_e.unwrap_or(seq_e)
+                    } else {
+                        CfgTerminator::Fallthrough
+                    };
+                    if has_else && else_first_bid < self.blocks.len() {
+                        self.blocks[head_bid].succs.push(else_first_bid);
+                    }
+
+                    let then_exits = matches!(then_term, CfgTerminator::Return | CfgTerminator::Throw | CfgTerminator::ProcessExit);
+                    let else_exits = has_else
+                        && matches!(else_term, CfgTerminator::Return | CfgTerminator::Throw | CfgTerminator::ProcessExit);
+
+                    if in_branch_depth == 0 && then_exits && !has_else {
+                        if let Some((g_var, g_kind)) =
+                            extract_guard_var_from_condition(&cond_txt, self.lang, &self.recent_err_origins)
+                        {
+                            if e_line + 1 <= fn_end_line {
+                                self.dominator_kills.push(CfgDominatorGuardKill {
+                                    var_name: g_var.clone(),
+                                    guard_line: s_line,
+                                    effective_from_line: e_line + 1,
+                                    scope_end_line: fn_end_line,
+                                    guard_kind: g_kind,
+                                });
+                                env_else.tainted.insert(g_var, false);
+                            }
+                        }
+                    } else if in_branch_depth == 0 && else_exits && !then_exits {
+                        if let Some((g_var, g_kind)) = extract_positive_guard_var_from_condition(&cond_txt) {
+                            if e_line + 1 <= fn_end_line {
+                                self.dominator_kills.push(CfgDominatorGuardKill {
+                                    var_name: g_var.clone(),
+                                    guard_line: s_line,
+                                    effective_from_line: e_line + 1,
+                                    scope_end_line: fn_end_line,
+                                    guard_kind: g_kind,
+                                });
+                                env_then.tainted.insert(g_var, false);
+                            }
+                        }
+                    }
+
+                    if then_exits && else_exits {
+                        return CfgTerminator::Return;
+                    } else if then_exits {
+                        *env = env_else;
+                    } else if else_exits {
+                        *env = env_then;
+                    } else {
+                        let join_ln = e_line + 1;
+                        let mut join_phis = Vec::new();
+                        let mut all_vars: HashSet<String> = env_then.ver.keys().cloned().collect();
+                        for k in env_else.ver.keys() {
+                            all_vars.insert(k.clone());
+                        }
+                        let mut sorted_vars: Vec<String> = all_vars.into_iter().collect();
+                        sorted_vars.sort();
+                        for v_name in sorted_vars {
+                            let vt = env_then.ver.get(&v_name).copied().unwrap_or(0);
+                            let ve = env_else.ver.get(&v_name).copied().unwrap_or(0);
+                            let tt = env_then.tainted.get(&v_name).copied().unwrap_or(false);
+                            let te = env_else.tainted.get(&v_name).copied().unwrap_or(false);
+                            if vt != ve && (vt > 0 || ve > 0) {
+                                let nv = self.next_ver.get(&v_name).copied().unwrap_or(0) + 1;
+                                self.next_ver.insert(v_name.clone(), nv);
+                                let may_t = tt || te;
+                                env.ver.insert(v_name.clone(), nv);
+                                env.tainted.insert(v_name.clone(), may_t);
+                                let phi = CfgPhiNode {
+                                    var_name: v_name.clone(),
+                                    dst_version: nv,
+                                    incoming_versions: vec![vt, ve],
+                                    may_tainted: may_t,
+                                    join_line: join_ln,
+                                };
+                                self.phi_nodes.push(phi.clone());
+                                join_phis.push(phi);
+                                let was_t = env_before.tainted.get(&v_name).copied().unwrap_or(false);
+                                if in_branch_depth == 0 && has_else && was_t && !may_t && join_ln <= fn_end_line {
+                                    self.reassignment_kills += 1;
+                                    self.dominator_kills.push(CfgDominatorGuardKill {
+                                        var_name: v_name,
+                                        guard_line: e_line,
+                                        effective_from_line: join_ln,
+                                        scope_end_line: fn_end_line,
+                                        guard_kind: "ssa_phi_both_branches_clean",
+                                    });
+                                }
+                            } else {
+                                if vt > 0 {
+                                    env.ver.insert(v_name.clone(), vt);
+                                }
+                                env.tainted.insert(v_name, tt || te);
+                            }
+                        }
+                        if !join_phis.is_empty() {
+                            let join_bid = self.blocks.len();
+                            if !has_else {
+                                self.blocks[head_bid].succs.push(join_bid);
+                            }
+                            self.blocks.push(CfgBasicBlock {
+                                block_id: join_bid,
+                                start_line: join_ln.min(fn_end_line),
+                                end_line: join_ln.min(fn_end_line),
+                                terminator: CfgTerminator::Fallthrough,
+                                succs: Vec::new(),
+                                ssa_defs: Vec::new(),
+                                phi_nodes: join_phis,
+                            });
+                        }
+                    }
+                    blk_start = e_line + 1;
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                    continue;
+                }
+
+                if sk == "try_statement" {
+                    let try_txt = node_text(stmt, self.src);
+                    let mut all_catches_exit = false;
+                    let mut saw_catch = false;
+                    let mut tc = stmt.walk();
+                    if tc.goto_first_child() {
+                        loop {
+                            let cn = tc.node();
+                            if matches!(cn.kind(), "catch_clause" | "except_clause") {
+                                saw_catch = true;
+                                if subtree_exits_unconditionally(cn, self.src, self.lang).is_some() {
+                                    all_catches_exit = true;
+                                } else {
+                                    all_catches_exit = false;
+                                    break;
+                                }
+                            }
+                            if !tc.goto_next_sibling() {
+                                break;
+                            }
+                        }
+                    }
+                    if in_branch_depth == 0 && saw_catch && all_catches_exit {
+                        for parse_fn in [
+                            "Integer.parseInt(",
+                            "Long.parseLong(",
+                            "UUID.fromString(",
+                            "int.Parse(",
+                            "Guid.Parse(",
+                            "int(",
+                            "uuid.UUID(",
+                        ] {
+                            if let Some(pos) = try_txt.find(parse_fn) {
+                                let after = &try_txt[pos + parse_fn.len()..];
+                                if let Some(rp) = after.find([',', ')']) {
+                                    let arg = clean_var_ident(&after[..rp]);
+                                    if !arg.is_empty() && arg.bytes().all(|b| is_ident_byte(b, false)) && e_line + 1 <= fn_end_line {
+                                        self.dominator_kills.push(CfgDominatorGuardKill {
+                                            var_name: arg.clone(),
+                                            guard_line: s_line,
+                                            effective_from_line: e_line + 1,
+                                            scope_end_line: fn_end_line,
+                                            guard_kind: "try_catch_type_parse_guard",
+                                        });
+                                        env.tainted.insert(arg, false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                self.extract_stmt_assigns_and_calls(stmt, env, &mut cur_defs, fn_end_line, in_branch_depth, fn_sum);
+
+                if let Some(term) = subtree_exits_unconditionally(stmt, self.src, self.lang) {
+                    if term == CfgTerminator::Return {
+                        if let Some(fs) = fn_sum.as_mut() {
+                            let mut r_vars = Vec::new();
+                            collect_expr_vars(stmt, self.src, &mut r_vars);
+                            for rv in r_vars {
+                                if !fs.return_vars.contains(&rv) {
+                                    fs.return_vars.push(rv);
+                                }
+                            }
+                            let mut r_calls = Vec::new();
+                            collect_calls_in_subtree(stmt, self.src, &mut r_calls);
+                            for rc in r_calls {
+                                let flat_args: Vec<String> = rc.arg_vars.into_iter().flatten().collect();
+                                fs.return_calls.push((rc.callee, flat_args));
+                            }
+                            if is_taint_source_expr_text(node_text(stmt, self.src)) {
+                                fs.returns_taint_source = true;
+                            }
+                        }
+                    }
+                    let bid = self.blocks.len();
+                    self.blocks.push(CfgBasicBlock {
+                        block_id: bid,
+                        start_line: blk_start.min(s_line),
+                        end_line: e_line,
+                        terminator: term.clone(),
+                        succs: Vec::new(),
+                        ssa_defs: std::mem::take(&mut cur_defs),
+                        phi_nodes: Vec::new(),
+                    });
+                    return term;
+                }
+
+                if !wc.goto_next_sibling() {
+                    break;
+                }
+            }
+
+            if !cur_defs.is_empty() || self.blocks.is_empty() {
+                let bid = self.blocks.len();
+                self.blocks.push(CfgBasicBlock {
+                    block_id: bid,
+                    start_line: blk_start.min(last_line.max(1)),
+                    end_line: last_line.max(blk_start),
+                    terminator: CfgTerminator::Fallthrough,
+                    succs: Vec::new(),
+                    ssa_defs: cur_defs,
+                    phi_nodes: Vec::new(),
+                });
+            }
+            CfgTerminator::Fallthrough
+        }
+
+        fn extract_stmt_assigns_and_calls(
+            &mut self,
+            stmt: Node<'_>,
+            env: &mut SsaEnv,
+            cur_defs: &mut Vec<(String, u32)>,
+            fn_end_line: usize,
+            in_branch_depth: usize,
+            fn_sum: &mut Option<IrFunctionSummary>,
+        ) {
+            let mut calls = Vec::new();
+            collect_calls_in_subtree(stmt, self.src, &mut calls);
+            if let Some(fs) = fn_sum.as_mut() {
+                for cs in &calls {
+                    fs.calls.push(cs.clone());
+                }
+            }
+
+            let mut stack = vec![stmt];
+            while let Some(cur) = stack.pop() {
+                if cur.id() != stmt.id() && is_function_cst_kind(cur.kind()) {
+                    self.analyze_function_cst(cur, env);
+                    continue;
+                }
+                if cur.id() != stmt.id() && matches!(cur.kind(), "if_statement" | "if_expression") {
+                    continue;
+                }
+                let ck = cur.kind();
+                let is_assign = matches!(
+                    ck,
+                    "assignment"
+                        | "assignment_expression"
+                        | "variable_declarator"
+                        | "short_var_declaration"
+                        | "var_spec"
+                        | "augmented_assignment"
+                        | "property_declaration"
+                );
+                if is_assign {
+                    let lhs_opt = cur
+                        .child_by_field_name("left")
+                        .or_else(|| cur.child_by_field_name("name"))
+                        .or_else(|| cur.named_child(0));
+                    let rhs_opt = cur
+                        .child_by_field_name("right")
+                        .or_else(|| cur.child_by_field_name("value"))
+                        .or_else(|| {
+                            if cur.named_child_count() >= 2 {
+                                cur.named_child(cur.named_child_count() - 1)
+                            } else {
+                                None
+                            }
+                        });
+                    if let Some(lhs_n) = lhs_opt {
+                        let mut lhs_bindings = Vec::new();
+                        extract_lhs_bindings(lhs_n, self.src, &mut lhs_bindings);
+                        let (rhs_tainted, rhs_clean_kill, parse_arg_opt) = if let Some(rhs_n) = rhs_opt {
+                            let r_txt = node_text(rhs_n, self.src);
+                            let r_low = r_txt.to_ascii_lowercase();
+                            let pure_lit = is_pure_literal_cst(rhs_n, self.src);
+                            let mut r_calls = Vec::new();
+                            collect_calls_in_subtree(rhs_n, self.src, &mut r_calls);
+                            let any_san = r_calls
+                                .iter()
+                                .any(|c| is_sanitizer_call_name(&c.callee.to_ascii_lowercase(), &r_low));
+                            let mut r_vars = Vec::new();
+                            collect_expr_vars(rhs_n, self.src, &mut r_vars);
+                            let any_var_tainted = r_vars.iter().any(|v| env.tainted.get(v).copied().unwrap_or(false));
+                            let is_src = is_taint_source_expr_text(r_txt);
+                            let tainted = !pure_lit && !any_san && (is_src || any_var_tainted);
+                            let clean_kill = ck != "augmented_assignment" && (pure_lit || any_san);
+                            let parse_arg = if any_san {
+                                r_calls.first().and_then(|c| c.arg_vars.first()).and_then(|v| v.first()).cloned()
+                            } else {
+                                None
+                            };
+                            (tainted, clean_kill, parse_arg)
+                        } else {
+                            (false, false, None)
+                        };
+
+                        if lhs_bindings.len() == 2 {
+                            if let Some(orig_arg) = parse_arg_opt {
+                                let err_var = &lhs_bindings[1].0;
+                                self.recent_err_origins.insert(err_var.clone(), orig_arg);
+                            }
+                        }
+
+                        let ln = node_start_line(cur);
+                        for (v_name, _is_fld, _destruct) in lhs_bindings {
+                            let prev_ver = self.next_ver.get(&v_name).copied().unwrap_or(0);
+                            self.bump_ssa(&v_name, rhs_tainted, env, cur_defs);
+                            if in_branch_depth == 0 && prev_ver >= 1 && rhs_clean_kill && ln + 1 <= fn_end_line {
+                                self.reassignment_kills += 1;
+                                self.dominator_kills.push(CfgDominatorGuardKill {
+                                    var_name: v_name,
+                                    guard_line: ln,
+                                    effective_from_line: ln + 1,
+                                    scope_end_line: fn_end_line,
+                                    guard_kind: "ssa_reassignment_kill",
+                                });
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let mut wc = cur.walk();
+                if wc.goto_first_child() {
+                    loop {
+                        if stack.len() < 512 {
+                            stack.push(wc.node());
+                        }
+                        if !wc.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        fn analyze_function_cst(&mut self, fn_node: Node<'_>, outer_env: &SsaEnv) {
+            let start_line = node_start_line(fn_node);
+            let end_line = node_end_line(fn_node);
+            let fn_name = fn_node
+                .child_by_field_name("name")
+                .map(|n| node_text(n, self.src).trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("anon_fn_L{start_line}"));
+
+            let mut params = Vec::new();
+            if let Some(p_node) = fn_node.child_by_field_name("parameters").or_else(|| fn_node.child_by_field_name("parameter")) {
+                let mut p_idx = 0usize;
+                let mut pc = p_node.walk();
+                if pc.goto_first_child() {
+                    loop {
+                        let pn = pc.node();
+                        if pn.is_named() && !matches!(pn.kind(), "comment" | "type_annotation") {
+                            let mut binds = Vec::new();
+                            extract_lhs_bindings(pn, self.src, &mut binds);
+                            for (b_name, _, destruct) in binds {
+                                if !matches!(b_name.as_str(), "self" | "cls" | "this") {
+                                    params.push(IrParam {
+                                        name: b_name,
+                                        index: p_idx,
+                                        destructured_from: destruct,
+                                        line: node_start_line(pn),
+                                    });
+                                }
+                            }
+                            p_idx += 1;
+                        }
+                        if !pc.goto_next_sibling() {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let mut fn_env = outer_env.clone();
+            let mut param_defs = Vec::new();
+            for p in &params {
+                self.bump_ssa(&p.name, true, &mut fn_env, &mut param_defs);
+            }
+
+            let mut fn_sum = Some(IrFunctionSummary {
+                file_path: self.file_path.to_string(),
+                fn_name,
+                start_line,
+                end_line,
+                params: params.clone(),
+                calls: Vec::new(),
+                return_vars: Vec::new(),
+                return_calls: Vec::new(),
+                param_to_return_mask: 0,
+                sanitized_param_mask: 0,
+                sink_param_mask: 0,
+                returns_taint_source: false,
+                scc_id: 0,
+            });
+
+            if let Some(body_n) = fn_node.child_by_field_name("body") {
+                if matches!(
+                    body_n.kind(),
+                    "block" | "statement_block" | "compound_statement" | "declaration_list"
+                ) {
+                    let _ = self.eval_stmt_sequence(body_n, &mut fn_env, end_line, 0, &mut fn_sum);
+                } else {
+                    let mut r_vars = Vec::new();
+                    collect_expr_vars(body_n, self.src, &mut r_vars);
+                    if let Some(fs) = fn_sum.as_mut() {
+                        fs.return_vars = r_vars;
+                        if is_taint_source_expr_text(node_text(body_n, self.src)) {
+                            fs.returns_taint_source = true;
+                        }
+                        collect_calls_in_subtree(body_n, self.src, &mut fs.calls);
+                    }
+                }
+            }
+
+            if let Some(mut fs) = fn_sum {
+                for p in &fs.params {
+                    if p.index >= 31 {
+                        continue;
+                    }
+                    let bit = 1u32 << p.index;
+                    let killed_at_end = is_var_killed_by_dominator_guard(&self.dominator_kills, &p.name, end_line, p.line)
+                        || !fn_env.tainted.get(&p.name).copied().unwrap_or(true);
+                    if killed_at_end {
+                        fs.sanitized_param_mask |= bit;
+                    } else if fs.return_vars.iter().any(|rv| rv == &p.name) {
+                        fs.param_to_return_mask |= bit;
+                    }
+                    for cs in &fs.calls {
+                        let c_low = cs.callee.to_ascii_lowercase();
+                        if is_security_sink_callee(&c_low)
+                            && cs.arg_vars.iter().any(|av| av.iter().any(|v| v == &p.name))
+                            && !is_var_killed_by_dominator_guard(&self.dominator_kills, &p.name, cs.line, p.line)
+                        {
+                            fs.sink_param_mask |= bit;
+                        }
+                    }
+                }
+                self.functions.push(fs);
+            }
+        }
+    }
+
+    pub fn analyze_with_treesitter(
+        raw_src: &str,
+        lang: SourceLang,
+        file_path: &str,
+    ) -> Option<FileAstCfgSsaSummary> {
+        let mut parser = build_ts_parser_for_lang(lang, file_path, raw_src)?;
+        let tree = parser.parse(raw_src, None)?;
+        let (normalized_source, generic_calls_stripped, ast_node_count, ast_error_nodes) =
+            strip_generics_via_treesitter(raw_src, lang, &tree);
+
+        let total_lines = raw_src.lines().count().max(1);
+        let mut state = CfgBuilderState {
+            src: raw_src.as_bytes(),
+            lang,
+            file_path,
+            next_ver: HashMap::new(),
+            blocks: Vec::new(),
+            phi_nodes: Vec::new(),
+            dominator_kills: Vec::new(),
+            reassignment_kills: 0,
+            functions: Vec::new(),
+            recent_err_origins: HashMap::new(),
+        };
+        let mut root_env = SsaEnv::default();
+        let _ = state.eval_stmt_sequence(tree.root_node(), &mut root_env, total_lines, 0, &mut None);
+
+        for i in 0..state.blocks.len() {
+            if state.blocks[i].succs.is_empty()
+                && matches!(state.blocks[i].terminator, CfgTerminator::Fallthrough | CfgTerminator::BranchExit)
+                && i + 1 < state.blocks.len()
+            {
+                state.blocks[i].succs.push(i + 1);
+            }
+        }
+
+        Some(FileAstCfgSsaSummary {
+            normalized_source,
+            generic_calls_stripped,
+            ast_node_count,
+            ast_error_nodes,
+            parser_engine: "tree-sitter-cst-v1",
+            blocks: state.blocks,
+            phi_nodes: state.phi_nodes,
+            ssa_max_versions: state.next_ver,
+            dominator_kills: state.dominator_kills,
+            ssa_reassignment_kills: state.reassignment_kills,
+            functions: state.functions,
+        })
+    }
+}
+
+/// Iterative Tarjan's Strongly Connected Components (`O(V + E)`), returning SCCs in
+/// reverse topological order (leaf callees first, callers after).
+pub fn compute_tarjan_sccs(num_nodes: usize, adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut index = 0usize;
+    let mut indices = vec![usize::MAX; num_nodes];
+    let mut lowlink = vec![usize::MAX; num_nodes];
+    let mut on_stack = vec![false; num_nodes];
+    let mut tarjan_stack: Vec<usize> = Vec::new();
+    let mut sccs: Vec<Vec<usize>> = Vec::new();
+
+    for start in 0..num_nodes {
+        if indices[start] != usize::MAX {
+            continue;
+        }
+        let mut dfs_stack: Vec<(usize, usize)> = vec![(start, 0)];
+        indices[start] = index;
+        lowlink[start] = index;
+        index += 1;
+        tarjan_stack.push(start);
+        on_stack[start] = true;
+
+        while let Some((v, edge_idx)) = dfs_stack.pop() {
+            let neighbors = adj.get(v).map(|x| x.as_slice()).unwrap_or(&[]);
+            if edge_idx < neighbors.len() {
+                dfs_stack.push((v, edge_idx + 1));
+                let w = neighbors[edge_idx];
+                if w >= num_nodes {
+                    continue;
+                }
+                if indices[w] == usize::MAX {
+                    indices[w] = index;
+                    lowlink[w] = index;
+                    index += 1;
+                    tarjan_stack.push(w);
+                    on_stack[w] = true;
+                    dfs_stack.push((w, 0));
+                } else if on_stack[w] && indices[w] < lowlink[v] {
+                    lowlink[v] = indices[w];
+                }
+            } else {
+                if let Some(&(parent, _)) = dfs_stack.last() {
+                    if lowlink[v] < lowlink[parent] {
+                        lowlink[parent] = lowlink[v];
+                    }
+                }
+                if lowlink[v] == indices[v] {
+                    let mut comp = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        on_stack[w] = false;
+                        comp.push(w);
+                        if w == v {
+                            break;
+                        }
+                    }
+                    sccs.push(comp);
+                }
+            }
+        }
+    }
+    sccs
+}
+
+fn solve_interproc_function_summaries(summaries: &mut [IrFunctionSummary]) -> (usize, usize) {
+    let n = summaries.len();
+    if n == 0 {
+        return (0, 0);
+    }
+    let mut name_to_indices: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, fs) in summaries.iter().enumerate() {
+        let short = fs.fn_name.rsplit(['.', ':']).next().unwrap_or(&fs.fn_name).to_string();
+        name_to_indices.entry(short).or_default().push(idx);
+    }
+
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (caller_idx, fs) in summaries.iter().enumerate() {
+        for cs in &fs.calls {
+            let short = cs.callee.rsplit(['.', ':']).next().unwrap_or(&cs.callee);
+            if let Some(targets) = name_to_indices.get(short) {
+                for &callee_idx in targets {
+                    if !adj[caller_idx].contains(&callee_idx) {
+                        adj[caller_idx].push(callee_idx);
+                    }
+                }
+            }
+        }
+    }
+
+    let sccs = compute_tarjan_sccs(n, &adj);
+    let mut interproc_flows = 0usize;
+    for (scc_id, comp) in sccs.iter().enumerate() {
+        for &idx in comp {
+            summaries[idx].scc_id = scc_id;
+        }
+        let max_iters = comp.len().clamp(1, 6);
+        for _ in 0..max_iters {
+            let mut changed = false;
+            for &idx in comp {
+                let params_snap = summaries[idx].params.clone();
+                let calls_snap = summaries[idx].calls.clone();
+                let ret_calls_snap = summaries[idx].return_calls.clone();
+                let mut new_sink_mask = summaries[idx].sink_param_mask;
+                let mut new_ret_mask = summaries[idx].param_to_return_mask;
+                let mut new_ret_src = summaries[idx].returns_taint_source;
+
+                for cs in &calls_snap {
+                    let short = cs.callee.rsplit(['.', ':']).next().unwrap_or(&cs.callee);
+                    let Some(targets) = name_to_indices.get(short) else {
+                        continue;
+                    };
+                    for &t_idx in targets {
+                        if t_idx == idx {
+                            continue;
+                        }
+                        let callee_sink = summaries[t_idx].sink_param_mask;
+                        for (arg_i, arg_vs) in cs.arg_vars.iter().enumerate() {
+                            if arg_i < 31 && (callee_sink & (1u32 << arg_i)) != 0 {
+                                for p in &params_snap {
+                                    if p.index < 31
+                                        && (summaries[idx].sanitized_param_mask & (1u32 << p.index)) == 0
+                                        && arg_vs.iter().any(|v| v == &p.name)
+                                    {
+                                        new_sink_mask |= 1u32 << p.index;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                for (rc_name, rc_args) in &ret_calls_snap {
+                    let short = rc_name.rsplit(['.', ':']).next().unwrap_or(rc_name);
+                    let Some(targets) = name_to_indices.get(short) else {
+                        continue;
+                    };
+                    for &t_idx in targets {
+                        if summaries[t_idx].returns_taint_source {
+                            new_ret_src = true;
+                        }
+                        if summaries[t_idx].param_to_return_mask != 0 {
+                            for p in &params_snap {
+                                if p.index < 31
+                                    && (summaries[idx].sanitized_param_mask & (1u32 << p.index)) == 0
+                                    && rc_args.iter().any(|v| v == &p.name)
+                                {
+                                    new_ret_mask |= 1u32 << p.index;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if new_sink_mask != summaries[idx].sink_param_mask
+                    || new_ret_mask != summaries[idx].param_to_return_mask
+                    || new_ret_src != summaries[idx].returns_taint_source
+                {
+                    summaries[idx].sink_param_mask = new_sink_mask;
+                    summaries[idx].param_to_return_mask = new_ret_mask;
+                    summaries[idx].returns_taint_source = new_ret_src;
+                    interproc_flows += 1;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+    (sccs.len(), interproc_flows)
+}
+
+fn fallback_analyze_lexical_cfg_ssa(raw_src: &str, lang: SourceLang) -> FileAstCfgSsaSummary {
+    let cleaned_bytes = strip_comments_for_lang(raw_src.as_bytes(), lang);
+    let cleaned = String::from_utf8(cleaned_bytes).unwrap_or_else(|_| raw_src.to_string());
+    let (normalized_source, generic_calls_stripped) = normalize_generic_type_args_for_ast(&cleaned, lang);
+    let lines: Vec<&str> = normalized_source.lines().collect();
+    let total_lines = lines.len().max(1);
+    let mut blocks = Vec::new();
+    let mut ssa_versions: HashMap<String, u32> = HashMap::new();
+    let mut dominator_kills = Vec::new();
+    let recent_err_origins: HashMap<String, String> = HashMap::new();
+
+    for (idx, &raw_ln) in lines.iter().enumerate() {
+        let lineno = idx + 1;
+        let trimmed = raw_ln.trim();
+        if trimmed.starts_with("if ") || trimmed.starts_with("if(") {
+            let cond = trimmed.trim_start_matches("if").trim();
+            if let Some((gv, gk)) = extract_guard_var_from_condition(cond, lang, &recent_err_origins) {
+                if trimmed.contains("return") || trimmed.contains("throw ") || trimmed.contains("raise ") {
+                    dominator_kills.push(CfgDominatorGuardKill {
+                        var_name: gv,
+                        guard_line: lineno,
+                        effective_from_line: lineno + 1,
+                        scope_end_line: total_lines,
+                        guard_kind: gk,
+                    });
+                }
+            }
+        }
+        if let Some(eq_p) = trimmed.find('=') {
+            if eq_p > 0 && !trimmed[..eq_p].ends_with(['!', '<', '>', '=']) {
+                let lhs = clean_var_ident(trimmed[..eq_p].split_whitespace().last().unwrap_or(""));
+                if !lhs.is_empty() && lhs.bytes().all(|b| is_ident_byte(b, false)) {
+                    let nv = ssa_versions.get(&lhs).copied().unwrap_or(0) + 1;
+                    ssa_versions.insert(lhs, nv);
+                }
+            }
+        }
+    }
+    blocks.push(CfgBasicBlock {
+        block_id: 0,
+        start_line: 1,
+        end_line: total_lines,
+        terminator: CfgTerminator::Fallthrough,
+        succs: Vec::new(),
+        ssa_defs: Vec::new(),
+        phi_nodes: Vec::new(),
+    });
+    let line_cnt = lines.len();
+    drop(lines);
+    FileAstCfgSsaSummary {
+        normalized_source,
+        generic_calls_stripped,
+        ast_node_count: line_cnt,
+        ast_error_nodes: 0,
+        parser_engine: "lexical-fallback",
+        blocks,
+        phi_nodes: Vec::new(),
+        ssa_max_versions: ssa_versions,
+        dominator_kills,
+        ssa_reassignment_kills: 0,
+        functions: Vec::new(),
+    }
+}
+
+pub fn analyze_file_ast_cfg_ssa_with_path(
+    raw_src: &str,
+    lang: SourceLang,
+    file_path: &str,
+) -> FileAstCfgSsaSummary {
+    if matches!(
+        lang,
+        SourceLang::Rust | SourceLang::Kotlin | SourceLang::Ruby | SourceLang::CCpp
+    ) {
+        return crate::rust_sast_4lang_cst_ssa::analyze_4lang_cst_cfg_ssa(raw_src, lang, file_path);
+    }
+    #[cfg(feature = "treesitter")]
+    {
+        if let Some(ts_sum) = ts_compiler::analyze_with_treesitter(raw_src, lang, file_path) {
+            return ts_sum;
+        }
+    }
+    let _ = file_path;
+    fallback_analyze_lexical_cfg_ssa(raw_src, lang)
+}
+
+pub fn analyze_file_ast_cfg_ssa(raw_src: &str, lang: SourceLang) -> FileAstCfgSsaSummary {
+    analyze_file_ast_cfg_ssa_with_path(raw_src, lang, "")
+}
+
+#[inline]
+pub fn is_var_killed_by_dominator_guard(
+    kills: &[CfgDominatorGuardKill],
+    var_name: &str,
+    stmt_line: usize,
+    last_taint_assign_line: usize,
+) -> bool {
+    let vn = var_name.trim().trim_start_matches('$');
+    kills.iter().any(|k| {
+        k.var_name.trim().trim_start_matches('$') == vn
+            && stmt_line >= k.effective_from_line
+            && stmt_line <= k.scope_end_line
+            && k.guard_line >= last_taint_assign_line
+    })
+}
+
+pub fn analyze_ast_cfg_ssa_json(raw_json: &str) -> String {
+    let Some((root, _)) = parse_j_val(raw_json.as_bytes(), 0, 0) else {
+        return "{\"abi\":1000,\"ast_engine\":\"tree-sitter-cst-v1\",\"files\":[]}".to_string();
+    };
+    let arr_opt = match &root {
+        JsonVal::Arr(a) => Some(a.as_slice()),
+        JsonVal::Obj(_) => root.get("files").and_then(|v| v.as_arr()),
+        _ => None,
+    };
+    let Some(items) = arr_opt else {
+        return "{\"abi\":1000,\"ast_engine\":\"tree-sitter-cst-v1\",\"files\":[]}".to_string();
+    };
+
+    let mut per_file: Vec<(String, FileAstCfgSsaSummary)> = Vec::new();
+    let mut all_fns: Vec<IrFunctionSummary> = Vec::new();
+    for item in items {
+        let Some(path) = item.get("path").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(content) = item.get("content").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+        let lang = match ext.as_str() {
+            "py" => SourceLang::Python,
+            "js" | "jsx" | "mjs" | "cjs" | "ts" | "tsx" => SourceLang::JsTs,
+            "go" => SourceLang::Go,
+            "java" => SourceLang::Java,
+            "php" => SourceLang::Php,
+            "cs" => SourceLang::CSharp,
+            "rs" => SourceLang::Rust,
+            "kt" | "kts" => SourceLang::Kotlin,
+            "rb" => SourceLang::Ruby,
+            "c" | "cc" | "cpp" | "cxx" | "h" | "hpp" => SourceLang::CCpp,
+            _ => continue,
+        };
+        let sum = analyze_file_ast_cfg_ssa_with_path(content, lang, path);
+        for fs in &sum.functions {
+            all_fns.push(fs.clone());
+        }
+        per_file.push((path.to_string(), sum));
+    }
+
+    let (scc_count, interproc_flows) = solve_interproc_function_summaries(&mut all_fns);
+    let mut guarded_vars_set: HashSet<String> = HashSet::new();
+    let engine_name = per_file
+        .first()
+        .map(|(_, s)| s.parser_engine)
+        .unwrap_or(if cfg!(feature = "treesitter") { "tree-sitter-cst-v1" } else { "lexical-fallback" });
+
+    let mut out = String::from("{\"abi\":1000,\"ast_engine\":\"");
+    json_escape_into(&mut out, engine_name);
+    out.push_str("\",\"tarjan_scc_count\":");
+    out.push_str(&scc_count.to_string());
+    out.push_str(",\"interproc_propagations\":");
+    out.push_str(&interproc_flows.to_string());
+    out.push_str(",\"files\":[");
+    for (idx, (path, sum)) in per_file.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        for k in &sum.dominator_kills {
+            guarded_vars_set.insert(format!("{}:{}", path, k.var_name));
+        }
+        out.push_str("{\"path\":\"");
+        json_escape_into(&mut out, path);
+        out.push_str("\",\"parser\":\"");
+        json_escape_into(&mut out, sum.parser_engine);
+        out.push_str("\",\"ast_nodes\":");
+        out.push_str(&sum.ast_node_count.to_string());
+        out.push_str(",\"ast_error_nodes\":");
+        out.push_str(&sum.ast_error_nodes.to_string());
+        out.push_str(",\"basic_blocks\":");
+        out.push_str(&sum.blocks.len().to_string());
+        out.push_str(",\"phi_nodes\":");
+        out.push_str(&sum.phi_nodes.len().to_string());
+        out.push_str(",\"generic_calls_stripped\":");
+        out.push_str(&sum.generic_calls_stripped.to_string());
+        out.push_str(",\"ssa_variables\":");
+        out.push_str(&sum.ssa_max_versions.len().to_string());
+        out.push_str(",\"ssa_reassignment_kills\":");
+        out.push_str(&sum.ssa_reassignment_kills.to_string());
+        out.push_str(",\"functions_extracted\":");
+        out.push_str(&sum.functions.len().to_string());
+        out.push_str(",\"dominator_guard_kills\":[");
+        for (ki, k) in sum.dominator_kills.iter().enumerate() {
+            if ki > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"var\":\"");
+            json_escape_into(&mut out, &k.var_name);
+            out.push_str("\",\"guard_line\":");
+            out.push_str(&k.guard_line.to_string());
+            out.push_str(",\"effective_from_line\":");
+            out.push_str(&k.effective_from_line.to_string());
+            out.push_str(",\"scope_end_line\":");
+            out.push_str(&k.scope_end_line.to_string());
+            out.push_str(",\"kind\":\"");
+            json_escape_into(&mut out, k.guard_kind);
+            out.push_str("\"}");
+        }
+        out.push_str("]}");
+    }
+    out.push_str("],\"function_summaries\":[");
+    for (fi, fs) in all_fns.iter().enumerate() {
+        if fi > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"file\":\"");
+        json_escape_into(&mut out, &fs.file_path);
+        out.push_str("\",\"name\":\"");
+        json_escape_into(&mut out, &fs.fn_name);
+        out.push_str("\",\"scc_id\":");
+        out.push_str(&fs.scc_id.to_string());
+        out.push_str(",\"params\":");
+        out.push_str(&fs.params.len().to_string());
+        out.push_str(",\"param_to_return_mask\":");
+        out.push_str(&fs.param_to_return_mask.to_string());
+        out.push_str(",\"sanitized_param_mask\":");
+        out.push_str(&fs.sanitized_param_mask.to_string());
+        out.push_str(",\"sink_param_mask\":");
+        out.push_str(&fs.sink_param_mask.to_string());
+        out.push_str(",\"returns_taint_source\":");
+        out.push_str(if fs.returns_taint_source { "true" } else { "false" });
+        out.push('}');
+    }
+    out.push_str("],\"guarded_variables_count\":");
+    out.push_str(&guarded_vars_set.len().to_string());
+    out.push('}');
+    out
+}
+
+#[cfg(feature = "treesitter")]
+#[no_mangle]
+pub extern "C" fn tree_sitter_python_grammar_abi() -> u32 {
+    std::panic::catch_unwind(|| {
+        let l: tree_sitter::Language = tree_sitter_python::LANGUAGE.into();
+        l.node_kind_count() as u32
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(feature = "treesitter")]
+#[no_mangle]
+pub extern "C" fn tree_sitter_typescript_grammar_abi() -> u32 {
+    std::panic::catch_unwind(|| {
+        let l: tree_sitter::Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+        l.node_kind_count() as u32
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(feature = "treesitter")]
+#[no_mangle]
+pub extern "C" fn tree_sitter_tsx_grammar_abi() -> u32 {
+    std::panic::catch_unwind(|| {
+        let l: tree_sitter::Language = tree_sitter_typescript::LANGUAGE_TSX.into();
+        l.node_kind_count() as u32
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(feature = "treesitter")]
+#[no_mangle]
+pub extern "C" fn tree_sitter_javascript_grammar_abi() -> u32 {
+    std::panic::catch_unwind(|| {
+        let l: tree_sitter::Language = tree_sitter_javascript::LANGUAGE.into();
+        l.node_kind_count() as u32
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(feature = "treesitter")]
+#[no_mangle]
+pub extern "C" fn tree_sitter_go_grammar_abi() -> u32 {
+    std::panic::catch_unwind(|| {
+        let l: tree_sitter::Language = tree_sitter_go::LANGUAGE.into();
+        l.node_kind_count() as u32
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(feature = "treesitter")]
+#[no_mangle]
+pub extern "C" fn tree_sitter_java_grammar_abi() -> u32 {
+    std::panic::catch_unwind(|| {
+        let l: tree_sitter::Language = tree_sitter_java::LANGUAGE.into();
+        l.node_kind_count() as u32
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(feature = "treesitter")]
+#[no_mangle]
+pub extern "C" fn tree_sitter_php_grammar_abi() -> u32 {
+    std::panic::catch_unwind(|| {
+        let l: tree_sitter::Language = tree_sitter_php::LANGUAGE_PHP.into();
+        l.node_kind_count() as u32
+    })
+    .unwrap_or(0)
+}
+
+#[cfg(feature = "treesitter")]
+#[no_mangle]
+pub extern "C" fn tree_sitter_c_sharp_grammar_abi() -> u32 {
+    std::panic::catch_unwind(|| {
+        let l: tree_sitter::Language = tree_sitter_c_sharp::LANGUAGE.into();
+        l.node_kind_count() as u32
+    })
+    .unwrap_or(0)
+}

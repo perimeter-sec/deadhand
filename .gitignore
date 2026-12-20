@@ -1,0 +1,38 @@
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env
+
+# Compiled native kernels & Debian packaging artifacts
+*.so
+*.dylib
+*.dll
+core/native/target/
+core/native/deadhand-intel-indexer
+core/native/deadhand-intel-indexer.exe
+core/native/deadhand-agent
+core/native/deadhand-agent-windows-amd64.exe
+core/native/.deadhand_native_build_*.lock
+core/native/.libdeadhand*
+core/native/.deadhand-*.tmp.*
+.*.tmp.*
+dist/
+build/
+*.deb
+
+# Local workspace databases, scan reports & compiled offline threat intel
+workspaces/*
+!workspaces/.gitkeep
+reports/*
+!reports/.gitkeep
+intel/*
+!intel/.gitkeep
+
+# Editor & OS metadata
+.vscode/
+.idea/
+*.swp
+.DS_Store
