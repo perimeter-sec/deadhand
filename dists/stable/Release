@@ -1,0 +1,23 @@
+Architectures: amd64
+Codename: stable
+Components: main
+Date: Sun, 20 Dec 2026 20:07:40 +0000
+Label: DEADHAND
+Origin: DEADHAND
+Suite: stable
+MD5Sum:
+ 9e85bbbf0aa3481bc9312912685b8425             1556 main/binary-amd64/Packages
+ 2452578eb51897107e57dfb9438b3636             1030 main/binary-amd64/Packages.gz
+ a7af465ec154cedab222bf5c92f03767               85 main/binary-amd64/Release
+SHA1:
+ e758378cd5796ca9671463cd33d877a49f5b64e7             1556 main/binary-amd64/Packages
+ d6df8f5723c31481df77a27b8546044128d44b8a             1030 main/binary-amd64/Packages.gz
+ a13d368b715c8cbc55d27eb9cc48494cec4a699d               85 main/binary-amd64/Release
+SHA256:
+ 9d32f2284a2bfb2affe8b3cbea95f6973e6650e9a0a2782f3762ce8587c227b7             1556 main/binary-amd64/Packages
+ 85102a727af77d363d44995e8d2080c9b130599c0f45974c40342bc3f87f4910             1030 main/binary-amd64/Packages.gz
+ e5c58f65df0bbf571ebe7b84ab1599ab751970ab1d055a92be46a5fe54481d17               85 main/binary-amd64/Release
+SHA512:
+ 14752d2d9778052fc438a257b5d5b22c1d62635a4c2380f21271ddf14ff86dce11865f9b97d97066863f95f247fe37c7a1276e8b700a91c0cbd3a2ae170271f7             1556 main/binary-amd64/Packages
+ 5b5fe480bff63eb8ef8164fa01d25a0b65464a932dc46260d4a6152bd9a295ec00a3ce25c43c59f831c0ba78fbb22e43210339babe4301d07c5c532755e7b1bf             1030 main/binary-amd64/Packages.gz
+ 17105c9b7d082f1e22d8a9c705ea1fa15aa32cfb5de44af40c49c29e184916f899a9a4e6bd0e5f8aa7f0f360f56d373185167358e6e55e8a0de6e663a5f515e2               85 main/binary-amd64/Release

@@ -1,0 +1,1 @@
+deb [arch=amd64 signed-by=/usr/share/keyrings/deadhand-archive-keyring.gpg] https://raw.githubusercontent.com/perimeter-sec/deadhand/apt-repo stable main

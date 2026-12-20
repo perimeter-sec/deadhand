@@ -1,0 +1,23 @@
+Package: deadhand
+Version: 0.1.0
+Architecture: amd64
+Maintainer: Perimeter Security <perimeter-sec@users.noreply.github.com>
+Depends: python3, python3-gi, python3-gi-cairo, gir1.2-gtk-3.0, gir1.2-gdkpixbuf-2.0, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0, python3-yaml, python3-cryptography, python3-urllib3, libssl3t64 | libssl3 | libssl1.1
+Recommends: ca-certificates, openssh-client
+Suggests: g++, rustc, golang-go, libssl-dev
+Conflicts: deadhand-recon (<= 25.0.0)
+Replaces: deadhand-recon (<= 25.0.0)
+Provides: deadhand-recon
+Filename: pool/main/d/deadhand/deadhand_0.1.0_amd64.deb
+Size: 53633812
+MD5sum: c64c63120dc5aae19cba8afbe99a96ae
+SHA1: faf3bdf3a6fcd34a3eb976631971ef067ae8221f
+SHA256: cf554cd87b815095fc130b0f8f45111a910b270ed27feae97718335d586ecce7
+Section: security
+Priority: optional
+Homepage: https://github.com/perimeter-sec/deadhand
+Description: DEADHAND Sovereign Polyglot C++17/Rust/Go/Python AppSec, EASM & Compliance Studio
+ Native Linux 9-Language WebKit2/GTK3 (EN/RU/FR/DE/PT/AR/ZH/KO/UZ), Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (58 exports) & Go UDS Daemon (ABI 1000, 63/63 wire self-tests),
+ 5,858 authentic declarative, HostKB NVT v3 DAG, Defensive MIT & YAML NVTs, 641k+ Offline Threat Intel, CSAF 2.0 + 12-OS Notus + 126-App Software + Windows MSRC + NetOS LSC & 360-control CIS/STIG DSL,
+ Boreas v2 discovery, Cloud CSPM, 127 TCP/UDP/OT/ICS/Medical socket verifiers, Kerberos v5/SSHv2/SMB2 winreg/SNMPv3 vault, PostgreSQL v3 HA, CVSS v4.0, 2-hop VEX SCA, and 12-language Hybrid SAST (260 YAML rules).
+
