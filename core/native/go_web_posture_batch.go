@@ -78,6 +78,8 @@ type WebPostureBatchReqGo struct {
 	BaselineHTML      string                   `json:"baseline_html,omitempty"`
 	BaselineLen       int                      `json:"baseline_len,omitempty"`
 	CandidateIPs      []string                 `json:"candidate_ips,omitempty"`
+	IntelDBPath       string                   `json:"intel_db_path,omitempty"`
+	HostKB            map[string]string        `json:"host_kb,omitempty"`
 }
 
 type WebPostureFindingGo struct {
@@ -151,9 +153,11 @@ type WebPostureHostDataGo struct {
 	DepConfusionCount    int               `json:"dep_confusion_count,omitempty"`
 	BrokenLinksCount     int               `json:"broken_links_count,omitempty"`
 	CspIssuesCount       int               `json:"csp_issues_count,omitempty"`
-	SemanticRoutesCount  int               `json:"semantic_routes_count,omitempty"`
-	WasmHitsCount        int               `json:"wasm_hits_count,omitempty"`
-	ChecksCompleted      []string          `json:"checks_completed,omitempty"`
+	SemanticRoutesCount  int                         `json:"semantic_routes_count,omitempty"`
+	WasmHitsCount        int                         `json:"wasm_hits_count,omitempty"`
+	DetectedCPEs         []string                    `json:"detected_cpes,omitempty"`
+	CpeAdvisories        []CpeServiceVulnerabilityGo `json:"cpe_advisories,omitempty"`
+	ChecksCompleted      []string                    `json:"checks_completed,omitempty"`
 }
 
 type WebPostureBatchReportGo struct {
@@ -190,6 +194,9 @@ type webPostureBatchEngine struct {
 	explicitHosts     map[string]bool
 	inScopeOrigins    map[string]bool
 	existingConf      map[string]bool
+	intelRd           *sqliteBTreeReaderGo
+	intelCache        *compiledSurfaceIntelCacheGo
+	emitCpeFindings   bool
 	requestsSent      atomic.Int64
 	mu                sync.Mutex
 	emittedKeys       map[string]bool
@@ -1248,6 +1255,13 @@ func (e *webPostureBatchEngine) dispatchChecksForTargetGo(
 		if checkSet["cors"] {
 			hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
 		}
+		if checkSet["cpe_cve"] {
+			hd.ChecksCompleted = append(hd.ChecksCompleted, "cpe_cve")
+		}
+	} else if checkSet["cpe_cve"] {
+		stR, hdrR, bR := e.fetchGo(true, "GET", bURL, nil, nil, 262144)
+		e.evaluateRootHttpCpeBtreeGo(tgt, bURL, stR, hdrR, bR, hd)
+		hd.ChecksCompleted = append(hd.ChecksCompleted, "cpe_cve")
 	}
 }
 
@@ -1263,7 +1277,16 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 		checkSet[strings.ToLower(strings.TrimSpace(ch))] = true
 	}
 	eng := newWebPostureBatchEngineGo(req)
+	eng.emitCpeFindings = checkSet["cpe_cve"]
+	dbPathForBatch := resolveDefaultIntelDbPathGo(req.IntelDBPath)
+	if rd, err := openSqliteBTreeReaderGo(dbPathForBatch); err == nil {
+		eng.intelRd = rd
+		eng.intelCache = loadCachedSurfaceIntelGo(rd, dbPathForBatch)
+	}
 	defer func() {
+		if eng.intelRd != nil {
+			_ = eng.intelRd.Close()
+		}
 		if eng.authClient != nil {
 			eng.authClient.CloseIdleConnections()
 		}
@@ -1280,7 +1303,7 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 	}
 
 	hasGroup1Checks := checkSet["cms"] || checkSet["ai_llm"] || checkSet["http_methods"] ||
-		checkSet["cors"] || checkSet["cache"] || checkSet["discovered_exposures"] || checkSet["web_suite"]
+		checkSet["cors"] || checkSet["cache"] || checkSet["discovered_exposures"] || checkSet["web_suite"] || checkSet["cpe_cve"]
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, workers)
 	apexByURL := make(map[string]string, len(req.Targets))

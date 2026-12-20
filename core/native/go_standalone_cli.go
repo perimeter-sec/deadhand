@@ -83,19 +83,21 @@ type sqliteBTreeReaderGo struct {
 }
 
 type sqliteCveRowGo struct {
-	CveID       string  `json:"cve_id"`
-	Vendor      string  `json:"vendor"`
-	Product     string  `json:"product"`
-	CPE23       string  `json:"cpe23"`
-	MinVer      string  `json:"min_ver"`
-	MaxVer      string  `json:"max_ver"`
-	CVSS        float64 `json:"cvss"`
-	Severity    string  `json:"severity"`
-	CWE         string  `json:"cwe"`
-	IsKEV       bool    `json:"is_kev"`
-	Summary     string  `json:"summary"`
-	Remediation string  `json:"remediation"`
-	SPDX        string  `json:"spdx_license"`
+	CveID         string  `json:"cve_id"`
+	Vendor        string  `json:"vendor"`
+	Product       string  `json:"product"`
+	CPE23         string  `json:"cpe23"`
+	MinVer        string  `json:"min_ver"`
+	MaxVer        string  `json:"max_ver"`
+	CVSS          float64 `json:"cvss"`
+	Severity      string  `json:"severity"`
+	CWE           string  `json:"cwe"`
+	IsKEV         bool    `json:"is_kev"`
+	RansomwareUse string  `json:"ransomware_use,omitempty"`
+	EPSS          float64 `json:"epss,omitempty"`
+	Summary       string  `json:"summary"`
+	Remediation   string  `json:"remediation"`
+	SPDX          string  `json:"spdx_license"`
 }
 
 type StandaloneOciVulnFindingGo struct {
@@ -374,7 +376,7 @@ func (r *sqliteBTreeReaderGo) walkTablePagesGo(pgNo uint32, depth int, fn func(r
 				continue
 			}
 			pLen, n1 := readSqliteVarintGo(page, cOff)
-			if n1 <= 0 {
+			if n1 <= 0 || pLen > maxSqliteCellPayloadCpeGo {
 				continue
 			}
 			rowidU, n2 := readSqliteVarintGo(page, cOff+n1)
@@ -465,7 +467,7 @@ func (r *sqliteBTreeReaderGo) seekTableRowByRowidGo(pgNo uint32, targetRowid int
 			mid := (lo + hi) / 2
 			cOff := int(binary.BigEndian.Uint16(page[ptrBase+mid*2 : ptrBase+mid*2+2]))
 			pLen, n1 := readSqliteVarintGo(page, cOff)
-			if n1 <= 0 {
+			if n1 <= 0 || pLen > maxSqliteCellPayloadCpeGo {
 				return nil, false
 			}
 			rowidU, n2 := readSqliteVarintGo(page, cOff+n1)
@@ -539,7 +541,7 @@ func (r *sqliteBTreeReaderGo) decodeIndexCellGo(page []byte, cOff int, isInterio
 		pos += 4
 	}
 	pLen, n1 := readSqliteVarintGo(page, pos)
-	if n1 <= 0 {
+	if n1 <= 0 || pLen > maxSqliteCellPayloadCpeGo {
 		return 0, "", "", 0, false
 	}
 	rec, okP := r.readCellPayloadGo(page, pos+n1, int(pLen), true)
@@ -674,19 +676,21 @@ func (r *sqliteBTreeReaderGo) queryCvesByVendorProdGo(vendor, product string, li
 			continue
 		}
 		out = append(out, sqliteCveRowGo{
-			CveID:       cols[0].asString(),
-			Vendor:      cols[1].asString(),
-			Product:     cols[2].asString(),
-			CPE23:       cols[3].asString(),
-			MinVer:      cols[4].asString(),
-			MaxVer:      maxV,
-			CVSS:        cols[6].asFloat(),
-			Severity:    cols[7].asString(),
-			CWE:         cols[8].asString(),
-			IsKEV:       cols[9].asInt64() == 1,
-			Summary:     cols[12].asString(),
-			Remediation: cols[13].asString(),
-			SPDX:        cols[14].asString(),
+			CveID:         cols[0].asString(),
+			Vendor:        cols[1].asString(),
+			Product:       cols[2].asString(),
+			CPE23:         cols[3].asString(),
+			MinVer:        cols[4].asString(),
+			MaxVer:        maxV,
+			CVSS:          cols[6].asFloat(),
+			Severity:      cols[7].asString(),
+			CWE:           cols[8].asString(),
+			IsKEV:         cols[9].asInt64() == 1,
+			RansomwareUse: cols[10].asString(),
+			EPSS:          cols[11].asFloat(),
+			Summary:       cols[12].asString(),
+			Remediation:   cols[13].asString(),
+			SPDX:          cols[14].asString(),
 		})
 	}
 	return out
@@ -1516,21 +1520,63 @@ func resolveRelManifestPathGo(p, baseDir string) string {
 	return t
 }
 
-func runStandaloneWebNvtProbeGo(webURL, dbFlag, pxFlag string, tMs int) []YamlPluginFinding {
-	if webURL == "" {
+func runStandaloneWebNvtProbeWithTechGo(
+	webURLs []string,
+	detectedTech []string,
+	hostKB map[string]string,
+	dbFlag string,
+	plugDir string,
+	pxFlag string,
+	tMs int,
+) []YamlPluginFinding {
+	var cleanURLs []string
+	seenU := make(map[string]bool)
+	for _, wu := range webURLs {
+		u := strings.TrimRight(strings.TrimSpace(wu), "/")
+		if u != "" && !seenU[u] {
+			seenU[u] = true
+			cleanURLs = append(cleanURLs, u)
+		}
+	}
+	if len(cleanURLs) == 0 {
 		return nil
+	}
+	techSet := make(map[string]bool, len(detectedTech))
+	for _, t := range detectedTech {
+		tl := strings.ToLower(strings.TrimSpace(t))
+		if tl != "" {
+			techSet[tl] = true
+		}
+	}
+	effKB := make(map[string]string, len(hostKB)+len(techSet))
+	for k, v := range hostKB {
+		effKB[k] = v
 	}
 	var rules []*YamlPluginRule
 	if rd, err := openSqliteBTreeReaderGo(resolveDefaultIntelDbPathGo(dbFlag)); err == nil {
-		rules = rd.loadDefensiveMitRulesGo(map[string]bool{}, 80, 0)
+		techLim := 0
+		if len(techSet) > 0 {
+			techLim = 160
+		}
+		rules = rd.loadDefensiveMitRulesGo(techSet, 80, techLim)
 		_ = rd.Close()
 	}
-	pDir := ""
-	if fi, err := os.Stat("plugins"); err == nil && fi.IsDir() {
-		pDir = "plugins"
+	pDir := strings.TrimSpace(plugDir)
+	if pDir == "" {
+		if fi, err := os.Stat("plugins"); err == nil && fi.IsDir() {
+			pDir = "plugins"
+		}
+	}
+	targets := make([]NvtBatchTargetGo, 0, len(cleanURLs))
+	for _, u := range cleanURLs {
+		kbCopy := make(map[string]string, len(effKB))
+		for k, v := range effKB {
+			kbCopy[k] = v
+		}
+		targets = append(targets, NvtBatchTargetGo{URL: u, KB: kbCopy})
 	}
 	batchRep, bErr := RunClusteredNvtBatchGo(&NvtBatchRequestGo{
-		Targets:    []NvtBatchTargetGo{{URL: webURL, KB: map[string]string{}}},
+		Targets:    targets,
 		Rules:      rules,
 		PluginsDir: pDir,
 		ProxyURL:   pxFlag,
@@ -1540,6 +1586,39 @@ func runStandaloneWebNvtProbeGo(webURL, dbFlag, pxFlag string, tMs int) []YamlPl
 		return batchRep.Findings
 	}
 	return nil
+}
+
+func collectDiscoveredHttpUrlsFromSocketsGo(hostFallback string, sockHits []SocketProbeResult, explicitURL string) []string {
+	var urls []string
+	seen := make(map[string]bool)
+	addU := func(u string) {
+		cl := strings.TrimRight(strings.TrimSpace(u), "/")
+		if cl != "" && !seen[cl] {
+			seen[cl] = true
+			urls = append(urls, cl)
+		}
+	}
+	if explicitURL != "" {
+		addU(explicitURL)
+	}
+	for _, sr := range sockHits {
+		proto := strings.ToLower(strings.TrimSpace(sr.ClassifiedService))
+		if proto == "" {
+			proto = strings.ToLower(strings.TrimSpace(sr.Service))
+		}
+		if sr.Port > 0 && (proto == "http" || proto == "https" || sr.HttpStatus > 0 || sr.HttpServer != "") {
+			h := strings.TrimSpace(sr.Host)
+			if h == "" {
+				h = hostFallback
+			}
+			sch := "http"
+			if sr.UseTLS || proto == "https" || sr.Port == 443 || sr.Port == 8443 || sr.Port == 9443 {
+				sch = "https"
+			}
+			addU(fmt.Sprintf("%s://%s", sch, joinDispHostPortGo(h, sr.Port)))
+		}
+	}
+	return urls
 }
 
 func permuteFlagSetArgsGo(fs *flag.FlagSet, rawArgs []string) []string {
@@ -1711,17 +1790,19 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		portsStr := fs.String("ports", "22,80,443,6379,5432,3306,9200", "Comma-separated TCP ports")
 		dbFlag := fs.String("intel-db", "", "Path to deadhand_intel.db")
 		plugDir := fs.String("plugins-dir", "", "Optional YAML plugins directory")
+		kbFlag := fs.String("kb", "", "Optional HostKB facts (e.g. lsc/verified=true)")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
 		tMs := fs.Int("timeout-ms", 2500, "Probe timeout in milliseconds")
 		sarifOut := fs.String("sarif", "", "Optional OASIS SARIF 2.1.0 output path (or '-')")
 		asJson := fs.Bool("json", false, "Emit JSON report")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		if fs.NArg() < 1 {
-			fmt.Fprintln(os.Stderr, "Usage: deadhand-core scan <host_or_url> [--ports 22,80,443] [--json]")
+			fmt.Fprintln(os.Stderr, "Usage: deadhand-core scan <host_or_url> [--ports 22,80,443] [--kb lsc/verified=true] [--json]")
 			os.Exit(2)
 		}
 		rawTarget := strings.TrimSpace(fs.Arg(0))
 		setSocketProxyUrlGo(*pxFlag)
+		hostKB := parseKbMapStringGo(*kbFlag)
 		hostOnly := rawTarget
 		webURL := ""
 		if strings.HasPrefix(rawTarget, "http://") || strings.HasPrefix(rawTarget, "https://") {
@@ -1738,38 +1819,23 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		}
 		specs := parseSocketSpecsFlagGo(*portsStr, 0)
 		sockHits := ProbePortsConcurrentGo(hostOnly, hostOnly, specs, *tMs)
-		var nvtFindings []YamlPluginFinding
-		if webURL != "" {
-			var rules []*YamlPluginRule
-			if rd, err := openSqliteBTreeReaderGo(resolveDefaultIntelDbPathGo(*dbFlag)); err == nil {
-				rules = rd.loadDefensiveMitRulesGo(map[string]bool{}, 80, 0)
-				_ = rd.Close()
-			}
-			pDir := strings.TrimSpace(*plugDir)
-			if pDir == "" {
-				if fi, err := os.Stat("plugins"); err == nil && fi.IsDir() {
-					pDir = "plugins"
-				}
-			}
-			batchRep, bErr := RunClusteredNvtBatchGo(&NvtBatchRequestGo{
-				Targets:    []NvtBatchTargetGo{{URL: webURL, KB: map[string]string{}}},
-				Rules:      rules,
-				PluginsDir: pDir,
-				ProxyURL:   *pxFlag,
-				TimeoutMs:  *tMs,
-			})
-			if bErr == nil && batchRep != nil {
-				nvtFindings = batchRep.Findings
-			}
-		}
+		httpURLs := collectDiscoveredHttpUrlsFromSocketsGo(hostOnly, sockHits, webURL)
+		cpeRep := ResolveCpeAdvisoriesBTreeGo(*dbFlag, hostOnly, sockHits, httpURLs, hostKB, *pxFlag, *tMs)
+		nvtFindings := runStandaloneWebNvtProbeWithTechGo(
+			httpURLs, cpeRep.DetectedTech, hostKB, *dbFlag, *plugDir, *pxFlag, *tMs,
+		)
 		outObj := map[string]any{
-			"abi":             1000,
-			"engine":          "deadhand-go-standalone-cgo0",
-			"target":          rawTarget,
-			"socket_findings": sockHits,
-			"web_findings":    nvtFindings,
+			"abi":                     1000,
+			"engine":                  "deadhand-go-standalone-cgo0",
+			"target":                  rawTarget,
+			"detected_cpes":           cpeRep.DetectedCPEs,
+			"detected_tech":           cpeRep.DetectedTech,
+			"cpe_cve_findings":        cpeRep.Vulnerabilities,
+			"suppressed_by_lsc_count": cpeRep.SuppressedByLSC,
+			"socket_findings":         sockHits,
+			"web_findings":            nvtFindings,
 		}
-		if err := WriteStandaloneScanSarifGo(rawTarget, sockHits, nvtFindings, *sarifOut); err != nil {
+		if err := WriteStandaloneScanSarifGo(rawTarget, sockHits, nvtFindings, cpeRep.Vulnerabilities, *sarifOut); err != nil {
 			fmt.Fprintf(os.Stderr, "[SARIF-ERR] %v\n", err)
 			os.Exit(1)
 		}
@@ -1780,10 +1846,17 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			b, _ := json.MarshalIndent(outObj, "", "  ")
 			fmt.Println(string(b))
 		} else {
-			fmt.Printf("DEADHAND Standalone Scan: target=%s | socket_findings=%d | web_nvt_findings=%d\n",
-				rawTarget, len(sockHits), len(nvtFindings))
+			fmt.Printf(
+				"DEADHAND Standalone Scan: target=%s | cpes=%d | cpe_cves=%d | suppressed_lsc=%d | socket_findings=%d | web_nvt_findings=%d\n",
+				rawTarget, len(cpeRep.DetectedCPEs), len(cpeRep.Vulnerabilities), cpeRep.SuppressedByLSC, len(sockHits), len(nvtFindings),
+			)
+			for _, cf := range cpeRep.Vulnerabilities {
+				fmt.Printf("  [CPE-CVE %s QoD:%d%%] %s (%s %.1f)\n", cf.Asset, cf.QoD, cf.Title, cf.Severity, cf.CVSS)
+			}
 			for _, sf := range sockHits {
-				fmt.Printf("  [SOCKET %s:%d] %s (%s)\n", hostOnly, sf.Port, sf.Title, sf.Severity)
+				if sf.HasFinding {
+					fmt.Printf("  [SOCKET %s] %s (%s)\n", joinDispHostPortGo(hostOnly, sf.Port), sf.Title, sf.Severity)
+				}
 			}
 			for _, wf := range nvtFindings {
 				fmt.Printf("  [WEB %s] %s (%s)\n", wf.PluginID, wf.Title, wf.Severity)
@@ -1914,11 +1987,13 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		adminHdr := fs.String("auth-admin", "", "Optional Admin Authorization header")
 		portsStr := fs.String("ports", "22,80,443,6379,5432,3306,9200", "Comma-separated TCP ports")
 		dbFlag := fs.String("intel-db", "", "Path to deadhand_intel.db")
+		kbFlag := fs.String("kb", "", "Optional HostKB facts (e.g. lsc/verified=true)")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
 		insecAudit := fs.Bool("insecure", false, "Allow HTTP/unverified TLS for local test OCI registries")
 		tMs := fs.Int("timeout-ms", 2500, "Probe timeout in milliseconds")
 		asJson := fs.Bool("json", false, "Emit JSON report")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
+		auditKB := parseKbMapStringGo(*kbFlag)
 
 		rawTarget := strings.TrimSpace(*manifestFlag)
 		isExplicitManifest := rawTarget != ""
@@ -2006,6 +2081,8 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 				addLayerOnce("L1:PerimeterAndSockets")
 				var allSock []SocketProbeResult
 				var allWeb []YamlPluginFinding
+				var allCpes []DetectedCpeProductGo
+				var allCpeVulns []CpeServiceVulnerabilityGo
 				for _, ph := range perimHosts {
 					hOnly := ph
 					wURL := ""
@@ -2023,11 +2100,20 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 						hOnly = h
 						pCsv = p
 					}
-					allSock = append(allSock, ProbePortsConcurrentGo(hOnly, hOnly, parseSocketSpecsFlagGo(pCsv, 0), *tMs)...)
-					if wURL != "" {
-						allWeb = append(allWeb, runStandaloneWebNvtProbeGo(wURL, *dbFlag, effPx, *tMs)...)
+					hostSocks := ProbePortsConcurrentGo(hOnly, hOnly, parseSocketSpecsFlagGo(pCsv, 0), *tMs)
+					allSock = append(allSock, hostSocks...)
+					httpURLs := collectDiscoveredHttpUrlsFromSocketsGo(hOnly, hostSocks, wURL)
+					cpeRep := ResolveCpeAdvisoriesBTreeGo(*dbFlag, hOnly, hostSocks, httpURLs, auditKB, effPx, *tMs)
+					allCpes = append(allCpes, cpeRep.DetectedCPEs...)
+					allCpeVulns = append(allCpeVulns, cpeRep.Vulnerabilities...)
+					if len(httpURLs) > 0 {
+						allWeb = append(allWeb, runStandaloneWebNvtProbeWithTechGo(
+							httpURLs, cpeRep.DetectedTech, auditKB, *dbFlag, "", effPx, *tMs,
+						)...)
 					}
 				}
+				reportMap["detected_cpes"] = allCpes
+				reportMap["cpe_cve_findings"] = allCpeVulns
 				reportMap["socket_findings"] = allSock
 				reportMap["web_findings"] = allWeb
 			}
@@ -2170,9 +2256,15 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			}
 			specs := parseSocketSpecsFlagGo(*portsStr, 0)
 			sockHits := ProbePortsConcurrentGo(hostOnly, hostOnly, specs, *tMs)
+			httpURLs := collectDiscoveredHttpUrlsFromSocketsGo(hostOnly, sockHits, webURL)
+			cpeRep := ResolveCpeAdvisoriesBTreeGo(*dbFlag, hostOnly, sockHits, httpURLs, auditKB, *pxFlag, *tMs)
+			reportMap["detected_cpes"] = cpeRep.DetectedCPEs
+			reportMap["cpe_cve_findings"] = cpeRep.Vulnerabilities
 			reportMap["socket_findings"] = sockHits
-			if webURL != "" {
-				reportMap["web_findings"] = runStandaloneWebNvtProbeGo(webURL, *dbFlag, *pxFlag, *tMs)
+			if len(httpURLs) > 0 {
+				reportMap["web_findings"] = runStandaloneWebNvtProbeWithTechGo(
+					httpURLs, cpeRep.DetectedTech, auditKB, *dbFlag, "", *pxFlag, *tMs,
+				)
 			}
 			if webURL != "" && (*roleA != "" || *roleB != "" || *adminHdr != "") {
 				addLayerOnce("L4:StatefulApiBola")

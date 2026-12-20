@@ -1046,6 +1046,26 @@ func (srv *EngineDaemonServer) enrichStateFromSocketDemuxGo(hostHint string, rep
 	}
 }
 
+func (srv *EngineDaemonServer) mergeStoredHostKbForBatchGo(hostHint string, incoming map[string]string) map[string]string {
+	if srv == nil || srv.State == nil {
+		return incoming
+	}
+	_, stored := srv.State.QueryHostFacts(hostHint, "")
+	if len(stored) == 0 {
+		return incoming
+	}
+	merged := make(map[string]string, len(incoming)+len(stored))
+	for k, vals := range stored {
+		if len(vals) > 0 && strings.TrimSpace(vals[0]) != "" {
+			merged[k] = strings.TrimSpace(vals[0])
+		}
+	}
+	for k, v := range incoming {
+		merged[k] = v
+	}
+	return merged
+}
+
 func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcResponse, bool) {
 	rpcSeq := srv.State.rpcCount.Add(1)
 	method := normalizeRpcMethodGo(req.Method)
@@ -1420,7 +1440,16 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		return marshalRpcSuccessGo(req.ID, rep), false
 
 	case "classify_sockets":
-		rep, dispH, err := RunSocketDemuxBatchFromBytesGo(payload)
+		var r SocketDemuxBatchReqGo
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		hHint := strings.TrimSpace(r.DispHost)
+		if hHint == "" {
+			hHint = strings.TrimSpace(r.Host)
+		}
+		r.HostKB = srv.mergeStoredHostKbForBatchGo(hHint, r.HostKB)
+		rep, dispH, err := RunSocketDemuxBatchGo(&r)
 		if err != nil {
 			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
 		}
@@ -1432,6 +1461,11 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		if err := json.Unmarshal(payload, &r); err != nil {
 			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
 		}
+		hHint := strings.TrimSpace(r.CanonHost)
+		if hHint == "" && len(r.Targets) > 0 {
+			hHint = r.Targets[0].URL
+		}
+		r.HostKB = srv.mergeStoredHostKbForBatchGo(hHint, r.HostKB)
 		rep, err := RunWebPostureBatchGo(&r)
 		if err != nil {
 			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false

@@ -32,6 +32,7 @@ type ClassifiedPortServiceGo struct {
 	HttpTitle      string            `json:"http_title,omitempty"`
 	HttpServer     string            `json:"http_server,omitempty"`
 	HttpContentLen int               `json:"http_content_length,omitempty"`
+	DetectedCPEs   []string          `json:"detected_cpes,omitempty"`
 	QoD            int               `json:"qod"`
 }
 
@@ -42,12 +43,17 @@ type SocketDemuxBatchReqGo struct {
 	TimeoutMs   int               `json:"timeout_ms,omitempty"`
 	ProxyURL    string            `json:"proxy_url,omitempty"`
 	OutOfScope  []string          `json:"out_of_scope,omitempty"`
+	IntelDBPath string            `json:"intel_db_path,omitempty"`
+	HostKB      map[string]string `json:"host_kb,omitempty"`
 }
 
 type SocketDemuxBatchReportGo struct {
-	ABI                int                       `json:"abi"`
-	ClassifiedServices []ClassifiedPortServiceGo `json:"classified_services"`
-	Results            []SocketProbeResult       `json:"results"`
+	ABI                int                         `json:"abi"`
+	ClassifiedServices []ClassifiedPortServiceGo   `json:"classified_services"`
+	Results            []SocketProbeResult         `json:"results"`
+	DetectedCPEs       []DetectedCpeProductGo      `json:"detected_cpes,omitempty"`
+	CpeAdvisories      []CpeServiceVulnerabilityGo `json:"cpe_advisories,omitempty"`
+	SuppressedByLSC    int                         `json:"suppressed_by_lsc_count,omitempty"`
 }
 
 var (
@@ -995,6 +1001,13 @@ func RunSocketDemuxBatchFromBytesGo(raw []byte) (*SocketDemuxBatchReportGo, stri
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return nil, "", err
 	}
+	return RunSocketDemuxBatchGo(&req)
+}
+
+func RunSocketDemuxBatchGo(req *SocketDemuxBatchReqGo) (*SocketDemuxBatchReportGo, string, error) {
+	if req == nil {
+		return &SocketDemuxBatchReportGo{ABI: 1000}, "", nil
+	}
 	reqPx := strings.TrimSpace(req.ProxyURL)
 	if reqPx != "" && reqPx != getSocketProxyUrlGo() {
 		leavePx := enterStandaloneSocketProxyScopeGo(reqPx)
@@ -1019,6 +1032,13 @@ func RunSocketDemuxBatchFromBytesGo(raw []byte) (*SocketDemuxBatchReportGo, stri
 	}
 
 	results := ProbePortsConcurrentGo(req.Host, req.DispHost, req.Ports, req.TimeoutMs)
+	cpeRep := ResolveSocketResultsCpeBTreeGo(req.IntelDBPath, dispH, results, req.HostKB)
+	cpesByPort := make(map[int][]string)
+	for _, dc := range cpeRep.DetectedCPEs {
+		if dc.Port > 0 && dc.CPE23 != "" {
+			cpesByPort[dc.Port] = append(cpesByPort[dc.Port], dc.CPE23)
+		}
+	}
 	classified := make([]ClassifiedPortServiceGo, 0, len(results))
 	for _, r := range results {
 		tp := r.Transport
@@ -1046,6 +1066,7 @@ func RunSocketDemuxBatchFromBytesGo(raw []byte) (*SocketDemuxBatchReportGo, stri
 			HttpTitle:      r.HttpTitle,
 			HttpServer:     r.HttpServer,
 			HttpContentLen: r.HttpContentLen,
+			DetectedCPEs:   cpesByPort[r.Port],
 			QoD:            maxIntDemuxGo(r.Confidence, 90),
 		})
 	}
@@ -1053,6 +1074,9 @@ func RunSocketDemuxBatchFromBytesGo(raw []byte) (*SocketDemuxBatchReportGo, stri
 		ABI:                1000,
 		ClassifiedServices: classified,
 		Results:            results,
+		DetectedCPEs:       cpeRep.DetectedCPEs,
+		CpeAdvisories:      cpeRep.Vulnerabilities,
+		SuppressedByLSC:    cpeRep.SuppressedByLSC,
 	}, dispH, nil
 }
 

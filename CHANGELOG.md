@@ -9,6 +9,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Native Go Dynamic `Service/HTTP -> NIST CPE 2.3 -> 527k NVD cpeMatch B-Tree` Engine (`core/native/go_cpe_nvd_btree_engine.go`, `go_standalone_cli.go`, `go_standalone_sarif_db.go`, `go_service_demux.go`, `go_web_posture_batch.go`, `go_web_posture_suite.go`, `go_engine_daemon.go`, `go_protocol_selftest.go`, `config/intel_signatures.json`):** Wired direct `O(log N)` `io.ReaderAt` SQLite3 B-Tree single-column index seeks (`idx_cve_cpe23` and `idx_proto_cpe_tok`, 4,096-rowid deduplicated window) across `deadhand-core scan`, `deadhand-core audit`, `-classify-sockets`, `-run-web-posture-batch`, and `-engine-daemon` (`12.97 MB` OS Peak RSS, `64/64` Go wire self-tests); added train-aware 5-tuple SemVer range evaluation (OpenSSH `9.8 == 9.8p1` portable parity, FortiOS cross-train suppression, Junos/Proxmox/BIND/pre-release bounds), `Law 10` OS distro backport `QoD: 60%` calibration, case-insensitive `HostKB` `lsc/verified=true` OS-daemon banner suppression, and neutral decoy filtering for `tech_fingerprints`.
+
 ### Fixed
 - **Exact Multi-Label PSL Portal Scope & Pre-Flight Pipeline Halt Guard (`core/scope_guard.py`, `core/native/go_recon_http_prober.go`, `go_web_bfs_crawler.go`, `go_web_posture_batch.go`, `agents/recon_agent.py`, `agents/recon_stage12_native.py`, `deadhand_gtk_app.py`, `deadhand_cli.py`, `core/browser_studio_server.py`):** Allowed exact-host authorization on multi-label Public Suffix web portals (such as `gov.uz` or `gov.uk`) while strictly forbidding wildcard `*.<psl>` rules, cross-tenant subdomain bleed in Go HTTP/BFS crawlers, and third-party subdomain brute-forcing; halted GUI/CLI/Browser pipelines cleanly with persisted `task_logs` when pre-flight guards return `SCOPE_BLOCKED` or `ABORTED` instead of advancing empty phases to `AUDIT_READY_FOR_REPORT`.
 

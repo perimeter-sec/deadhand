@@ -820,12 +820,29 @@ func WriteStandaloneScanSarifGo(
 	target string,
 	sockHits []SocketProbeResult,
 	webHits []YamlPluginFinding,
+	cpeHits []CpeServiceVulnerabilityGo,
 	outPath string,
 ) error {
 	if strings.TrimSpace(outPath) == "" {
 		return nil
 	}
 	var items []sarifItemInputGo
+	for _, ch := range cpeHits {
+		rid := strings.TrimSpace(ch.PrimaryCVE)
+		if rid == "" {
+			rid = ch.RuleID
+		}
+		items = append(items, sarifItemInputGo{
+			RuleID:      rid,
+			Title:       ch.Title,
+			Severity:    ch.Severity,
+			CVSS:        ch.CVSS,
+			CWE:         ch.CWE,
+			AssetURI:    ch.Asset,
+			Message:     fmt.Sprintf("%s — %s", ch.Title, ch.Evidence),
+			Remediation: ch.Remediation,
+		})
+	}
 	for _, sh := range sockHits {
 		if !sh.HasFinding || strings.TrimSpace(sh.Title) == "" {
 			continue
@@ -836,7 +853,7 @@ func WriteStandaloneScanSarifGo(
 			Severity:    sh.Severity,
 			CVSS:        sh.CVSS,
 			CWE:         sh.CWE,
-			AssetURI:    fmt.Sprintf("tcp://%s:%d", sh.Host, sh.Port),
+			AssetURI:    fmt.Sprintf("tcp://%s", joinDispHostPortGo(sh.Host, sh.Port)),
 			Message:     fmt.Sprintf("%s (%s)", sh.Title, sh.Evidence),
 			Remediation: sh.Remediation,
 		})

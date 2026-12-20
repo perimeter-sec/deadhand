@@ -5733,7 +5733,7 @@
       "name": "Nacos",
       "category": "Enterprise Web / Application Stack",
       "source": "html",
-      "pattern": "\"version\":\"(\\d+\\.\\d+\\.\\d+)\"",
+      "pattern": "(?is)\\bnacos\\b.{0,160}\"version\"\\s*:\\s*\"(\\d+\\.\\d+\\.\\d+)\"",
       "cpe23": "cpe:2.3:a:alibaba:nacos:*:*:*:*:*:*:*:*"
     },
     {

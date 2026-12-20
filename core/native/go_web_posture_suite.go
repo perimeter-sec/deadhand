@@ -48,6 +48,7 @@ func (e *webPostureBatchEngine) runWebSuiteChecksForTargetGo(
 	if stRoot == 200 {
 		e.cacheBodyToDiskGo(baseURL, bRoot)
 	}
+	e.evaluateRootHttpCpeBtreeGo(tgt, baseURL, stRoot, hdrRoot, bRoot, hd)
 
 	if stRoot > 0 && hdrRoot != nil {
 		rawHdrMap := make(map[string][]string, len(hdrRoot))
