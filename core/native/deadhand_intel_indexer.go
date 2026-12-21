@@ -168,6 +168,7 @@ func main() {
 	catalogArtifactsSca := flag.String("catalog-artifacts-sca", "", "JSON input path (or '-') for Pure-Go Binary, Archive & Deployed Package SCA Cataloger")
 	timeoutMs := flag.Int("timeout-ms", 2400, "Socket/HTTP timeout in milliseconds")
 	syncFeeds := flag.String("sync-feeds", "", "Stream OSV + Clean-Room advisories into TSV path")
+	syncEpss := flag.String("sync-epss", "", "Stream official FIRST EPSS v3 gzip CSV into TSV path (or JSON '-' request)")
 	defaultSyncEcos := "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex," +
 		"Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Red Hat,SUSE,openSUSE," +
 		"Amazon Linux,Wolfi,Chainguard,Bitnami,Linux,GitHub Actions"
@@ -761,6 +762,17 @@ func main() {
 			os.Exit(1)
 		}
 		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+	if *syncEpss != "" {
+		rep, err := StreamSyncFirstEpssV3FromFileGo(*syncEpss)
+		if err != nil {
+			b, _ := json.Marshal(FirstEpssSyncReportGo{ABI: 1000, OK: false, Error: err.Error()})
+			fmt.Println(string(b))
+			os.Exit(1)
+		}
+		b, _ := json.Marshal(rep)
 		fmt.Println(string(b))
 		return
 	}

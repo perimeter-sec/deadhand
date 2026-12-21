@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -549,10 +550,41 @@ type DaemonRpcResponse struct {
 	Result json.RawMessage `json:"result,omitempty"`
 }
 
+var (
+	daemonSelfIdentityOnceGo sync.Once
+	daemonSelfExePathGo      string
+	daemonSelfExeSha256Go    string
+)
+
+func resolveCurrentDaemonBinaryIdentityGo() (string, string) {
+	daemonSelfIdentityOnceGo.Do(func() {
+		exeP, err := os.Executable()
+		if err != nil || strings.TrimSpace(exeP) == "" {
+			return
+		}
+		if realP, rErr := filepath.EvalSymlinks(exeP); rErr == nil && strings.TrimSpace(realP) != "" {
+			exeP = realP
+		}
+		daemonSelfExePathGo = filepath.Clean(exeP)
+		f, oErr := os.Open(daemonSelfExePathGo)
+		if oErr != nil {
+			return
+		}
+		defer f.Close()
+		h := sha256.New()
+		if _, cErr := io.Copy(h, f); cErr == nil {
+			daemonSelfExeSha256Go = hex.EncodeToString(h.Sum(nil))
+		}
+	})
+	return daemonSelfExePathGo, daemonSelfExeSha256Go
+}
+
 type EngineDaemonServer struct {
 	socketAddr    string
 	ipcMode       string
 	expectedToken string
+	exePath       string
+	exeSha256     string
 	listener      net.Listener
 	State         *EngineDaemonState
 	proxyGate     *daemonProxyGroupGate
@@ -729,10 +761,13 @@ func StartEngineDaemonServerGo(
 	if defPx != "" {
 		pGate = newDaemonProxyGroupGate(defPx)
 	}
+	selfExePath, selfExeSha := resolveCurrentDaemonBinaryIdentityGo()
 	srv := &EngineDaemonServer{
 		socketAddr:    effAddr,
 		ipcMode:       effIpc,
 		expectedToken: tokClean,
+		exePath:       selfExePath,
+		exeSha256:     selfExeSha,
 		listener:      ln,
 		State:         state,
 		proxyGate:     pGate,
@@ -1082,6 +1117,8 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 			"engine":             "deadhand-go-engine-daemon",
 			"ipc":                ipcVal,
 			"socket_addr":        srv.socketAddr,
+			"exe_path":           srv.exePath,
+			"exe_sha256":         srv.exeSha256,
 			"pid":                os.Getpid(),
 			"uid":                os.Getuid(),
 			"uptime_ms":          time.Since(srv.State.startedAt).Milliseconds(),

@@ -40,6 +40,8 @@ INTEL_DIR = _resolve_intel_dir(ROOT_DIR)
 INTEL_DB_PATH = INTEL_DIR / "deadhand_intel.db"
 INTEL_WORDLISTS_DIR = INTEL_DIR / "wordlists"
 INTEL_NVT_PACK_PATH = INTEL_DIR / "cleanroom_kev_nvt_pack.json"
+INTEL_8LANG_OSV_STREAM_PATH = INTEL_DIR / "cleanroom_8lang_osv_stream.tsv"
+INTEL_EPSS_V3_STREAM_PATH = INTEL_DIR / "epss_scores_v3_stream.tsv"
 INTEL_OSV_STREAM_PATH = INTEL_DIR / "cleanroom_osv_nvd_stream.tsv"
 INTEL_DISTRO_LSC_STREAM_PATH = INTEL_DIR / "cleanroom_distro_lsc_stream.tsv"
 INTEL_CHAINGUARD_STREAM_PATH = INTEL_DIR / "cleanroom_chainguard_stream.tsv"
@@ -177,8 +179,8 @@ def _ro_intel_db_conn(target_db: Path):
         conn = sqlite3.connect(_sqlite_ro_uri(db_pf), uri=True)
         try:
             conn.execute("PRAGMA mmap_size = 0")
-            conn.execute("PRAGMA cache_size = -4096")
-            conn.execute("PRAGMA temp_store = MEMORY")
+            conn.execute("PRAGMA cache_size = -1024")
+            conn.execute("PRAGMA temp_store = FILE")
             yield conn
         finally:
             conn.close()
@@ -205,8 +207,8 @@ def _ro_intel_db_conn(target_db: Path):
         _RO_INTEL_TLS.entry = None
     conn = sqlite3.connect(_sqlite_ro_uri(db_pf), uri=True)
     conn.execute("PRAGMA mmap_size = 0")
-    conn.execute("PRAGMA cache_size = -4096")
-    conn.execute("PRAGMA temp_store = MEMORY")
+    conn.execute("PRAGMA cache_size = -1024")
+    conn.execute("PRAGMA temp_store = FILE")
     _RO_INTEL_TLS.entry = (sig, conn)
     try:
         yield conn
@@ -989,6 +991,12 @@ def _init_intel_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_cve_is_kev ON cve_advisories(is_kev);
         CREATE INDEX IF NOT EXISTS idx_cve_cpe23 ON cve_advisories(cpe23);
         CREATE INDEX IF NOT EXISTS idx_cve_eco_pkg_ci ON cve_advisories(vendor COLLATE NOCASE, product COLLATE NOCASE);
+        CREATE TABLE IF NOT EXISTS epss_scores (
+            cve_id TEXT PRIMARY KEY,
+            epss REAL NOT NULL,
+            percentile REAL NOT NULL,
+            spdx_license TEXT NOT NULL
+        );
         DROP VIEW IF EXISTS distro_lsc_advisories;
         CREATE VIEW distro_lsc_advisories AS
         SELECT
@@ -1272,6 +1280,15 @@ def _populate_registries_into_db(
     proto_cpe_cnt = _seed_protocol_cpe_extractors_table(conn)
     distro_lsc_cnt = int(conn.execute("SELECT COUNT(*) FROM distro_lsc_advisories").fetchone()[0])
     mit_nvt_cnt = _seed_defensive_mit_nvts_table(conn)
+    try:
+        epss_cnt = int(conn.execute("SELECT COUNT(*) FROM epss_scores").fetchone()[0])
+    except sqlite3.OperationalError:
+        epss_cnt = 0
+    epss_sha = (
+        _sha256_file(INTEL_EPSS_V3_STREAM_PATH)
+        if INTEL_EPSS_V3_STREAM_PATH.is_file() and not INTEL_EPSS_V3_STREAM_PATH.is_symlink()
+        else hashlib.sha256(str(epss_cnt).encode()).hexdigest()
+    )
 
     manifests = [
         ("cisa_kev_nvd_osv_cves", "US-Gov-Public-Domain", "CISA KEV (17 U.S.C. 105) + NVD 2.0 CPEMatch + OSV Advisories", cve_count, hashlib.sha256(str(cve_count).encode()).hexdigest(), built_ts),
@@ -1287,6 +1304,15 @@ def _populate_registries_into_db(
         ("tech_fingerprints", "DEADHAND-Clean-Room", "DEADHAND Clean-Room HTTP/DOM CPE 2.3 Signatures", len(CLEANROOM_TECH_SIGNATURES), hashlib.sha256(str(len(CLEANROOM_TECH_SIGNATURES)).encode()).hexdigest(), built_ts),
         ("cleanroom_kev_nvts", "DEADHAND-Clean-Room", "Synthesized KB-Gated CISA KEV NVTs", nvt_count, _sha256_file(nvt_path), built_ts),
     ]
+    if epss_cnt > 0:
+        manifests.append((
+            "first_epss_v3_scores",
+            "Public-Registry-Data",
+            "FIRST.org EPSS v3 Daily Probability & Percentile B-Tree Stream",
+            epss_cnt,
+            epss_sha,
+            built_ts,
+        ))
     if mit_nvt_cnt > 0 and INTEL_DEFENSIVE_MIT_NVTS_PATH.is_file():
         manifests.append((
             "defensive_mit_nvts",
@@ -1316,6 +1342,10 @@ def build_offline_intel_pack(
     target_wl = wordlists_dir or INTEL_WORDLISTS_DIR
     target_nvt = nvt_pack_path or INTEL_NVT_PACK_PATH
     target_db.parent.mkdir(parents=True, exist_ok=True)
+    ws_tmp_sql = ROOT_DIR / "workspaces" / "tmp_runtime"
+    if os.access(ROOT_DIR / "workspaces", os.W_OK):
+        ws_tmp_sql.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.environ.setdefault("SQLITE_TMPDIR", str(ws_tmp_sql))
     built_ts = int(time.time())
 
     with _INTEL_LOCK:
@@ -1340,6 +1370,7 @@ def build_offline_intel_pack(
         try:
             conn.execute("DROP VIEW IF EXISTS distro_lsc_advisories")
             conn.execute("DROP TABLE IF EXISTS cve_advisories")
+            conn.execute("DROP TABLE IF EXISTS epss_scores")
             conn.execute("DROP TABLE IF EXISTS favicon_mmh3")
             conn.execute("DROP TABLE IF EXISTS tech_fingerprints")
             if INTEL_DEFENSIVE_MIT_NVTS_PATH.is_file() and not INTEL_DEFENSIVE_MIT_NVTS_PATH.is_symlink():
@@ -1478,9 +1509,18 @@ def build_offline_intel_pack(
             del kev_vulns
             del rs_non_kev
             conn.commit()
-            for tsv_pf in (INTEL_OSV_STREAM_PATH, *INTEL_OSV_EXTRA_STREAMS, INTEL_NVD_CPEMATCH_STREAM_PATH):
+            has_fresh_8lang = (
+                INTEL_8LANG_OSV_STREAM_PATH.is_file()
+                and not INTEL_8LANG_OSV_STREAM_PATH.is_symlink()
+                and INTEL_8LANG_OSV_STREAM_PATH.stat().st_size > 1024
+            )
+            fresh_8lang_set = frozenset({
+                "go", "pypi", "npm", "crates.io", "maven", "nuget", "packagist", "rubygems",
+            })
+            for tsv_pf in (INTEL_8LANG_OSV_STREAM_PATH, INTEL_OSV_STREAM_PATH, *INTEL_OSV_EXTRA_STREAMS, INTEL_NVD_CPEMATCH_STREAM_PATH):
                 if not tsv_pf.is_file() or tsv_pf.is_symlink():
                     continue
+                is_legacy_osv_tsv = has_fresh_8lang and (tsv_pf == INTEL_OSV_STREAM_PATH)
                 batch: list[tuple[Any, ...]] = []
                 batch_commits = 0
                 with tsv_pf.open("r", encoding="utf-8", errors="ignore") as fh:
@@ -1488,6 +1528,8 @@ def build_offline_intel_pack(
                         cols = raw_ln.rstrip("\n").split("\t")
                         if len(cols) == 15:
                             try:
+                                if is_legacy_osv_tsv and cols[1].strip().lower() in fresh_8lang_set:
+                                    continue
                                 cid_u = cols[0].strip().upper()
                                 if cid_u.startswith(("DSA-", "DLA-", "USN-", "CGA-", "ALSA-", "RLSA-", "ELSA-", "SUSE-SU-")):
                                     continue
@@ -1515,6 +1557,67 @@ def build_offline_intel_pack(
                     conn.executemany("INSERT OR IGNORE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", batch)
                     batch.clear()
                 conn.commit()
+
+            # Populate FIRST EPSS v3 B-Tree (`epss_scores`) and enrich `cve_advisories.epss`
+            epss_seed_rows = [
+                (cid_b.strip().upper(), float(ep_b), 0.995, "Public-Registry-Data")
+                for cid_b, ep_b in BUILTIN_EPSS_HIGH.items()
+                if cid_b.strip().upper().startswith("CVE-")
+            ]
+            if epss_seed_rows:
+                conn.executemany("INSERT OR REPLACE INTO epss_scores VALUES (?,?,?,?)", epss_seed_rows)
+            if INTEL_EPSS_V3_STREAM_PATH.is_file() and not INTEL_EPSS_V3_STREAM_PATH.is_symlink():
+                from core.feed_updater import verify_feed_manifest_sha256
+                ep_man = verify_feed_manifest_sha256(INTEL_EPSS_V3_STREAM_PATH)
+                if not (ep_man.get("manifest_present") and not ep_man.get("verified")):
+                    ep_batch: list[tuple[str, float, float, str]] = []
+                    ep_commits = 0
+                    with INTEL_EPSS_V3_STREAM_PATH.open("r", encoding="utf-8", errors="ignore") as efh:
+                        for raw_ep_ln in efh:
+                            ecols = raw_ep_ln.rstrip("\n").split("\t")
+                            if len(ecols) >= 3:
+                                cid_e = ecols[0].strip().upper()
+                                if not cid_e.startswith("CVE-"):
+                                    continue
+                                try:
+                                    ep_f = float(ecols[1])
+                                    pct_f = float(ecols[2])
+                                except ValueError:
+                                    continue
+                                if not (0.0 <= ep_f <= 1.0 and 0.0 <= pct_f <= 1.0):
+                                    continue
+                                spdx_e = ecols[3].strip() if len(ecols) >= 4 else "Public-Registry-Data"
+                                if spdx_e not in APPROVED_SPDX_LICENSES:
+                                    spdx_e = "Public-Registry-Data"
+                                ep_batch.append((cid_e, ep_f, pct_f, spdx_e))
+                                if len(ep_batch) >= 5000:
+                                    conn.executemany("INSERT OR REPLACE INTO epss_scores VALUES (?,?,?,?)", ep_batch)
+                                    ep_batch.clear()
+                                    ep_commits += 1
+                                    if ep_commits % 6 == 0:
+                                        conn.commit()
+                    if ep_batch:
+                        conn.executemany("INSERT OR REPLACE INTO epss_scores VALUES (?,?,?,?)", ep_batch)
+                        ep_batch.clear()
+                    conn.commit()
+            ep_total_rows = int(conn.execute("SELECT COUNT(*) FROM epss_scores").fetchone()[0])
+            if ep_total_rows >= 1000:
+                conn.execute(
+                    "UPDATE cve_advisories "
+                    "SET epss = COALESCE((SELECT e.epss FROM epss_scores e WHERE e.cve_id = cve_advisories.cve_id), 0.0)"
+                )
+            else:
+                conn.execute(
+                    "UPDATE cve_advisories "
+                    "SET epss = (SELECT e.epss FROM epss_scores e WHERE e.cve_id = cve_advisories.cve_id) "
+                    "WHERE EXISTS (SELECT 1 FROM epss_scores e WHERE e.cve_id = cve_advisories.cve_id)"
+                )
+            conn.execute(
+                "UPDATE cve_advisories "
+                "SET is_kev = 1 "
+                "WHERE is_kev = 0 AND cve_id IN (SELECT DISTINCT cve_id FROM cve_advisories WHERE is_kev = 1)"
+            )
+            conn.commit()
             total_cves = int(conn.execute("SELECT COUNT(*) FROM cve_advisories").fetchone()[0])
             _populate_registries_into_db(conn, built_ts, total_cves, wl_manifest, target_nvt, len(kev_nvts))
             _finalize_intel_db_delete_mode(conn)
@@ -1541,8 +1644,23 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
             if _VERIFIED_NVT_PACK_SIG == cur_sig:
                 return
             if st_nvt.st_size >= 100000:
-                raw_s = INTEL_NVT_PACK_PATH.read_text(encoding="utf-8", errors="ignore")
-                if '"pack_schema": 3' in raw_s[:256] and '"nvt_engine_v": 3' in raw_s[:256] and "cve/detected=" not in raw_s:
+                has_stub_tok = False
+                head_ok = False
+                with INTEL_NVT_PACK_PATH.open("rb") as nfh:
+                    head_b = nfh.read(256)
+                    head_ok = b'"pack_schema": 3' in head_b and b'"nvt_engine_v": 3' in head_b
+                    if head_ok:
+                        nfh.seek(0)
+                        tail_b = b""
+                        while True:
+                            chk_b = nfh.read(65536)
+                            if not chk_b:
+                                break
+                            if b"cve/detected=" in (tail_b + chk_b):
+                                has_stub_tok = True
+                                break
+                            tail_b = chk_b[-24:]
+                if head_ok and not has_stub_tok:
                     _VERIFIED_NVT_PACK_SIG = cur_sig
                     return
         except Exception:
@@ -2565,7 +2683,11 @@ def _refresh_12os_and_software_aliases_if_empty() -> None:
                     "SELECT COUNT(*) FROM cve_advisories WHERE cve_id = 'CVE-2024-23897' AND min_ver = '0.0.0' AND max_ver = '2.442'"
                 ).fetchone()[0]
             )
-            suse_cnt = int(rconn.execute("SELECT COUNT(*) FROM distro_lsc_advisories WHERE distro_ecosystem LIKE 'SUSE:%'").fetchone()[0])
+            suse_cnt = len(
+                rconn.execute(
+                    "SELECT 1 FROM cve_advisories WHERE vendor LIKE 'SUSE:%' AND max_ver != '*' LIMIT 10"
+                ).fetchall()
+            )
             nacos_upd = int(
                 rconn.execute(
                     "SELECT COUNT(*) FROM tech_fingerprints WHERE cpe23 LIKE 'cpe:2.3:a:alibaba:nacos:%' AND pattern LIKE '%(?is)%version%'"
@@ -2988,11 +3110,27 @@ def sync_cleanroom_feeds_via_go(
     ),
     proxy_url: str = "",
 ) -> dict[str, Any]:
-    """Streams official OpenSSF/OSV + CISA KEV advisories via Go and rebuilds `intel/deadhand_intel.db`."""
-    from core.native_bridge import fast_go_sync_feeds
-    sync_meta = fast_go_sync_feeds(str(INTEL_OSV_STREAM_PATH), ecosystems=ecosystems, proxy_url=proxy_url) or {"synced": 0}
+    """Streams official OpenSSF/OSV + FIRST EPSS v3 + CISA KEV advisories via Go and rebuilds `intel/deadhand_intel.db`."""
+    from core.native_bridge import fast_go_sync_epss_v3, fast_go_sync_feeds
+    eco_parts = [e.strip() for e in (ecosystems or "").split(",") if e.strip()]
+    only_8lang = bool(eco_parts) and all(
+        e.lower() in {"go", "pypi", "npm", "crates.io", "maven", "nuget", "packagist", "rubygems"}
+        for e in eco_parts
+    )
+    out_stream_pf = INTEL_8LANG_OSV_STREAM_PATH if only_8lang else INTEL_OSV_STREAM_PATH
+    sync_meta = fast_go_sync_feeds(str(out_stream_pf), ecosystems=ecosystems, proxy_url=proxy_url) or {"synced": 0}
+    if not only_8lang:
+        lang8_meta = fast_go_sync_feeds(
+            str(INTEL_8LANG_OSV_STREAM_PATH),
+            ecosystems="Go,PyPI,npm,crates.io,Maven,NuGet,Packagist,RubyGems",
+            proxy_url=proxy_url,
+        )
+        if isinstance(sync_meta, dict) and lang8_meta:
+            sync_meta["8lang_sync"] = lang8_meta
+    epss_meta = fast_go_sync_epss_v3(str(INTEL_EPSS_V3_STREAM_PATH), proxy_url=proxy_url) or {"ok": False}
     st = build_offline_intel_pack()
     st["sync_report"] = sync_meta
+    st["epss_sync_report"] = epss_meta
     return st
 
 
@@ -3014,6 +3152,7 @@ def get_offline_intel_status(
         counts: dict[str, int] = {}
         for tbl in (
             "cve_advisories",
+            "epss_scores",
             "ieee_oui",
             "public_suffixes",
             "iana_services",
@@ -3058,9 +3197,15 @@ def get_offline_intel_status(
     }
 
 
-_STRICT_SCA_SEMVER_RE = re.compile(r"^v?\d+\.\d+(?:\.\d+){0,2}(?:[-.](?:alpha|beta|rc|pre|dev)[.\-]?\d*)?$", re.I)
+_STRICT_SCA_SEMVER_RE = re.compile(
+    r"^v?\d+(?:\.\d+){1,3}(?:[a-z]{1,2})?(?:[-.~]?(?:nightly|canary|dev|alpha|beta|milestone|pre|rc|cr)[._-]?\d*|(?:[-.~]|(?<![a-z]))(?:a|b|m)[._-]?\d+|[.-]?post[._-]?\d+)?$",
+    re.I,
+)
 _MAVEN_QUALIFIER_SUFFIX_RE = re.compile(
     r"(?i)(?:[.-](?:final|release|ga|jre\d*|android)|\.v20\d{6,12})$"
+)
+_RUBYGEM_PLATFORM_SUFFIX_RE = re.compile(
+    r"(?i)-(?:x86_64-linux(?:-musl|-gnu)?|aarch64-linux(?:-musl|-gnu)?|arm64-darwin|x86_64-darwin|universal-darwin|x64-mingw(?:-ucrt|32)|x86-mingw32|mswin32|java)(?=$|[+])"
 )
 _STRICT_CPE_PATCH_VER_RE = re.compile(
     r"^(?:\d+:)?v?\d+\.\d+(?:\.\d+|p\d+)(?:[a-z]{1,2})?(?:[-.~+][a-z0-9._\-]+)?$", re.I
@@ -3273,6 +3418,39 @@ def _expand_distro_pkg_candidates(pkg_name: str) -> tuple[list[str], list[str]]:
     return primary, fallbacks
 
 
+def _batch_lookup_epss_btree_py(
+    conn: sqlite3.Connection,
+    cve_ids: list[str],
+) -> dict[str, tuple[float, float]]:
+    clean_ids = list(dict.fromkeys(
+        str(c).strip().upper()
+        for c in (cve_ids or [])
+        if str(c or "").strip().upper().startswith("CVE-")
+    ))
+    if not clean_ids:
+        return {}
+    out: dict[str, tuple[float, float]] = {}
+    try:
+        for off in range(0, len(clean_ids), 200):
+            chunk = clean_ids[off : off + 200]
+            ph = ",".join("?" for _ in chunk)
+            for r_cid, r_ep, r_pct in conn.execute(
+                f"SELECT cve_id, epss, percentile FROM epss_scores WHERE cve_id IN ({ph})",
+                chunk,
+            ):
+                out[str(r_cid).upper()] = (round(float(r_ep or 0.0), 5), round(float(r_pct or 0.0), 5))
+    except sqlite3.OperationalError:
+        return {}
+    return out
+
+
+def _has_full_epss_btree_py(conn: sqlite3.Connection) -> bool:
+    try:
+        return conn.execute("SELECT 1 FROM epss_scores LIMIT 1 OFFSET 1000").fetchone() is not None
+    except sqlite3.OperationalError:
+        return False
+
+
 def lookup_cve_offline(cve_id: str, db_path: Path | None = None) -> dict[str, Any] | None:
     cid = str(cve_id or "").strip().upper()
     if not cid:
@@ -3280,17 +3458,34 @@ def lookup_cve_offline(cve_id: str, db_path: Path | None = None) -> dict[str, An
     target_db = db_path or ensure_offline_intel_pack()
     if target_db and Path(target_db).is_file():
         with _ro_intel_db_conn(Path(target_db)) as conn:
+            ep_row = None
+            has_full_ep = _has_full_epss_btree_py(conn)
+            with contextlib.suppress(sqlite3.OperationalError):
+                ep_row = conn.execute(
+                    "SELECT epss, percentile FROM epss_scores WHERE cve_id = ? LIMIT 1",
+                    (cid,),
+                ).fetchone()
             row = conn.execute(
                 "SELECT cve_id, vendor, product, cpe23, cvss, severity, cwe, is_kev, ransomware_use, epss, summary, remediation, spdx_license "
                 "FROM cve_advisories WHERE cve_id = ? ORDER BY is_kev DESC, cvss DESC LIMIT 1",
                 (cid,),
             ).fetchone()
             if row:
+                ep_val = round(float(ep_row[0]), 5) if ep_row is not None else (0.0 if has_full_ep else round(float(row[9]), 5))
+                pct_val = round(float(ep_row[1]), 5) if ep_row is not None else 0.0
                 return {
                     "cve_id": row[0], "vendor": row[1], "product": row[2], "cpe23": row[3],
                     "cvss": float(row[4]), "severity": row[5], "cwe": row[6], "is_kev": bool(row[7]),
-                    "ransomware_use": row[8], "epss": float(row[9]), "summary": row[10],
-                    "remediation": row[11], "spdx_license": row[12],
+                    "ransomware_use": row[8], "epss": ep_val, "epss_percentile": pct_val,
+                    "summary": row[10], "remediation": row[11], "spdx_license": row[12],
+                }
+            if ep_row is not None:
+                return {
+                    "cve_id": cid, "vendor": "", "product": "", "cpe23": "",
+                    "cvss": 0.0, "severity": "Unknown", "cwe": "CWE-1104", "is_kev": False,
+                    "ransomware_use": "Unknown", "epss": round(float(ep_row[0]), 5),
+                    "epss_percentile": round(float(ep_row[1]), 5),
+                    "summary": cid, "remediation": "", "spdx_license": "Public-Registry-Data",
                 }
     if db_path is None:
         from core.native_bridge import fast_rust_lookup_cve
@@ -3298,70 +3493,329 @@ def lookup_cve_offline(cve_id: str, db_path: Path | None = None) -> dict[str, An
     return None
 
 
+def decode_sca_npm_pkg_name_py(raw: str) -> str:
+    s = str(raw or "").strip()
+    if len(s) >= 3 and s[:3].lower() == "%40":
+        s = "@" + s[3:]
+    if "%2f" in s.lower():
+        s = re.sub(r"(?i)%2f", "/", s)
+    return s
+
+
+def strip_rubygem_platform_suffix_py(raw: str) -> str:
+    return _RUBYGEM_PLATFORM_SUFFIX_RE.sub("", str(raw or "").strip())
+
+
+def normalize_sca_ecosystem_name_py(raw_eco: str) -> str:
+    low = str(raw_eco or "").strip().lower()
+    return {
+        "go": "Go", "golang": "Go",
+        "pypi": "PyPI", "python": "PyPI",
+        "npm": "npm",
+        "crates.io": "crates.io", "cargo": "crates.io", "crates": "crates.io", "rust": "crates.io",
+        "maven": "Maven",
+        "nuget": "NuGet",
+        "packagist": "Packagist", "composer": "Packagist",
+        "rubygems": "RubyGems", "gem": "RubyGems",
+        "pub": "Pub",
+        "hex": "Hex",
+    }.get(low, str(raw_eco or "").strip())
+
+
+def _extract_git_pseudo_timestamp_py(raw_ver: str) -> str:
+    low = str(raw_ver or "").strip().lower().split("+", 1)[0]
+    parts = low.split("-")
+    if len(parts) < 3:
+        return ""
+    sha = parts[-1]
+    if len(sha) < 7 or not all(c in "0123456789abcdef" for c in sha):
+        return ""
+    ts_seg = parts[-2].rsplit(".", 1)[-1]
+    if len(ts_seg) == 14 and ts_seg.isdigit():
+        return ts_seg
+    return ""
+
+
 def _normalize_sca_semver_token(raw: str, is_min: bool = False) -> str:
     s = str(raw or "").strip().lstrip("<>=").strip()
+    s = strip_rubygem_platform_suffix_py(s)
+    if "+" in s:
+        p_idx = s.find("+")
+        if p_idx > 0:
+            s = s[:p_idx]
+    if len(s) >= 2 and s[0] in ("v", "V") and s[1].isdigit():
+        s = s[1:]
     if is_min:
         if s in ("*", "0", "", "0.0.0-0"):
             return "0.0.0"
         if s.endswith("-0") and len(s) > 2:
             s = s[:-2]
-        if s.isdigit():
-            return f"{s}.0.0"
-    s = _MAVEN_QUALIFIER_SUFFIX_RE.sub("", s)
+    low = s.lower()
+    for suf in (
+        ".final", "-final", ".release", "-release", ".ga", "-ga",
+        "-jre8", "-jre11", "-jre", "-android",
+    ):
+        if low.endswith(suf) and len(s) > len(suf):
+            s = s[: len(s) - len(suf)]
+            low = s.lower()
+            break
+    v_idx = low.rfind(".v20")
+    if v_idx > 0:
+        tail_digits = low[v_idx + 2 :]
+        if len(tail_digits) >= 6 and tail_digits.isdigit():
+            s = s[:v_idx]
     return s
+
+
+def _extract_pre_ordinal_py(rest: str) -> int:
+    s = rest.lstrip(".-_")
+    d_end = 0
+    while d_end < len(s) and "0" <= s[d_end] <= "9":
+        d_end += 1
+    if d_end == 0:
+        return 0
+    n = int(s[:d_end])
+    return 89 if n > 89 else n
+
+
+def _classify_prerelease_tag_rank_py(pre_tag: str, is_inline: bool) -> int:
+    p = str(pre_tag or "").strip().lower()
+    if not p:
+        return 0
+    if p.startswith("nightly"):
+        return -450 + _extract_pre_ordinal_py(p[7:])
+    if p.startswith("canary"):
+        return -450 + _extract_pre_ordinal_py(p[6:])
+    if p.startswith("dev"):
+        return -400 + _extract_pre_ordinal_py(p[3:])
+    if p.startswith("alpha"):
+        return -300 + _extract_pre_ordinal_py(p[5:])
+    if p.startswith("beta"):
+        return -200 + _extract_pre_ordinal_py(p[4:])
+    if p.startswith("milestone"):
+        return -150 + _extract_pre_ordinal_py(p[9:])
+    if p.startswith("preview"):
+        return -150 + _extract_pre_ordinal_py(p[7:])
+    if p.startswith("pre"):
+        return -150 + _extract_pre_ordinal_py(p[3:])
+    if p.startswith("rc"):
+        return -100 + _extract_pre_ordinal_py(p[2:])
+    if p.startswith("cr") and (len(p) == 2 or p[2] in ".-_" or ("0" <= p[2] <= "9")):
+        return -100 + _extract_pre_ordinal_py(p[2:])
+    if is_inline:
+        if len(p) == 1 and "a" <= p[0] <= "z":
+            return ord(p[0]) - ord("a") + 1
+        if len(p) >= 2 and "0" <= p[1] <= "9":
+            if p[0] == "a":
+                return -300 + _extract_pre_ordinal_py(p[1:])
+            if p[0] == "b":
+                return -200 + _extract_pre_ordinal_py(p[1:])
+            if p[0] == "m":
+                return -150 + _extract_pre_ordinal_py(p[1:])
+        return 0
+    if len(p) == 1 or p[1] in ".-_" or ("0" <= p[1] <= "9"):
+        if p[0] == "a":
+            return -300 + _extract_pre_ordinal_py(p[1:])
+        if p[0] == "b":
+            return -200 + _extract_pre_ordinal_py(p[1:])
+        if p[0] == "m":
+            return -150 + _extract_pre_ordinal_py(p[1:])
+    return 0
+
+
+def _parse_sca_semver_tuple_ext_py(
+    raw_v: str,
+    allow_single_part: bool = False,
+) -> tuple[int, int, int, int, int] | None:
+    s = str(raw_v or "").strip().lower()
+    if s.startswith("v"):
+        s = s[1:]
+    plus_idx = s.find("+")
+    if plus_idx >= 0:
+        s = s[:plus_idx]
+    pre_rank = 0
+    has_hyphen_pre = False
+    hyph_idx = s.find("-")
+    if hyph_idx >= 0:
+        has_hyphen_pre = True
+        pre_rank = _classify_prerelease_tag_rank_py(s[hyph_idx + 1 :], False)
+        if pre_rank == 0:
+            return None
+        s = s[:hyph_idx]
+    parts = s.split(".")
+    post_rank = 0
+    if not has_hyphen_pre:
+        for k in range(1, len(parts)):
+            seg_k = parts[k]
+            if seg_k and not ("0" <= seg_k[0] <= "9"):
+                dot_tail = ".".join(parts[k:])
+                r_dot = _classify_prerelease_tag_rank_py(dot_tail, False)
+                if r_dot != 0:
+                    pre_rank = r_dot
+                    has_hyphen_pre = True
+                    parts = parts[:k]
+                    break
+                if dot_tail.startswith("post"):
+                    post_rank = _extract_pre_ordinal_py(dot_tail[4:]) or 1
+                    parts = parts[:k]
+                    break
+                return None
+    min_parts = 1 if allow_single_part else 2
+    if len(parts) < min_parts or len(parts) > 4:
+        return None
+    out = [0, 0, 0, 0, 0]
+    for i in range(min(len(parts), 4)):
+        seg = parts[i]
+        if i == len(parts) - 1 and not has_hyphen_pre and pre_rank == 0:
+            d_end = 0
+            while d_end < len(seg) and "0" <= seg[d_end] <= "9":
+                d_end += 1
+            if 0 < d_end < len(seg):
+                r_in = _classify_prerelease_tag_rank_py(seg[d_end:], True)
+                if r_in != 0:
+                    pre_rank = r_in
+                    seg = seg[:d_end]
+        if not seg or not seg.isdigit():
+            return None
+        out[i] = int(seg)
+    if post_rank > 0 and len(parts) <= 3 and out[3] == 0:
+        out[3] = post_rank
+    out[4] = pre_rank
+    return (out[0], out[1], out[2], out[3], out[4])
+
+
+def expand_sca_package_candidates_py(raw_eco: str, raw_pkg: str, raw_ver: str = "") -> tuple[str, str, list[str]]:
+    """1:1 mirror of Go `expandScaPackageCandidatesGo` across all 8 language ecosystems."""
+    eco = normalize_sca_ecosystem_name_py(raw_eco)
+    pkg = str(raw_pkg or "").strip()
+    if not eco or not pkg:
+        return "", "", []
+    cands: list[str] = []
+
+    def _add(val: str) -> None:
+        t = val.strip()
+        if t and t not in cands:
+            cands.append(t)
+
+    if eco == "Go":
+        if pkg.lower() in ("go", "stdlib"):
+            pkg = "stdlib"
+            _add("stdlib")
+        else:
+            _add(pkg)
+            m_vn = re.match(r"^(.+)/v([2-9]\d*)$", pkg)
+            if m_vn:
+                _add(m_vn.group(1))
+            else:
+                vt = _parse_sca_semver_tuple_ext_py(_normalize_sca_semver_token(raw_ver, is_min=False), True)
+                if vt is not None and vt[0] >= 2:
+                    _add(f"{pkg}/v{vt[0]}")
+    elif eco == "PyPI":
+        pkg = pkg.lower()
+        pep_norm = re.sub(r"[-_.]+", "-", pkg).strip("-")
+        for p_var in (pkg, pep_norm, pep_norm.replace("-", "_"), pep_norm.replace("-", ".")):
+            _add(p_var)
+    elif eco == "npm":
+        pkg = decode_sca_npm_pkg_name_py(pkg).lower()
+        _add(pkg)
+    elif eco == "crates.io":
+        pkg = pkg.lower()
+        for c_var in (pkg, pkg.replace("_", "-"), pkg.replace("-", "_")):
+            _add(c_var)
+    elif eco == "Maven":
+        pkg = pkg.replace("/", ":")
+        _add(pkg)
+        _add(pkg.lower())
+    elif eco == "NuGet":
+        _add(pkg)
+    elif eco == "Packagist":
+        pkg = re.sub(r"(?i)%2f", "/", pkg).lower()
+        _add(pkg)
+    elif eco == "RubyGems":
+        pkg = pkg.lower()
+        _add(pkg)
+    else:
+        _add(pkg)
+    return eco, pkg, cands
+
+
+def compare_sca_semver_bounds_py(ver: str, raw_min: str, raw_max: str) -> bool:
+    """1:1 mirror of Go `compareSemverSimpleGo` across all 8 language ecosystems."""
+    s_max_raw = str(raw_max or "").strip()
+    if not s_max_raw or s_max_raw == "*":
+        return False
+    max_inc = s_max_raw.startswith("<=")
+    ts_v = _extract_git_pseudo_timestamp_py(ver)
+    ts_m = _extract_git_pseudo_timestamp_py(s_max_raw)
+    if ts_v or ts_m:
+        if not (ts_v and ts_m):
+            return False
+        s_min_raw = str(raw_min or "").strip()
+        if s_min_raw not in ("", "*", "0"):
+            ts_min = _extract_git_pseudo_timestamp_py(_normalize_sca_semver_token(s_min_raw, is_min=True))
+            if not ts_min or ts_v < ts_min:
+                return False
+        return (ts_v <= ts_m) if max_inc else (ts_v < ts_m)
+
+    norm_ver = _normalize_sca_semver_token(ver, is_min=False)
+    cur_t = _parse_sca_semver_tuple_ext_py(norm_ver, False)
+    if cur_t is None:
+        return False
+
+    eff_max = _normalize_sca_semver_token(s_max_raw, is_min=False)
+    max_t = _parse_sca_semver_tuple_ext_py(eff_max, True)
+    if max_t is None:
+        return False
+
+    s_min = str(raw_min or "").strip()
+    if s_min in ("", "*", "0") and max_t[4] < 0 and cur_t[4] >= 0:
+        return False
+    eff_min = _normalize_sca_semver_token(s_min, is_min=True)
+    if eff_min and eff_min != "0.0.0":
+        if _extract_git_pseudo_timestamp_py(eff_min):
+            return False
+        min_t = _parse_sca_semver_tuple_ext_py(eff_min, True)
+        if min_t is None or cur_t < min_t:
+            return False
+    return (cur_t <= max_t) if max_inc else (cur_t < max_t)
 
 
 def query_offline_sca_advisories(
     deps: list[tuple[str, str, str]],
     db_path: Path | None = None,
 ) -> dict[tuple[str, str, str], dict[str, Any]]:
-    """Queries `intel/deadhand_intel.db` B-Tree (`idx_cve_eco_pkg_ci`) for SemVer-verified package CVEs."""
+    """Queries `intel/deadhand_intel.db` B-Tree (`idx_cve_eco_pkg_ci` + `epss_scores`) for 8-language SemVer CVEs."""
     if not deps:
         return {}
     target_db = db_path or ensure_offline_intel_pack()
     if not Path(target_db).is_file():
         return {}
-    from core.advisory_kb import parse_semver, version_in_range
 
     hits: dict[tuple[str, str, str], dict[str, Any]] = {}
+    all_matched_cves: list[str] = []
+    fallback_epss_by_cve: dict[str, float] = {}
     with _ro_intel_db_conn(Path(target_db)) as conn:
         sql = (
-            "SELECT cve_id, min_ver, max_ver, cvss, severity, is_kev FROM cve_advisories "
+            "SELECT cve_id, min_ver, max_ver, cvss, severity, is_kev, epss FROM cve_advisories "
             "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' LIMIT 2048"
         )
         for eco, pkg, ver in deps[:1000]:
-            norm_ver = _normalize_sca_semver_token(ver, is_min=False)
-            cur_t = parse_semver(norm_ver)
-            if not _STRICT_SCA_SEMVER_RE.match(norm_ver) or cur_t is None:
+            canon_eco, _norm_pkg, cand_pkgs = expand_sca_package_candidates_py(eco, pkg, ver)
+            if not canon_eco or not cand_pkgs:
                 continue
-            cand_pkgs = [pkg]
-            if eco == "PyPI":
-                pep_norm = re.sub(r"[-_.]+", "-", pkg.lower())
-                for p_var in (pep_norm, pep_norm.replace("-", "_"), pep_norm.replace("-", ".")):
-                    if p_var not in cand_pkgs:
-                        cand_pkgs.append(p_var)
             matched_cves: list[str] = []
             top_cvss = 0.0
             any_kev = False
             for c_pkg in cand_pkgs:
-                for cid, min_v, max_v, cvss_v, _sev_v, kev_v in conn.execute(sql, (eco, c_pkg)):
-                    raw_max_s = str(max_v or "").strip()
-                    max_inc = raw_max_s.startswith("<=")
-                    eff_min = _normalize_sca_semver_token(str(min_v or ""), is_min=True)
-                    eff_max = _normalize_sca_semver_token(raw_max_s, is_min=False)
-                    if not _STRICT_SCA_SEMVER_RE.match(eff_min) or not _STRICT_SCA_SEMVER_RE.match(eff_max):
-                        continue
-                    if str(min_v or "") in ("*", "0", "") and _PRERELEASE_TAG_RE.search(eff_max) and not _PRERELEASE_TAG_RE.search(norm_ver):
-                        continue
-                    min_t, max_t = parse_semver(eff_min), parse_semver(eff_max)
-                    if min_t is None or max_t is None:
-                        continue
-                    if (not max_inc and min_t >= max_t) or (max_inc and min_t > max_t):
-                        continue
-                    in_rng = (min_t <= cur_t <= max_t) if max_inc else version_in_range(norm_ver, eff_min, eff_max)
-                    if in_rng:
-                        if cid not in matched_cves:
-                            matched_cves.append(str(cid))
+                for cid, min_v, max_v, cvss_v, _sev_v, kev_v, epss_v in conn.execute(sql, (canon_eco, c_pkg)):
+                    if compare_sca_semver_bounds_py(ver, str(min_v or ""), str(max_v or "")):
+                        cid_s = str(cid)
+                        if cid_s not in matched_cves:
+                            matched_cves.append(cid_s)
+                            all_matched_cves.append(cid_s)
+                        ep_f = float(epss_v or 0.0)
+                        if ep_f > fallback_epss_by_cve.get(cid_s.upper(), 0.0):
+                            fallback_epss_by_cve[cid_s.upper()] = round(ep_f, 5)
                         if float(cvss_v) > top_cvss:
                             top_cvss = float(cvss_v)
                         if int(kev_v) == 1:
@@ -3369,9 +3823,28 @@ def query_offline_sca_advisories(
             if matched_cves:
                 top_sev = "Critical" if top_cvss >= 9.0 else ("High" if top_cvss >= 7.0 else ("Medium" if top_cvss >= 4.0 else "Low"))
                 hits[(eco, pkg, ver)] = {
-                    "eco": eco, "pkg": pkg, "ver": ver, "cves": matched_cves[:32],
-                    "sev": top_sev, "cvss": top_cvss if top_cvss > 0.0 else 7.5, "kev": any_kev,
+                    "eco": canon_eco, "pkg": pkg, "ver": ver, "cves": matched_cves[:512],
+                    "sev": top_sev, "cvss": top_cvss if top_cvss > 0.0 else 7.5,
+                    "kev": any_kev, "is_kev": any_kev, "epss": 0.0, "epss_percentile": 0.0,
                 }
+        if hits and all_matched_cves:
+            ep_map = _batch_lookup_epss_btree_py(conn, all_matched_cves)
+            has_full_ep = _has_full_epss_btree_py(conn)
+            for h_obj in hits.values():
+                max_ep = 0.0
+                max_pct = 0.0
+                for c_tok in h_obj["cves"]:
+                    cu = str(c_tok).upper()
+                    if cu in ep_map:
+                        ep_v, pct_v = ep_map[cu]
+                        if ep_v > max_ep:
+                            max_ep = ep_v
+                        if pct_v > max_pct:
+                            max_pct = pct_v
+                    elif not has_full_ep and fallback_epss_by_cve.get(cu, 0.0) > max_ep:
+                        max_ep = fallback_epss_by_cve[cu]
+                h_obj["epss"] = max_ep
+                h_obj["epss_percentile"] = max_pct
     return hits
 
 
@@ -3599,9 +4072,11 @@ def query_offline_distro_advisories(
         sb = up_b.strip().lower().split(".")
         return len(sa) >= 2 and len(sb) >= 2 and bool(sa[0]) and sa[0] == sb[0] and sa[1] == sb[1]
 
+    cve_kev_set: set[str] = set()
+    cve_fallback_epss: dict[str, float] = {}
     with _ro_intel_db_conn(Path(target_db)) as conn:
         sql = (
-            "SELECT cve_id, min_ver, max_ver, cvss, cwe FROM cve_advisories "
+            "SELECT cve_id, min_ver, max_ver, cvss, cwe, is_kev, epss FROM cve_advisories "
             "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' "
             "ORDER BY is_kev DESC, cve_id DESC LIMIT 2500"
         )
@@ -3631,9 +4106,15 @@ def query_offline_distro_advisories(
                     break
                 for vend in vendors:
                     for c_prod in cand_group:
-                        for cid, min_v, max_v, cvss_v, cwe_v in conn.execute(sql, (vend, c_prod)):
+                        for cid, min_v, max_v, cvss_v, cwe_v, kev_v, epss_v in conn.execute(sql, (vend, c_prod)):
                             if not max_v or max_v in ("*", "0") or " " in str(max_v) or str(max_v).startswith("0~"):
                                 continue
+                            cid_up = str(cid).upper()
+                            if int(kev_v or 0) == 1:
+                                cve_kev_set.add(cid_up)
+                            ep_f = float(epss_v or 0.0)
+                            if ep_f > cve_fallback_epss.get(cid_up, 0.0):
+                                cve_fallback_epss[cid_up] = round(ep_f, 5)
                             if c_prod == src_pkg and has_explicit_src:
                                 used_src_ver = True
                             if c_prod != pkg_name:
@@ -3778,7 +4259,34 @@ def query_offline_distro_advisories(
             "qod_score": 97,
             "confidence": "Confirmed-LSC (QoD: 97%)",
             "distro_backport_likely": False,
+            "epss": 0.0,
+            "epss_percentile": 0.0,
+            "is_kev": False,
         })
+    if results:
+        all_distro_cves = [c for r_it in results for c in (r_it.get("cves") or [])]
+        with _ro_intel_db_conn(Path(target_db)) as conn:
+            ep_map_d = _batch_lookup_epss_btree_py(conn, all_distro_cves)
+            has_full_ep_d = _has_full_epss_btree_py(conn)
+        for r_it in results:
+            max_ep_d = 0.0
+            max_pct_d = 0.0
+            any_kev_d = False
+            for c_tok in r_it.get("cves") or []:
+                cu = str(c_tok).upper()
+                if cu in cve_kev_set:
+                    any_kev_d = True
+                if cu in ep_map_d:
+                    ep_v, pct_v = ep_map_d[cu]
+                    if ep_v > max_ep_d:
+                        max_ep_d = ep_v
+                    if pct_v > max_pct_d:
+                        max_pct_d = pct_v
+                elif not has_full_ep_d and cve_fallback_epss.get(cu, 0.0) > max_ep_d:
+                    max_ep_d = cve_fallback_epss[cu]
+            r_it["epss"] = max_ep_d
+            r_it["epss_percentile"] = max_pct_d
+            r_it["is_kev"] = any_kev_d
     return results
 
 

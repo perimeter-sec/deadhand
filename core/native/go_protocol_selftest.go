@@ -3,6 +3,7 @@
 package main
 
 import (
+	"archive/tar"
 	"archive/zip"
 	"bufio"
 	"bytes"
@@ -3524,6 +3525,206 @@ func runMultiDistroDebianAlasWolfiAndRpmSourceWireCheckGo() (bool, string) {
 	return true, "DebianTrackerO1+DebianOvalDPKG+OsvWithdrawn+WolfiCGA+Alas2_2023_GzipXml+RpmSourceRpm+Pep503 OK"
 }
 
+func runOsv8LangOciVfsAndFirstEpssV3WireCheckGo() (bool, string) {
+	// 1. Daemon binary identity (exe_path + 64-hex exe_sha256)
+	exeP, exeSha := resolveCurrentDaemonBinaryIdentityGo()
+	if exeP == "" || len(exeSha) != 64 {
+		return false, fmt.Sprintf("daemon self identity missing: path=%q sha=%q", exeP, exeSha)
+	}
+
+	// 2. OSV Withdrawn rejection + GHSA/RUSTSEC/PYSEC/GO -> multi-CVE expansion + GIT+versions[] compaction
+	withdrawnEnt := osvEntry{
+		ID:        "GHSA-0000-0000-0000",
+		Withdrawn: "2026-06-01T00:00:00Z",
+		Aliases:   []string{"CVE-2026-10001"},
+		Affected: []osvAffected{{
+			Package: osvPackage{Ecosystem: "npm", Name: "lodash"},
+			Ranges:  []osvRange{{Type: "SEMVER", Events: []osvEvent{{Introduced: "0"}, {Fixed: "4.17.21"}}}},
+		}},
+	}
+	if len(resolveAllAdvCveIDsGo(&withdrawnEnt)) != 0 || len(extractOsvRowsWithIDsGo(&withdrawnEnt, []string{"CVE-2026-10001"})) != 0 {
+		return false, "withdrawn OSV advisory was not rejected"
+	}
+	multiEnt := osvEntry{
+		ID:       "GHSA-xxxx-yyyy-zzzz",
+		Aliases:  []string{"CVE-2024-11111", "RUSTSEC-2024-0001"},
+		Upstream: []string{"CVE-2024-22222"},
+		Affected: []osvAffected{{
+			Package:  osvPackage{Ecosystem: "NuGet", Name: "System.Text.Json"},
+			Ranges:   []osvRange{{Type: "GIT", Events: []osvEvent{{Introduced: "0"}, {Fixed: "abcdef0123456789abcdef0123456789abcdef01"}}}},
+			Versions: []string{"1.2.0", "1.2.1", "1.2.2", "2.0.4"},
+		}},
+	}
+	cids := resolveAllAdvCveIDsGo(&multiEnt)
+	mRows := extractOsvRowsWithIDsGo(&multiEnt, cids)
+	if len(cids) != 2 || len(mRows) != 4 {
+		return false, fmt.Sprintf("multi-CVE + GIT versions[] compaction mismatch: cids=%v rows=%d", cids, len(mRows))
+	}
+	if !compareSemverSimpleGo("1.2.1", "1.2.0", "<=1.2.2") ||
+		compareSemverSimpleGo("1.2.3", "1.2.0", "<=1.2.2") ||
+		!compareSemverSimpleGo("2.0.4", "2.0.4", "<=2.0.4") ||
+		compareSemverSimpleGo("1.5.0", "2.0.4", "<=2.0.4") {
+		return false, "contiguous inclusive <=max_ver evaluation failed"
+	}
+
+	// 3. 8-Language Name & SemVer normalization parity checks
+	eGo, pGo, cGo := expandScaPackageCandidatesGo("golang", "github.com/golang-jwt/jwt", "4.4.3")
+	if eGo != "Go" || pGo != "github.com/golang-jwt/jwt" || len(cGo) < 2 || cGo[1] != "github.com/golang-jwt/jwt/v4" {
+		return false, fmt.Sprintf("Go /vN candidate expansion failed: %v", cGo)
+	}
+	_, pStd, _ := expandScaPackageCandidatesGo("Go", "go", "1.21.4")
+	if pStd != "stdlib" {
+		return false, "Go stdlib normalization failed"
+	}
+	ePy, _, cPy := expandScaPackageCandidatesGo("PyPI", "Python_Multipart", "0.0.6")
+	if ePy != "PyPI" || len(cPy) < 2 || cPy[1] != "python-multipart" {
+		return false, fmt.Sprintf("PyPI PEP-503 normalization failed: %v", cPy)
+	}
+	eNpm, pNpm, _ := expandScaPackageCandidatesGo("npm", "%40babel%2Ftraverse", "7.23.1")
+	if eNpm != "npm" || pNpm != "@babel/traverse" || buildArtifactPurlGo("npm", "%40babel/traverse", "7.23.1") != "pkg:npm/%40babel/traverse@7.23.1" {
+		return false, "npm %40scope/pkg normalization or single-%40 purl failed"
+	}
+	eRs, _, cRs := expandScaPackageCandidatesGo("cargo", "tokio_rustls", "0.24.0")
+	if eRs != "crates.io" || len(cRs) < 2 || cRs[1] != "tokio-rustls" {
+		return false, fmt.Sprintf("crates.io cargo/'-'/'_' normalization failed: %v %v", eRs, cRs)
+	}
+	eMv, pMv, _ := expandScaPackageCandidatesGo("Maven", "Org.SpringFramework/Spring-WebMvc", "5.3.18.RELEASE")
+	if eMv != "Maven" || pMv != "Org.SpringFramework:Spring-WebMvc" ||
+		!compareSemverSimpleGo("5.3.18.RELEASE", "5.3.0", "5.3.19") ||
+		!compareSemverSimpleGo("4.1.99.Final", "4.1.0", "4.1.100.CR1") {
+		return false, "Maven groupId:artifactId or .RELEASE/.Final/.CR1 SemVer failed"
+	}
+	if !compareSemverSimpleGo("8.0.0.0", "8.0.0", "8.0.5") ||
+		compareSemverSimpleGo("8.0.0.0", "0.0.0", "8.0.0") ||
+		!compareSemverSimpleGo("13.0.1.2", "13.0.1.1", "13.0.2") ||
+		!compareSemverSimpleGo("11.0.0-preview.1", "11.0.0-preview.0", "11.0.0-preview.2") ||
+		!compareSemverSimpleGo("8.0.0-rc.1.23419.4", "8.0.0-rc.1", "8.0.5") ||
+		!compareSemverSimpleGo("1.2.3a", "1.2.3", "1.2.3.1") {
+		return false, "NuGet 4-segment / preview / multi-dot SemVer parity failed"
+	}
+	ePk, pPk, _ := expandScaPackageCandidatesGo("composer", "Symfony%2FHttp-Kernel", "v6.3.5")
+	if ePk != "Packagist" || pPk != "symfony/http-kernel" {
+		return false, "Packagist vendor/pkg normalization failed"
+	}
+	if !compareSemverSimpleGo("7.0.4.pre1", "7.0.0", "7.0.4.rc1") ||
+		!compareSemverSimpleGo("7.0.4.rc1", "7.0.0", "7.0.4") ||
+		compareSemverSimpleGo("7.0.4", "0", "7.0.4.rc1") ||
+		!compareSemverSimpleGo("1.15.4-x86_64-linux", "1.15.0", "1.16.0") {
+		return false, "RubyGems .pre1/.rc1/platform SemVer normalization failed"
+	}
+
+	// 4. Multi-layer OCI VFS extraction: *.deps.json + 5 lockfile fallbacks
+	var l1 bytes.Buffer
+	gz1, _ := gzip.NewWriterLevel(&l1, gzip.BestSpeed)
+	tw1 := tar.NewWriter(gz1)
+	depsJson := []byte(`{"libraries":{"MyApp/1.0.0":{"type":"project"},"Newtonsoft.Json/12.0.3":{"type":"package"}}}`)
+	nugetLock := []byte(`{"version":1,"dependencies":{"net8.0":{"System.Text.Json":{"type":"Transitive","resolved":"8.0.0.0"},"LocalProj":{"type":"Project","resolved":"1.0.0"}}}}`)
+	compLock := []byte(`{"packages":[{"name":"symfony/http-kernel","version":"v6.3.5"}]}`)
+	gemLock := []byte("GEM\n  specs:\n    actionpack (7.0.4.pre1)\n    nokogiri (1.15.4-x86_64-linux)\n")
+	cargoLock := []byte("[[package]]\nname = \"local-app\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"h2\"\nversion = \"0.3.20\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n")
+	npmLock := []byte(`{"lockfileVersion":3,"packages":{"":{"name":"ui","version":"1.0.0"},"node_modules/@babel/traverse":{"version":"7.23.1"},"node_modules/eslint":{"version":"8.0.0","dev":true}}}`)
+	for _, entry := range []struct {
+		p string
+		b []byte
+	}{
+		{"app/dotnet/MyApp.deps.json", depsJson},
+		{"app/dotnet/packages.lock.json", nugetLock},
+		{"app/php/composer.lock", compLock},
+		{"app/ruby/Gemfile.lock", gemLock},
+		{"app/rust/Cargo.lock", cargoLock},
+		{"app/web/package-lock.json", npmLock},
+	} {
+		if err := writePaddedTarEntrySelftestGo(tw1, entry.p, entry.b, int64(len(entry.b))); err != nil {
+			return false, err.Error()
+		}
+	}
+	_ = tw1.Close()
+	_ = gz1.Close()
+
+	var outer bytes.Buffer
+	gzo, _ := gzip.NewWriterLevel(&outer, gzip.BestSpeed)
+	two := tar.NewWriter(gzo)
+	mDoc := []byte(`[{"Config":"config.json","Layers":["layer1.tar.gz"]}]`)
+	cDoc := []byte(`{"config":{"User":"65532:65532"}}`)
+	_ = writePaddedTarEntrySelftestGo(two, "manifest.json", mDoc, int64(len(mDoc)))
+	_ = writePaddedTarEntrySelftestGo(two, "config.json", cDoc, int64(len(cDoc)))
+	_ = writePaddedTarEntrySelftestGo(two, "layer1.tar.gz", l1.Bytes(), int64(l1.Len()))
+	_ = two.Close()
+	_ = gzo.Close()
+
+	ociRep := InspectOciArchiveFromBytesGo(outer.Bytes(), "m06-8lang-vfs.tar.gz")
+	if !ociRep.OK {
+		return false, "OCI 8-lang lockfile/deps.json VFS failed: " + ociRep.Error
+	}
+	gotPurls := make(map[string]bool, len(ociRep.Dependencies))
+	for _, d := range ociRep.Dependencies {
+		gotPurls[d.Purl] = true
+	}
+	for _, expP := range []string{
+		"pkg:nuget/Newtonsoft.Json@12.0.3",
+		"pkg:nuget/System.Text.Json@8.0.0.0",
+		"pkg:composer/symfony/http-kernel@6.3.5",
+		"pkg:gem/actionpack@7.0.4.pre1",
+		"pkg:gem/nokogiri@1.15.4",
+		"pkg:cargo/h2@0.3.20",
+		"pkg:npm/%40babel/traverse@7.23.1",
+	} {
+		if !gotPurls[expP] {
+			return false, fmt.Sprintf("missing OCI 8-lang VFS purl %s (got=%v)", expP, gotPurls)
+		}
+	}
+	if gotPurls["pkg:nuget/MyApp@1.0.0"] || gotPurls["pkg:nuget/LocalProj@1.0.0"] ||
+		gotPurls["pkg:cargo/local-app@0.1.0"] || gotPurls["pkg:npm/eslint@8.0.0"] {
+		return false, "OCI VFS leaked project/workspace/dev-only dependency"
+	}
+
+	// 5. FIRST EPSS v3 O(1)-RAM Gzip CSV stream + SSRF block + dead-proxy fail-closed
+	var gzCsv bytes.Buffer
+	gzw := gzip.NewWriter(&gzCsv)
+	_, _ = gzw.Write([]byte("#model_version:v2026.06.15,score_date:2026-12-21T12:00:20Z\ncve,epss,percentile\nCVE-2021-44228,0.97565,0.99985\nCVE-2022-22965,0.97210,0.99950\n"))
+	_ = gzw.Close()
+	epSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/gzip")
+		w.WriteHeader(200)
+		_, _ = w.Write(gzCsv.Bytes())
+	}))
+	defer epSrv.Close()
+
+	tmpDir, tErr := os.MkdirTemp("", "dh_epss_st68_*")
+	if tErr != nil {
+		return false, tErr.Error()
+	}
+	defer os.RemoveAll(tmpDir)
+	epOut := filepath.Join(tmpDir, "epss_v3.tsv")
+
+	if _, errLoop := StreamSyncFirstEpssV3Go(FirstEpssSyncReqGo{
+		OutputTsvPath: epOut,
+		FeedURL:       epSrv.URL + "/epss.csv.gz",
+		AllowLoopback: false,
+	}); errLoop == nil {
+		return false, "EPSS streamer allowed loopback URL when AllowLoopback=false"
+	}
+	if _, errPx := StreamSyncFirstEpssV3Go(FirstEpssSyncReqGo{
+		OutputTsvPath: epOut,
+		FeedURL:       epSrv.URL + "/epss.csv.gz",
+		ProxyURL:      "http://127.0.0.1:1",
+		AllowLoopback: true,
+		TimeoutSec:    2,
+	}); errPx == nil {
+		return false, "EPSS streamer bypassed unreachable proxy"
+	}
+	epRep, errOk := StreamSyncFirstEpssV3Go(FirstEpssSyncReqGo{
+		OutputTsvPath: epOut,
+		FeedURL:       epSrv.URL + "/epss.csv.gz",
+		AllowLoopback: true,
+		TimeoutSec:    5,
+	})
+	if errOk != nil || !epRep.OK || epRep.TotalSynced != 2 || epRep.ModelVersion != "v2026.06.15" || len(epRep.Sha256Hex) != 64 {
+		return false, fmt.Sprintf("EPSS v3 stream sync failed: rep=%+v err=%v", epRep, errOk)
+	}
+	return true, "DaemonExeSha256+Osv8LangWithdrawnMultiCve+OciDepsJson5Locks+Semver8LangParity+FirstEpssV3Stream OK"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -3598,6 +3799,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"windows_msrc_multihop_dag_and_pe_gdr_ldr", runWindowsMsrcMultihopDagAndPeGdrLdrCheckGo},
 		{"oci_streaming_40mb_go_rust_fatjar_whiteout_vfs", runOciStreaming40mbGoRustFatJarWhiteoutCheckGo},
 		{"multi_distro_debian_alas_wolfi_and_rpm_source_lsc", runMultiDistroDebianAlasWolfiAndRpmSourceWireCheckGo},
+		{"osv_8lang_oci_vfs_and_first_epss_v3_btree", runOsv8LangOciVfsAndFirstEpssV3WireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

@@ -589,14 +589,18 @@ func sarifLevelFromSevGo(sev string) string {
 }
 
 type sarifItemInputGo struct {
-	RuleID      string
-	Title       string
-	Severity    string
-	CVSS        float64
-	CWE         string
-	AssetURI    string
-	Message     string
-	Remediation string
+	RuleID         string
+	Title          string
+	Severity       string
+	CVSS           float64
+	EPSS           float64
+	EpssPercentile float64
+	IsKEV          bool
+	HasEpssMeta    bool
+	CWE            string
+	AssetURI       string
+	Message        string
+	Remediation    string
 }
 
 func renderSarif210BytesGo(items []sarifItemInputGo) ([]byte, error) {
@@ -633,6 +637,17 @@ func renderSarif210BytesGo(items []sarifItemInputGo) ([]byte, error) {
 		if uri == "" {
 			uri = "target"
 		}
+		props := map[string]any{
+			"cwe":         cwe,
+			"cvss_score":  cvss,
+			"severity":    it.Severity,
+			"remediation": it.Remediation,
+		}
+		if it.HasEpssMeta {
+			props["epss"] = it.EPSS
+			props["epss_percentile"] = it.EpssPercentile
+			props["is_kev"] = it.IsKEV
+		}
 		results = append(results, map[string]any{
 			"ruleId":  rid,
 			"level":   sarifLevelFromSevGo(it.Severity),
@@ -645,12 +660,7 @@ func renderSarif210BytesGo(items []sarifItemInputGo) ([]byte, error) {
 					},
 				},
 			},
-			"properties": map[string]any{
-				"cwe":         cwe,
-				"cvss_score":  cvss,
-				"severity":    it.Severity,
-				"remediation": it.Remediation,
-			},
+			"properties": props,
 		})
 	}
 	doc := map[string]any{
@@ -683,17 +693,22 @@ func WriteStandaloneOciSarifGo(rep *StandaloneOciAuditReportGo, outPath string) 
 		if len(v.CVEs) > 0 {
 			rid = v.CVEs[0]
 		}
-		msg := fmt.Sprintf("%s (%s %s < %s) in %s: %s",
-			v.Package, v.SourcePackage, v.InstalledVersion, v.FixedVersion, rep.DistroID, strings.Join(v.CVEs, ", "))
+		msg := fmt.Sprintf("%s (%s %s < %s) in %s [EPSS=%.5f P=%.5f KEV=%v]: %s",
+			v.Package, v.SourcePackage, v.InstalledVersion, v.FixedVersion, v.Distro,
+			v.EPSS, v.EpssPercentile, v.IsKEV, strings.Join(v.CVEs, ", "))
 		items = append(items, sarifItemInputGo{
-			RuleID:      rid,
-			Title:       fmt.Sprintf("Container Package Vulnerability in %s (%s)", v.Package, v.SourcePackage),
-			Severity:    v.Severity,
-			CVSS:        v.CVSS,
-			CWE:         v.CWE,
-			AssetURI:    rep.Target,
-			Message:     msg,
-			Remediation: v.Remediation,
+			RuleID:         rid,
+			Title:          fmt.Sprintf("Container Package Vulnerability in %s (%s)", v.Package, v.SourcePackage),
+			Severity:       v.Severity,
+			CVSS:           v.CVSS,
+			EPSS:           v.EPSS,
+			EpssPercentile: v.EpssPercentile,
+			IsKEV:          v.IsKEV,
+			HasEpssMeta:    true,
+			CWE:            v.CWE,
+			AssetURI:       rep.Target,
+			Message:        msg,
+			Remediation:    v.Remediation,
 		})
 	}
 	b, err := renderSarif210BytesGo(items)
@@ -755,6 +770,11 @@ func WriteStandaloneOciCycloneDxGo(
 		}
 		seenRef[ref] = true
 		pkgRefByBin[d.Package] = ref
+		pkgRefByBin[strings.ToLower(d.Package)] = ref
+		if _, normP, _ := expandScaPackageCandidatesGo(d.Ecosystem, d.Package, d.Version); normP != "" {
+			pkgRefByBin[normP] = ref
+			pkgRefByBin[strings.ToLower(normP)] = ref
+		}
 		comps = append(comps, map[string]any{
 			"type":    "library",
 			"bom-ref": ref,
@@ -768,23 +788,57 @@ func WriteStandaloneOciCycloneDxGo(
 	for _, v := range rep.Vulnerabilities {
 		ref := pkgRefByBin[v.Package]
 		if ref == "" {
-			ref = fmt.Sprintf("pkg:%s/%s@%s", purlNs, v.Package, v.InstalledVersion)
+			ref = pkgRefByBin[strings.ToLower(v.Package)]
+		}
+		if ref == "" {
+			if v.Distro != "" && v.Distro != rep.DistroID {
+				ref = buildArtifactPurlGo(v.Distro, v.Package, v.InstalledVersion)
+			} else {
+				ref = fmt.Sprintf("pkg:%s/%s@%s", purlNs, v.Package, v.InstalledVersion)
+			}
 		}
 		for _, cid := range v.CVEs {
+			epVal := v.EPSS
+			pctVal := v.EpssPercentile
+			kevVal := v.IsKEV
+			if rep.CveIntel != nil {
+				if cm, okM := rep.CveIntel[strings.ToUpper(cid)]; okM {
+					epVal = cm.EPSS
+					pctVal = cm.EpssPercentile
+					kevVal = cm.IsKEV
+				}
+			}
+			ratings := []map[string]any{
+				{
+					"score":    v.CVSS,
+					"severity": strings.ToLower(v.Severity),
+					"method":   "CVSSv31",
+				},
+				{
+					"score":  epVal,
+					"method": "other",
+					"source": map[string]any{"name": "FIRST-EPSS-v3"},
+				},
+			}
 			cdxVulns = append(cdxVulns, map[string]any{
-				"id": cid,
-				"ratings": []map[string]any{
-					{
-						"score":    v.CVSS,
-						"severity": strings.ToLower(v.Severity),
-						"method":   "CVSSv31",
-					},
+				"id":              cid,
+				"epss":            epVal,
+				"epss_percentile": pctVal,
+				"is_kev":          kevVal,
+				"ratings":         ratings,
+				"properties": []map[string]any{
+					{"name": "deadhand:epss", "value": strconv.FormatFloat(epVal, 'f', 5, 64)},
+					{"name": "deadhand:epss_percentile", "value": strconv.FormatFloat(pctVal, 'f', 5, 64)},
+					{"name": "deadhand:is_kev", "value": strconv.FormatBool(kevVal)},
 				},
 				"recommendation": v.Remediation,
 				"analysis": map[string]any{
 					"state":         "exploitable",
 					"justification": "requires_environment",
-					"detail":        fmt.Sprintf("Installed %s < fixed %s (%s)", v.InstalledVersion, v.FixedVersion, rep.DistroID),
+					"detail": fmt.Sprintf(
+						"Installed %s < fixed %s (%s) [EPSS=%.5f, Percentile=%.5f, KEV=%v]",
+						v.InstalledVersion, v.FixedVersion, v.Distro, epVal, pctVal, kevVal,
+					),
 				},
 				"affects": []map[string]any{{"ref": ref}},
 			})

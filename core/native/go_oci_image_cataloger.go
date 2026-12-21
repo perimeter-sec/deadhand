@@ -119,6 +119,22 @@ func isOciJavaArchivePathGo(low string) bool {
 	return strings.HasSuffix(low, ".jar") || strings.HasSuffix(low, ".war") || strings.HasSuffix(low, ".ear")
 }
 
+func isOciFallbackLockfilePathGo(low string) bool {
+	if strings.Contains(low, "node_modules/") || strings.HasPrefix(low, "node_modules/") ||
+		strings.Contains(low, "/vendor/") || strings.HasPrefix(low, "vendor/") {
+		return false
+	}
+	switch path.Base(low) {
+	case "packages.lock.json", "composer.lock", "gemfile.lock", "cargo.lock", "package-lock.json":
+		return true
+	}
+	return false
+}
+
+func isOciDotnetDepsJsonPathGo(low string) bool {
+	return strings.HasSuffix(path.Base(low), ".deps.json")
+}
+
 func isInterestingOciLayerPathGo(p string) bool {
 	if p == "etc/os-release" || p == "usr/lib/os-release" ||
 		p == "var/lib/dpkg/status" || p == "lib/apk/db/installed" ||
@@ -126,7 +142,7 @@ func isInterestingOciLayerPathGo(p string) bool {
 		return true
 	}
 	low := strings.ToLower(p)
-	if isOciJavaArchivePathGo(low) {
+	if isOciJavaArchivePathGo(low) || isOciDotnetDepsJsonPathGo(low) || isOciFallbackLockfilePathGo(low) {
 		return true
 	}
 	base := path.Base(low)
@@ -185,6 +201,19 @@ func storeOciTarRegularEntryWithBudgetGo(
 			if manifest := encodeCompactOciDepsManifestGo(deps); len(manifest) > 0 {
 				targetVfs[clean] = manifest
 				*curVfsBytes += int64(len(manifest))
+			}
+		}
+		return
+	}
+	if isOciDotnetDepsJsonPathGo(low) || isOciFallbackLockfilePathGo(low) {
+		const maxLockStreamBytes = int64(16 * 1024 * 1024)
+		if hdrSize > 0 && hdrSize <= maxLockStreamBytes && *curVfsBytes+maxCompactOciDepsManifestBytesGo <= maxTotalVfsBytes {
+			if buf, rErr := io.ReadAll(io.LimitReader(tr, maxLockStreamBytes)); rErr == nil && len(buf) > 0 {
+				deps := parseOciManifestOrLockfileBytesGo(buf, clean, low)
+				if manifest := encodeCompactOciDepsManifestGo(deps); len(manifest) > 0 {
+					targetVfs[clean] = manifest
+					*curVfsBytes += int64(len(manifest))
+				}
 			}
 		}
 		return
@@ -380,6 +409,341 @@ func parseComposerInstalledBytesGo(raw []byte, relPath string) []CatalogedDepend
 	return out
 }
 
+func parseDotnetDepsJsonBytesGo(raw []byte, relPath string) []CatalogedDependencyGo {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Libraries map[string]struct {
+			Type string `json:"type"`
+		} `json:"libraries"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Libraries) == 0 {
+		return nil
+	}
+	var out []CatalogedDependencyGo
+	for k, lib := range doc.Libraries {
+		if !strings.EqualFold(strings.TrimSpace(lib.Type), "package") {
+			continue
+		}
+		parts := strings.SplitN(k, "/", 2)
+		if len(parts) != 2 {
+			continue
+		}
+		pkg := strings.TrimSpace(parts[0])
+		ver := normalizeArtifactVerGo(parts[1])
+		if pkg != "" && ver != "" {
+			out = append(out, CatalogedDependencyGo{
+				Ecosystem:    "NuGet",
+				Package:      pkg,
+				Version:      ver,
+				Purl:         buildArtifactPurlGo("NuGet", pkg, ver),
+				ArtifactPath: relPath,
+				ArtifactKind: "oci_dotnet_deps_json",
+				QoD:          96,
+			})
+		}
+	}
+	return out
+}
+
+func parseNugetPackagesLockBytesGo(raw []byte, relPath string) []CatalogedDependencyGo {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Dependencies map[string]map[string]struct {
+			Type     string `json:"type"`
+			Resolved string `json:"resolved"`
+		} `json:"dependencies"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Dependencies) == 0 {
+		return nil
+	}
+	var out []CatalogedDependencyGo
+	for _, pkgs := range doc.Dependencies {
+		for pkgNm, meta := range pkgs {
+			if strings.EqualFold(strings.TrimSpace(meta.Type), "Project") {
+				continue
+			}
+			pkg := strings.TrimSpace(pkgNm)
+			ver := normalizeArtifactVerGo(meta.Resolved)
+			if pkg != "" && ver != "" {
+				out = append(out, CatalogedDependencyGo{
+					Ecosystem:    "NuGet",
+					Package:      pkg,
+					Version:      ver,
+					Purl:         buildArtifactPurlGo("NuGet", pkg, ver),
+					ArtifactPath: relPath,
+					ArtifactKind: "oci_nuget_lockfile",
+					QoD:          94,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func parseComposerLockBytesGo(raw []byte, relPath string) []CatalogedDependencyGo {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Packages []composerPkgItemGo `json:"packages"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Packages) == 0 {
+		return nil
+	}
+	var out []CatalogedDependencyGo
+	for _, it := range doc.Packages {
+		name := strings.TrimSpace(it.Name)
+		if name == "" || strings.HasPrefix(strings.ToLower(strings.TrimSpace(it.Version)), "dev-") {
+			continue
+		}
+		ver := normalizeArtifactVerGo(it.Version)
+		if ver == "" {
+			continue
+		}
+		out = append(out, CatalogedDependencyGo{
+			Ecosystem:    "Packagist",
+			Package:      name,
+			Version:      ver,
+			Purl:         buildArtifactPurlGo("Packagist", name, ver),
+			ArtifactPath: relPath,
+			ArtifactKind: "oci_composer_lockfile",
+			QoD:          94,
+		})
+	}
+	return out
+}
+
+func parseGemfileLockBytesGo(raw []byte, relPath string) []CatalogedDependencyGo {
+	if len(raw) == 0 {
+		return nil
+	}
+	var out []CatalogedDependencyGo
+	inGemSec := false
+	inSpecs := false
+	sc := bufio.NewScanner(bytes.NewReader(raw))
+	sc.Buffer(make([]byte, 32*1024), 512*1024)
+	for sc.Scan() {
+		rawLn := strings.TrimRight(sc.Text(), "\r")
+		trimmed := strings.TrimSpace(rawLn)
+		if trimmed == "" {
+			continue
+		}
+		indent := len(rawLn) - len(strings.TrimLeft(rawLn, " "))
+		if indent == 0 {
+			inGemSec = (trimmed == "GEM")
+			inSpecs = false
+			continue
+		}
+		if !inGemSec {
+			continue
+		}
+		if indent == 2 {
+			inSpecs = (trimmed == "specs:")
+			continue
+		}
+		if inSpecs && indent == 4 {
+			openIdx := strings.Index(trimmed, " (")
+			if openIdx <= 0 || !strings.HasSuffix(trimmed, ")") {
+				continue
+			}
+			gemNm := strings.TrimSpace(trimmed[:openIdx])
+			verRaw := stripRubyGemPlatformSuffixGo(trimmed[openIdx+2 : len(trimmed)-1])
+			ver := normalizeArtifactVerGo(verRaw)
+			if gemNm != "" && ver != "" {
+				out = append(out, CatalogedDependencyGo{
+					Ecosystem:    "RubyGems",
+					Package:      gemNm,
+					Version:      ver,
+					Purl:         buildArtifactPurlGo("RubyGems", gemNm, ver),
+					ArtifactPath: relPath,
+					ArtifactKind: "oci_gemfile_lock",
+					QoD:          94,
+				})
+			}
+		}
+	}
+	return out
+}
+
+func parseCargoLockBytesGo(raw []byte, relPath string) []CatalogedDependencyGo {
+	if len(raw) == 0 {
+		return nil
+	}
+	blocks := strings.Split(string(raw), "[[package]]")
+	if len(blocks) <= 1 {
+		return nil
+	}
+	var out []CatalogedDependencyGo
+	for _, blk := range blocks[1:] {
+		var name, ver, src string
+		for _, rawLn := range strings.Split(blk, "\n") {
+			ln := strings.TrimSpace(rawLn)
+			if ln == "" || strings.HasPrefix(ln, "#") {
+				continue
+			}
+			if strings.HasPrefix(ln, "[") {
+				break
+			}
+			kv := strings.SplitN(ln, "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			k := strings.TrimSpace(kv[0])
+			v := strings.Trim(strings.TrimSpace(kv[1]), `"'`)
+			switch k {
+			case "name":
+				if name == "" {
+					name = v
+				}
+			case "version":
+				if ver == "" {
+					ver = v
+				}
+			case "source":
+				if src == "" {
+					src = v
+				}
+			}
+		}
+		cleanV := normalizeArtifactVerGo(ver)
+		if name != "" && cleanV != "" && src != "" {
+			out = append(out, CatalogedDependencyGo{
+				Ecosystem:    "crates.io",
+				Package:      name,
+				Version:      cleanV,
+				Purl:         buildArtifactPurlGo("crates.io", name, cleanV),
+				ArtifactPath: relPath,
+				ArtifactKind: "oci_cargo_lock",
+				QoD:          94,
+			})
+		}
+	}
+	return out
+}
+
+type npmLockV1DepNodeGo struct {
+	Version      string                        `json:"version"`
+	Dev          bool                          `json:"dev"`
+	Dependencies map[string]npmLockV1DepNodeGo `json:"dependencies"`
+}
+
+func collectNpmLockV1DepsGo(
+	deps map[string]npmLockV1DepNodeGo,
+	relPath string,
+	depth int,
+	out *[]CatalogedDependencyGo,
+) {
+	if depth > 16 || len(deps) == 0 || len(*out) >= 10000 {
+		return
+	}
+	for rawName, node := range deps {
+		if node.Dev {
+			continue
+		}
+		pkg := decodeScaNpmPkgNameGo(rawName)
+		vRaw := strings.TrimSpace(node.Version)
+		if strings.HasPrefix(vRaw, "npm:") {
+			rest := vRaw[4:]
+			atIdx := strings.LastIndexByte(rest, '@')
+			if atIdx > 0 {
+				pkg = decodeScaNpmPkgNameGo(rest[:atIdx])
+				vRaw = rest[atIdx+1:]
+			}
+		}
+		ver := normalizeArtifactVerGo(vRaw)
+		if pkg != "" && ver != "" {
+			*out = append(*out, CatalogedDependencyGo{
+				Ecosystem:    "npm",
+				Package:      pkg,
+				Version:      ver,
+				Purl:         buildArtifactPurlGo("npm", pkg, ver),
+				ArtifactPath: relPath,
+				ArtifactKind: "oci_npm_lockfile",
+				QoD:          94,
+			})
+		}
+		if len(node.Dependencies) > 0 {
+			collectNpmLockV1DepsGo(node.Dependencies, relPath, depth+1, out)
+		}
+	}
+}
+
+func parseNpmPackageLockBytesGo(raw []byte, relPath string) []CatalogedDependencyGo {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Packages map[string]struct {
+			Name    string `json:"name"`
+			Version string `json:"version"`
+			Dev     bool   `json:"dev"`
+			Link    bool   `json:"link"`
+		} `json:"packages"`
+		Dependencies map[string]npmLockV1DepNodeGo `json:"dependencies"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return nil
+	}
+	var out []CatalogedDependencyGo
+	if len(doc.Packages) > 0 {
+		for pKey, meta := range doc.Packages {
+			if pKey == "" || meta.Dev || meta.Link {
+				continue
+			}
+			pkg := strings.TrimSpace(meta.Name)
+			if pkg == "" {
+				normK := strings.ReplaceAll(pKey, "\\", "/")
+				if nmIdx := strings.LastIndex(normK, "node_modules/"); nmIdx >= 0 {
+					pkg = strings.TrimSpace(normK[nmIdx+len("node_modules/"):])
+				} else {
+					pkg = strings.TrimSpace(normK)
+				}
+			}
+			pkg = decodeScaNpmPkgNameGo(pkg)
+			ver := normalizeArtifactVerGo(meta.Version)
+			if pkg != "" && ver != "" {
+				out = append(out, CatalogedDependencyGo{
+					Ecosystem:    "npm",
+					Package:      pkg,
+					Version:      ver,
+					Purl:         buildArtifactPurlGo("npm", pkg, ver),
+					ArtifactPath: relPath,
+					ArtifactKind: "oci_npm_lockfile",
+					QoD:          94,
+				})
+			}
+		}
+		return out
+	}
+	if len(doc.Dependencies) > 0 {
+		collectNpmLockV1DepsGo(doc.Dependencies, relPath, 0, &out)
+	}
+	return out
+}
+
+func parseOciManifestOrLockfileBytesGo(raw []byte, relPath string, lowPath string) []CatalogedDependencyGo {
+	if isOciDotnetDepsJsonPathGo(lowPath) {
+		return parseDotnetDepsJsonBytesGo(raw, relPath)
+	}
+	switch path.Base(lowPath) {
+	case "packages.lock.json":
+		return parseNugetPackagesLockBytesGo(raw, relPath)
+	case "composer.lock":
+		return parseComposerLockBytesGo(raw, relPath)
+	case "gemfile.lock":
+		return parseGemfileLockBytesGo(raw, relPath)
+	case "cargo.lock":
+		return parseCargoLockBytesGo(raw, relPath)
+	case "package-lock.json":
+		return parseNpmPackageLockBytesGo(raw, relPath)
+	}
+	return nil
+}
+
 type ociDescriptorGo struct {
 	MediaType string `json:"mediaType"`
 	Digest    string `json:"digest"`
@@ -471,13 +835,30 @@ func finalizeOciVfsInventoryGo(vfs map[string][]byte, rep *OciArchiveInspectRepo
 
 	depSeen := make(map[string]bool)
 	addDep := func(d CatalogedDependencyGo) {
-		if d.Purl != "" && !depSeen[d.Purl] && len(rep.Dependencies) < 10000 {
+		if d.Ecosystem == "" || d.Package == "" || d.Version == "" || len(rep.Dependencies) >= 10000 {
+			return
+		}
+		if d.Purl == "" {
+			d.Purl = buildArtifactPurlGo(d.Ecosystem, d.Package, d.Version)
+		}
+		dedupK := strings.ToLower(d.Ecosystem) + "\x00" + strings.ToLower(d.Package) + "\x00" + d.Version
+		if !depSeen[dedupK] && !depSeen[d.Purl] {
+			depSeen[dedupK] = true
 			depSeen[d.Purl] = true
 			rep.Dependencies = append(rep.Dependencies, d)
 		}
 	}
 
+	coveredNodeDirs := make(map[string]bool)
+	coveredComposerDirs := make(map[string]bool)
+	var fallbackKeys []string
+
 	for _, k := range keys {
+		low := strings.ToLower(k)
+		if isOciFallbackLockfilePathGo(low) {
+			fallbackKeys = append(fallbackKeys, k)
+			continue
+		}
 		raw := vfs[k]
 		if deps, okM := decodeCompactOciDepsManifestGo(raw, k); okM {
 			for _, dep := range deps {
@@ -490,11 +871,11 @@ func finalizeOciVfsInventoryGo(vfs map[string][]byte, rep *OciArchiveInspectRepo
 			continue
 		}
 		if strings.HasPrefix(k, "var/lib/dpkg/status.d/") {
-			low := strings.ToLower(path.Base(k))
-			if strings.HasPrefix(low, ".") || strings.HasSuffix(low, ".md5sums") ||
-				strings.HasSuffix(low, ".list") || strings.HasSuffix(low, ".conffiles") ||
-				strings.HasSuffix(low, ".triggers") || strings.HasSuffix(low, ".shlibs") ||
-				strings.HasSuffix(low, ".symbols") {
+			bLow := strings.ToLower(path.Base(k))
+			if strings.HasPrefix(bLow, ".") || strings.HasSuffix(bLow, ".md5sums") ||
+				strings.HasSuffix(bLow, ".list") || strings.HasSuffix(bLow, ".conffiles") ||
+				strings.HasSuffix(bLow, ".triggers") || strings.HasSuffix(bLow, ".shlibs") ||
+				strings.HasSuffix(bLow, ".symbols") {
 				continue
 			}
 			addPkgLines(parseDpkgStatusBytesGo(raw, true, 20000))
@@ -515,20 +896,33 @@ func finalizeOciVfsInventoryGo(vfs map[string][]byte, rep *OciArchiveInspectRepo
 			}
 			continue
 		}
-		low := strings.ToLower(k)
 		base := path.Base(low)
 		dirBase := path.Base(path.Dir(low))
-		if (base == "metadata" && strings.HasSuffix(dirBase, ".dist-info")) ||
+		if isOciDotnetDepsJsonPathGo(low) {
+			for _, dep := range parseDotnetDepsJsonBytesGo(raw, k) {
+				addDep(dep)
+			}
+		} else if (base == "metadata" && strings.HasSuffix(dirBase, ".dist-info")) ||
 			(base == "pkg-info" && strings.HasSuffix(dirBase, ".egg-info")) {
 			if dep := parsePythonMetadataBytesGo(raw, k); dep != nil {
 				addDep(*dep)
 			}
 		} else if base == "installed.json" && dirBase == "composer" {
-			for _, dep := range parseComposerInstalledBytesGo(raw, k) {
+			cDeps := parseComposerInstalledBytesGo(raw, k)
+			if len(cDeps) > 0 {
+				// k is <app>/vendor/composer/installed.json -> cover <app>
+				coveredComposerDirs[path.Dir(path.Dir(path.Dir(low)))] = true
+			}
+			for _, dep := range cDeps {
 				addDep(dep)
 			}
 		} else if base == "package.json" && strings.Contains(low, "node_modules/") {
 			if dep := parseNodePkgJsonBytesGo(raw, k); dep != nil {
+				if nmIdx := strings.Index(low, "/node_modules/"); nmIdx > 0 {
+					coveredNodeDirs[low[:nmIdx]] = true
+				} else if strings.HasPrefix(low, "node_modules/") {
+					coveredNodeDirs["."] = true
+				}
 				addDep(*dep)
 			}
 		} else if strings.HasSuffix(base, ".gemspec") && dirBase == "specifications" {
@@ -551,6 +945,28 @@ func finalizeOciVfsInventoryGo(vfs map[string][]byte, rep *OciArchiveInspectRepo
 					addDep(dep)
 				}
 			}
+		}
+	}
+
+	for _, fk := range fallbackKeys {
+		low := strings.ToLower(fk)
+		base := path.Base(low)
+		dirLow := path.Dir(low)
+		if base == "package-lock.json" && coveredNodeDirs[dirLow] {
+			continue
+		}
+		if base == "composer.lock" && coveredComposerDirs[dirLow] {
+			continue
+		}
+		raw := vfs[fk]
+		if deps, okM := decodeCompactOciDepsManifestGo(raw, fk); okM {
+			for _, dep := range deps {
+				addDep(dep)
+			}
+			continue
+		}
+		for _, dep := range parseOciManifestOrLockfileBytesGo(raw, fk, low) {
+			addDep(dep)
 		}
 	}
 

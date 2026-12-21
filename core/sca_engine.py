@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 from core.advisory_kb import version_in_range
-from core.http_engine import get_project_js_cache_dir
 from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
     fast_go_catalog_artifacts_sca,
@@ -19,8 +18,13 @@ from core.native_bridge import (
     fast_rust_sast_polyglot,
     fast_rust_verify_sca_reachability,
 )
-from core.plugin_runner import QoD
-from core.threat_intel_pack import query_offline_sca_advisories
+from core.threat_intel_pack import (
+    compare_sca_semver_bounds_py,
+    decode_sca_npm_pkg_name_py,
+    expand_sca_package_candidates_py,
+    normalize_sca_ecosystem_name_py,
+    query_offline_sca_advisories,
+)
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 RUNTIME_DIR = resolve_writable_runtime_dir(ROOT_DIR)
@@ -70,18 +74,21 @@ def audit_supply_chain_manifest_risks(filename: str, content: str) -> list[tuple
 
 def build_purl(eco: str, pkg: str, ver: str) -> str:
     """Builds standardized Package URL (purl)."""
+    canon_eco = normalize_sca_ecosystem_name_py(eco)
     eco_map = {
         "npm": "npm", "PyPI": "pypi", "Packagist": "composer",
         "Go": "golang", "Maven": "maven", "RubyGems": "gem",
         "crates.io": "cargo", "NuGet": "nuget", "Pub": "pub", "Hex": "hex",
         "SwiftPM": "swift", "Conda": "conda",
     }
-    p_type = eco_map.get(eco, eco.lower())
+    p_type = eco_map.get(canon_eco, canon_eco.lower())
     clean_p = pkg.strip()
     if p_type == "maven" and ":" in clean_p:
         clean_p = clean_p.replace(":", "/", 1)
-    elif p_type == "npm" and clean_p.startswith("@"):
-        clean_p = "%40" + clean_p[1:]
+    elif p_type == "npm":
+        clean_p = decode_sca_npm_pkg_name_py(clean_p)
+        if clean_p.startswith("@"):
+            clean_p = "%40" + clean_p[1:]
     return f"pkg:{p_type}/{clean_p}@{ver}"
 
 
@@ -156,8 +163,10 @@ def match_dependencies_advisories(
         return []
     hits_map: dict[tuple[str, str, str], dict[str, Any]] = {}
     for eco, pkg, ver in deps:
+        canon_eco, _norm_pkg, cand_pkgs = expand_sca_package_candidates_py(eco, pkg, ver)
+        cand_low = {c.lower() for c in cand_pkgs}
         for rl in OFFLINE_SCA_RULES:
-            if rl["eco"] == eco and rl["pkg"] == pkg.lower() and version_in_range(ver, rl["min"], rl["max"]):
+            if rl["eco"] == canon_eco and rl["pkg"].lower() in cand_low and compare_sca_semver_bounds_py(ver, rl["min"], rl["max"]):
                 cur = hits_map.get((eco, pkg, ver))
                 if cur:
                     if rl["cve"] not in cur["cves"]:
@@ -167,25 +176,35 @@ def match_dependencies_advisories(
                         cur["sev"] = rl["sev"]
                 else:
                     hits_map[(eco, pkg, ver)] = {
-                        "eco": eco, "pkg": pkg, "ver": ver, "cves": [rl["cve"]],
+                        "eco": canon_eco, "pkg": pkg, "ver": ver, "cves": [rl["cve"]],
                         "sev": rl["sev"], "cvss": float(rl["cvss"]),
+                        "epss": 0.0, "epss_percentile": 0.0, "kev": False, "is_kev": False,
                     }
 
     if use_intel_db:
         db_hits = query_offline_sca_advisories(deps)
         for key_t, db_item in db_hits.items():
             cur = hits_map.get(key_t)
+            db_cve_set = {str(c).upper() for c in db_item["cves"]}
             if cur:
                 for cid in db_item["cves"]:
-                    if cid not in cur["cves"] and len(cur["cves"]) < 6:
+                    if cid not in cur["cves"] and len(cur["cves"]) < 32:
                         cur["cves"].append(cid)
                 if float(db_item["cvss"]) > cur["cvss"]:
                     cur["cvss"] = float(db_item["cvss"])
                     cur["sev"] = db_item["sev"]
-                if db_item.get("kev"):
+                if float(db_item.get("epss") or 0.0) > float(cur.get("epss") or 0.0):
+                    cur["epss"] = float(db_item["epss"])
+                if float(db_item.get("epss_percentile") or 0.0) > float(cur.get("epss_percentile") or 0.0):
+                    cur["epss_percentile"] = float(db_item["epss_percentile"])
+                if db_item.get("is_kev") or db_item.get("kev"):
                     cur["kev"] = True
+                    cur["is_kev"] = True
+                cur["_btree_cves"] = db_cve_set
             else:
-                hits_map[key_t] = dict(db_item)
+                copied = dict(db_item)
+                copied["_btree_cves"] = db_cve_set
+                hits_map[key_t] = copied
 
     cache = _load_osv_cache()
     if allow_online_osv:
@@ -277,21 +296,33 @@ def match_dependencies_advisories(
                         "sev": best_sev, "cvss": best_cvss,
                     }
     for item in hits_map.values():
-        is_k = bool(item.get("kev"))
-        if not is_k:
-            for c in item.get("cves", []):
-                cu = str(c).upper()
-                if cu in CISA_KEV_CVES or bool((fast_rust_lookup_cve(cu) or {}).get("is_kev")):
+        btree_cves: set[str] = item.pop("_btree_cves", set())
+        is_k = bool(item.get("is_kev") or item.get("kev"))
+        max_ep = float(item.get("epss") or 0.0)
+        max_pct = float(item.get("epss_percentile") or 0.0)
+        for c in item.get("cves", []):
+            cu = str(c).upper()
+            if cu in CISA_KEV_CVES:
+                is_k = True
+            if cu in btree_cves:
+                continue
+            try:
+                from core.threat_intel_pack import lookup_cve_offline
+                meta_c = lookup_cve_offline(cu)
+                if meta_c is None:
+                    meta_c = fast_rust_lookup_cve(cu) or {}
+                if bool(meta_c.get("is_kev")):
                     is_k = True
-                    break
-                try:
-                    from core.threat_intel_pack import lookup_cve_offline
-                    if bool((lookup_cve_offline(cu) or {}).get("is_kev")):
-                        is_k = True
-                        break
-                except Exception:
-                    pass
+                if float(meta_c.get("epss") or 0.0) > max_ep:
+                    max_ep = round(float(meta_c["epss"]), 5)
+                if float(meta_c.get("epss_percentile") or 0.0) > max_pct:
+                    max_pct = round(float(meta_c["epss_percentile"]), 5)
+            except Exception:
+                pass
         item["kev"] = is_k
+        item["is_kev"] = is_k
+        item["epss"] = max_ep
+        item["epss_percentile"] = max_pct
     return list(hits_map.values())
 
 
@@ -406,7 +437,13 @@ def _evaluate_manifest_vex(
                 all_eco_have_3_sources = False
         if idx_v >= max_ev_items:
             continue
-        base_ev = f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])}) [{x['sev']} {x['cvss']:.1f}]"
+        ep_tag = (
+            f" [EPSS={float(x.get('epss') or 0.0):.4f} (P{float(x.get('epss_percentile') or 0.0) * 100.0:.1f}%)]"
+            if float(x.get("epss") or 0.0) > 0.0
+            else ""
+        )
+        kev_tag = " [CISA-KEV]" if (x.get("is_kev") or x.get("kev")) else ""
+        base_ev = f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])}) [{x['sev']} {x['cvss']:.1f}]{ep_tag}{kev_tag}"
         if vr_hit is not None:
             if is_r:
                 base_ev += f" [REACHABLE IN CODE: import {vr_hit.get('matched_import', '')} | VEX: affected | QoD: 99%]"
@@ -421,6 +458,7 @@ def _evaluate_manifest_vex(
         return ev_items, "Manual-Review (QoD: 62% [VEX: code_not_reachable])", ""
     if allow_unimported_downgrade and all_not_affected and all_eco_have_3_sources:
         return ev_items, "Manual-Review (QoD: 62% [VEX: code_not_in_execute_path])", ""
+    from core.plugin_runner import QoD
     return ev_items, QoD.HEADER_CONFIG, ""
 
 
@@ -445,8 +483,15 @@ def _group_artifact_sca_target(art_path_str: str, art_kind: str) -> tuple[str, s
 
 
 def _norm_sca_dep_key(eco: str, pkg: str, ver: str) -> tuple[str, str, str]:
-    el = (eco or "").strip().lower()
-    pl = re.sub(r"[-_.]+", "-", (pkg or "").strip().lower()) if el == "pypi" else (pkg or "").strip().lower()
+    canon_eco, norm_pkg, _ = expand_sca_package_candidates_py(eco, pkg, ver)
+    el = (canon_eco or eco or "").strip().lower()
+    raw_p = (norm_pkg or pkg or "").strip().lower()
+    if el == "pypi":
+        pl = re.sub(r"[-_.]+", "-", raw_p).strip("-")
+    elif el == "crates.io":
+        pl = raw_p.replace("_", "-")
+    else:
+        pl = raw_p
     return (el, pl, (ver or "").strip())
 
 
@@ -528,6 +573,7 @@ def run_sca_dependency_audit(
             for rk in parsed_mf.get("risks") or []:
                 if not isinstance(rk, dict) or not rk.get("title"):
                     continue
+                from core.plugin_runner import QoD
                 db.upsert_finding(
                     project_id,
                     "DEADHAND-SCA",
@@ -626,14 +672,14 @@ def run_sca_dependency_audit(
                 all_art_tuples, allow_online_osv=allow_online_osv, proxies=proxies
             )
             vuln_by_key = {
-                (str(v["eco"]).lower(), str(v["pkg"]).lower(), str(v["ver"])): v
+                _norm_sca_dep_key(str(v["eco"]), str(v["pkg"]), str(v["ver"])): v
                 for v in art_vuln_list
             }
             for grp_asset, (grp_lbl, grp_kind, grp_deps) in art_groups.items():
                 grp_vulns: list[dict[str, Any]] = []
                 seen_gv: set[tuple[str, str, str]] = set()
                 for ge, gp, gv in grp_deps:
-                    gk = (ge.lower(), gp.lower(), gv)
+                    gk = _norm_sca_dep_key(ge, gp, gv)
                     if gk in vuln_by_key and gk not in seen_gv:
                         seen_gv.add(gk)
                         grp_vulns.append(vuln_by_key[gk])
@@ -641,7 +687,15 @@ def run_sca_dependency_audit(
                     continue
                 grp_vulns.sort(key=lambda it: -float(it.get("cvss") or 0.0))
                 ev_art = [
-                    f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])}) [{x['sev']} {x['cvss']:.1f}]"
+                    (
+                        f"{build_purl(x['eco'], x['pkg'], x['ver'])} ({', '.join(x['cves'][:2])}) [{x['sev']} {x['cvss']:.1f}]"
+                        + (
+                            f" [EPSS={float(x.get('epss') or 0.0):.4f} (P{float(x.get('epss_percentile') or 0.0) * 100.0:.1f}%)]"
+                            if float(x.get("epss") or 0.0) > 0.0
+                            else ""
+                        )
+                        + (" [CISA-KEV]" if (x.get("is_kev") or x.get("kev")) else "")
+                    )
                     for x in grp_vulns[:12]
                 ]
                 top_ac = max(float(x["cvss"]) for x in grp_vulns)
@@ -767,6 +821,8 @@ def run_web_and_js_sca_audit(
     active_fetch: bool = True,
 ) -> int:
     written = 0
+    from core.http_engine import get_project_js_cache_dir
+    from core.plugin_runner import QoD
     js_cache = get_project_js_cache_dir(project_id)
     js_deps: list[tuple[str, str, str]] = []
     if js_cache.is_dir() and not js_cache.is_symlink():

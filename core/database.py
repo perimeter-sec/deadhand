@@ -1324,7 +1324,9 @@ class DatabaseManager:
             proj_r = conn.execute("SELECT primary_target FROM projects WHERE id = ?", (project_id,)).fetchone()
             pt_raw = str(proj_r["primary_target"] or "").strip() if proj_r else ""
             pt_dom = pt_raw.splitlines()[0].strip() if pt_raw else ""
+            from core.native_bridge import fast_rust_canonicalize_finding, is_vendor_js_or_map_py
             cache_u_map: dict[str, str] = {}
+            non_vendor_js_by_fname: dict[str, str] = {}
             for jr in conn.execute("SELECT js_url FROM js_assets WHERE project_id = ?", (project_id,)).fetchall():
                 ju = str(jr["js_url"] or "").strip()
                 if ju:
@@ -1332,6 +1334,10 @@ class DatabaseManager:
                     cache_u_map[f"u_{h20}.js"] = ju
                     cache_u_map[f"u_{h20}.cache"] = ju
                     cache_u_map[h20[:10]] = ju
+                    if not is_vendor_js_or_map_py(ju):
+                        j_fn = ju.split("?", 1)[0].split("#", 1)[0].rsplit("/", 1)[-1].strip().lower()
+                        if j_fn:
+                            non_vendor_js_by_fname.setdefault(j_fn, ju)
             pt_rows_db = conn.execute("SELECT host, ip, port, source FROM ports WHERE project_id = ?", (project_id,)).fetchall()
             live_hp_set = {
                 (str(pr["host"] or pr["ip"] or "").lower(), int(pr["port"] or 0))
@@ -1346,7 +1352,6 @@ class DatabaseManager:
                 ).fetchall()
                 if str(sr["asset"] or "").strip().startswith(("http://", "https://"))
             ]
-            from core.native_bridge import fast_rust_canonicalize_finding, is_vendor_js_or_map_py
             f_rows = conn.execute(
                 "SELECT id, agent, title, category, severity, cwe, asset, evidence, root_cause, cvss_score, confidence FROM findings WHERE project_id = ?",
                 (project_id,),
@@ -1447,6 +1452,18 @@ class DatabaseManager:
                     if ap_s.isdigit() and (ah_p.lower(), int(ap_s)) not in live_hp_set:
                         new_conf = "Manual-Review (QoD: 60% [Passive Shodan Cache])"
                         qod_sc = 60
+                if new_t.lower().startswith("dom xss sink") and is_vendor_js_or_map_py(asset):
+                    rhs_ev = new_ev.split(":", 1)[1].strip() if ":" in new_ev else new_ev.strip()
+                    first_seg = rhs_ev.split("|", 1)[0].strip()
+                    first_bname = (first_seg.split()[0] if first_seg else "").strip().lower()
+                    mapped_js = non_vendor_js_by_fname.get(first_bname, "")
+                    if mapped_js and mapped_js != asset:
+                        asset = mapped_js
+                        re_can = fast_rust_canonicalize_finding(
+                            new_ag, new_t, cat, new_sev, new_cvss, new_cwe, asset, new_ev, new_rc, new_conf,
+                        )
+                        if re_can.get("canonical_host"):
+                            can_host = str(re_can["canonical_host"])
                 if new_ag != ag:
                     normalized_agents += 1
                 dup_t = conn.execute(
@@ -1458,8 +1475,8 @@ class DatabaseManager:
                     removed_findings += 1
                     continue
                 conn.execute(
-                    "UPDATE findings SET agent = ?, title = ?, severity = ?, cvss_score = ?, cwe = ?, evidence = ?, root_cause = ?, confidence = ?, rule_id = ?, qod_score = ?, canonical_host = ? WHERE id = ?",
-                    (new_ag, new_t, new_sev, new_cvss, new_cwe, new_ev, new_rc, new_conf, rule_id, qod_sc, can_host, fid),
+                    "UPDATE findings SET agent = ?, title = ?, severity = ?, cvss_score = ?, cwe = ?, asset = ?, evidence = ?, root_cause = ?, confidence = ?, rule_id = ?, qod_score = ?, canonical_host = ? WHERE id = ?",
+                    (new_ag, new_t, new_sev, new_cvss, new_cwe, asset, new_ev, new_rc, new_conf, rule_id, qod_sc, can_host, fid),
                 )
                 if rule_id.startswith("SEM_") and can_host:
                     new_t_low = new_t.lower()

@@ -100,6 +100,12 @@ type sqliteCveRowGo struct {
 	SPDX          string  `json:"spdx_license"`
 }
 
+type OciCveIntelMetaGo struct {
+	EPSS           float64
+	EpssPercentile float64
+	IsKEV          bool
+}
+
 type StandaloneOciVulnFindingGo struct {
 	Distro           string   `json:"distro"`
 	Package          string   `json:"package"`
@@ -110,6 +116,9 @@ type StandaloneOciVulnFindingGo struct {
 	CVEs             []string `json:"cves"`
 	Severity         string   `json:"severity"`
 	CVSS             float64  `json:"cvss"`
+	EPSS             float64  `json:"epss"`
+	EpssPercentile   float64  `json:"epss_percentile"`
+	IsKEV            bool     `json:"is_kev"`
 	CWE              string   `json:"cwe"`
 	QoD              int      `json:"qod"`
 	Remediation      string   `json:"remediation"`
@@ -135,6 +144,7 @@ type StandaloneOciAuditReportGo struct {
 	Vulnerabilities   []StandaloneOciVulnFindingGo `json:"vulnerabilities"`
 	RawPackagesText   string                       `json:"-"`
 	RawDependencies   []CatalogedDependencyGo      `json:"-"`
+	CveIntel          map[string]OciCveIntelMetaGo `json:"-"`
 }
 
 func openSqliteBTreeReaderGo(dbPath string) (*sqliteBTreeReaderGo, error) {
@@ -696,6 +706,60 @@ func (r *sqliteBTreeReaderGo) queryCvesByVendorProdGo(vendor, product string, li
 	return out
 }
 
+func (r *sqliteBTreeReaderGo) lookupEpssScoreByCveGo(cveID string) (float64, float64, bool) {
+	if r == nil {
+		return 0, 0, false
+	}
+	cid := strings.ToUpper(strings.TrimSpace(cveID))
+	if !strings.HasPrefix(cid, "CVE-") {
+		return 0, 0, false
+	}
+	tblRoot, okT := r.roots["epss_scores"]
+	if !okT {
+		return 0, 0, false
+	}
+	idxRoot, okI := r.roots["sqlite_autoindex_epss_scores_1"]
+	useNocase := false
+	if !okI {
+		idxRoot, okI = r.roots["idx_epss_cve_ci"]
+		useNocase = true
+	}
+	if !okI {
+		return 0, 0, false
+	}
+	var rids []int64
+	r.seekIndexSingleTextRowidsGo(idxRoot, cid, false, useNocase, 1, 0, &rids)
+	if len(rids) == 0 {
+		return 0, 0, false
+	}
+	cols, okR := r.seekTableRowByRowidGo(tblRoot, rids[0], 0)
+	if !okR || len(cols) < 3 {
+		return 0, 0, false
+	}
+	ep := math.Round(cols[1].asFloat()*100000.0) / 100000.0
+	pct := math.Round(cols[2].asFloat()*100000.0) / 100000.0
+	return ep, pct, true
+}
+
+func (r *sqliteBTreeReaderGo) hasFullEpssBtreeGo() bool {
+	if r == nil {
+		return false
+	}
+	tblRoot, okT := r.roots["epss_scores"]
+	if !okT || tblRoot < 1 {
+		return false
+	}
+	page, okP := r.readPageGo(tblRoot)
+	if !okP {
+		return false
+	}
+	base := 0
+	if tblRoot == 1 {
+		base = 100
+	}
+	return page[base] == 0x05
+}
+
 func (r *sqliteBTreeReaderGo) readDatasetManifestGo() map[string]int64 {
 	res := make(map[string]int64, 16)
 	mRoot, ok := r.roots["dataset_manifest"]
@@ -1246,6 +1310,114 @@ func alignEpochForDistroAdvGo(candVer string, binVer string, advVer string, isSr
 	return alignEpochForDistroAdvExtGo(candVer, binVer, advVer, isSrcLookup, true)
 }
 
+func normalizeScaEcosystemNameGo(eco string) string {
+	switch strings.ToLower(strings.TrimSpace(eco)) {
+	case "go", "golang":
+		return "Go"
+	case "pypi", "python":
+		return "PyPI"
+	case "npm":
+		return "npm"
+	case "crates.io", "cargo", "crates", "rust":
+		return "crates.io"
+	case "maven":
+		return "Maven"
+	case "nuget":
+		return "NuGet"
+	case "packagist", "composer":
+		return "Packagist"
+	case "rubygems", "gem":
+		return "RubyGems"
+	case "pub":
+		return "Pub"
+	case "hex":
+		return "Hex"
+	}
+	return strings.TrimSpace(eco)
+}
+
+func splitGoModuleMajorSuffixGo(modPath string) (string, int, bool) {
+	sl := strings.LastIndexByte(modPath, '/')
+	if sl <= 0 || sl+2 >= len(modPath) || modPath[sl+1] != 'v' {
+		return "", 0, false
+	}
+	numStr := modPath[sl+2:]
+	for i := 0; i < len(numStr); i++ {
+		if numStr[i] < '0' || numStr[i] > '9' {
+			return "", 0, false
+		}
+	}
+	n, err := strconv.Atoi(numStr)
+	if err != nil || n < 2 {
+		return "", 0, false
+	}
+	return modPath[:sl], n, true
+}
+
+func expandScaPackageCandidatesGo(rawEco, rawPkg, rawVer string) (string, string, []string) {
+	eco := normalizeScaEcosystemNameGo(rawEco)
+	pkg := strings.TrimSpace(rawPkg)
+	if eco == "" || pkg == "" {
+		return "", "", nil
+	}
+	var cands []string
+	addUniq := func(s string) {
+		t := strings.TrimSpace(s)
+		if t == "" {
+			return
+		}
+		for _, ex := range cands {
+			if ex == t {
+				return
+			}
+		}
+		cands = append(cands, t)
+	}
+	switch eco {
+	case "Go":
+		if strings.EqualFold(pkg, "go") || strings.EqualFold(pkg, "stdlib") {
+			pkg = "stdlib"
+			addUniq("stdlib")
+		} else {
+			addUniq(pkg)
+			if baseP, _, hasVN := splitGoModuleMajorSuffixGo(pkg); hasVN {
+				addUniq(baseP)
+			} else if tup, okT := parseSimpleSemverTupleExtGo(normalizeScaAdvisoryVerGo(rawVer, false), true); okT && tup[0] >= 2 {
+				addUniq(fmt.Sprintf("%s/v%d", pkg, tup[0]))
+			}
+		}
+	case "PyPI":
+		pkg = strings.ToLower(pkg)
+		for _, c := range expandPypiCandidateNamesGo(pkg) {
+			addUniq(c)
+		}
+	case "npm":
+		pkg = strings.ToLower(decodeScaNpmPkgNameGo(pkg))
+		addUniq(pkg)
+	case "crates.io":
+		pkg = strings.ToLower(pkg)
+		addUniq(pkg)
+		addUniq(strings.ReplaceAll(pkg, "_", "-"))
+		addUniq(strings.ReplaceAll(pkg, "-", "_"))
+	case "Maven":
+		pkg = strings.ReplaceAll(pkg, "/", ":")
+		addUniq(pkg)
+		addUniq(strings.ToLower(pkg))
+	case "NuGet":
+		addUniq(pkg)
+	case "Packagist":
+		dec := strings.ReplaceAll(strings.ReplaceAll(pkg, "%2f", "/"), "%2F", "/")
+		pkg = strings.ToLower(dec)
+		addUniq(pkg)
+	case "RubyGems":
+		pkg = strings.ToLower(pkg)
+		addUniq(pkg)
+	default:
+		addUniq(pkg)
+	}
+	return eco, pkg, cands
+}
+
 func mapPurlEcoToVendorGo(purl string) (string, string) {
 	p := strings.TrimPrefix(strings.TrimSpace(purl), "pkg:")
 	sl := strings.IndexByte(p, '/')
@@ -1261,18 +1433,16 @@ func mapPurlEcoToVendorGo(purl string) (string, string) {
 	case "pypi":
 		return "PyPI", strings.ToLower(rest)
 	case "npm":
-		if strings.HasPrefix(strings.ToLower(rest), "%40") {
-			rest = "@" + rest[3:]
-		}
-		return "npm", rest
+		return "npm", strings.ToLower(decodeScaNpmPkgNameGo(rest))
 	case "golang":
 		return "Go", rest
 	case "cargo":
-		return "crates.io", rest
+		return "crates.io", strings.ToLower(rest)
 	case "gem":
-		return "RubyGems", rest
+		return "RubyGems", strings.ToLower(rest)
 	case "composer":
-		return "Packagist", rest
+		dec := strings.ReplaceAll(strings.ReplaceAll(rest, "%2f", "/"), "%2F", "/")
+		return "Packagist", strings.ToLower(dec)
 	case "nuget":
 		return "NuGet", rest
 	case "maven":
@@ -1285,6 +1455,13 @@ func normalizeScaAdvisoryVerGo(raw string, isMin bool) string {
 	s := strings.TrimSpace(raw)
 	s = strings.TrimLeft(s, "<>=")
 	s = strings.TrimSpace(s)
+	s = stripRubyGemPlatformSuffixGo(s)
+	if plusIdx := strings.IndexByte(s, '+'); plusIdx > 0 {
+		s = s[:plusIdx]
+	}
+	if len(s) >= 2 && (s[0] == 'v' || s[0] == 'V') && s[1] >= '0' && s[1] <= '9' {
+		s = s[1:]
+	}
 	if isMin {
 		if s == "" || s == "*" || s == "0" || s == "0.0.0-0" {
 			return "0.0.0"
@@ -1294,7 +1471,10 @@ func normalizeScaAdvisoryVerGo(raw string, isMin bool) string {
 		}
 	}
 	low := strings.ToLower(s)
-	for _, suf := range []string{".final", "-final", ".release", "-release", ".ga", "-ga", "-jre", "-android"} {
+	for _, suf := range []string{
+		".final", "-final", ".release", "-release", ".ga", "-ga",
+		"-jre8", "-jre11", "-jre", "-android",
+	} {
 		if strings.HasSuffix(low, suf) && len(s) > len(suf) {
 			s = s[:len(s)-len(suf)]
 			low = strings.ToLower(s)
@@ -1401,6 +1581,29 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 	isDebOrUbuntu := strings.HasPrefix(distroID, "debian:") || strings.HasPrefix(distroID, "ubuntu:")
 	var vulns []StandaloneOciVulnFindingGo
 	seenSrcFixIdx := make(map[string]int)
+	cveIntelCache := make(map[string]OciCveIntelMetaGo, 256)
+	hasFullEpss := rd.hasFullEpssBtreeGo()
+	resolveCveIntel := func(cid string, rowEpss float64, rowKev bool) OciCveIntelMetaGo {
+		cu := strings.ToUpper(strings.TrimSpace(cid))
+		if prev, ok := cveIntelCache[cu]; ok {
+			if rowKev && !prev.IsKEV {
+				prev.IsKEV = true
+				cveIntelCache[cu] = prev
+			}
+			return prev
+		}
+		ep, pct, okE := rd.lookupEpssScoreByCveGo(cu)
+		if !okE && !hasFullEpss && rowEpss > 0 {
+			ep = math.Round(rowEpss*100000.0) / 100000.0
+		}
+		meta := OciCveIntelMetaGo{
+			EPSS:           ep,
+			EpssPercentile: pct,
+			IsKEV:          rowKev,
+		}
+		cveIntelCache[cu] = meta
+		return meta
+	}
 
 	if len(vendors) > 0 && cat.PackagesText != "" {
 		for _, rawLn := range strings.Split(cat.PackagesText, "\n") {
@@ -1477,6 +1680,7 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 								}
 							}
 							if compareDistroVerGo(effVer, rw.MaxVer) < 0 {
+								_ = resolveCveIntel(rw.CveID, rw.EPSS, rw.IsKEV)
 								if !seenCve[rw.CveID] {
 									seenCve[rw.CveID] = true
 									hitCves = append(hitCves, rw.CveID)
@@ -1522,6 +1726,20 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 				if len(hitCves) > 512 {
 					hitCves = hitCves[:512]
 				}
+				maxEpss, maxPct := 0.0, 0.0
+				anyKev := false
+				for _, hc := range hitCves {
+					cm := cveIntelCache[strings.ToUpper(hc)]
+					if cm.EPSS > maxEpss {
+						maxEpss = cm.EPSS
+					}
+					if cm.EpssPercentile > maxPct {
+						maxPct = cm.EpssPercentile
+					}
+					if cm.IsKEV {
+						anyKev = true
+					}
+				}
 				dedupKey := canonSrc + "|" + bestFix
 				if exIdx, exists := seenSrcFixIdx[dedupKey]; exists {
 					exCveSet := make(map[string]bool, len(vulns[exIdx].CVEs))
@@ -1539,6 +1757,15 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 						vulns[exIdx].Severity = sev
 						vulns[exIdx].CWE = bestCwe
 					}
+					if maxEpss > vulns[exIdx].EPSS {
+						vulns[exIdx].EPSS = maxEpss
+					}
+					if maxPct > vulns[exIdx].EpssPercentile {
+						vulns[exIdx].EpssPercentile = maxPct
+					}
+					if anyKev {
+						vulns[exIdx].IsKEV = true
+					}
 					continue
 				}
 				seenSrcFixIdx[dedupKey] = len(vulns)
@@ -1552,6 +1779,9 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 					CVEs:             hitCves,
 					Severity:         sev,
 					CVSS:             bestCvss,
+					EPSS:             maxEpss,
+					EpssPercentile:   maxPct,
+					IsKEV:            anyKev,
 					CWE:              bestCwe,
 					QoD:              97,
 					Remediation:      fmt.Sprintf("Upgrade %s (%s) to >= %s", binPkg, canonSrc, bestFix),
@@ -1561,20 +1791,15 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 	}
 
 	for _, dep := range cat.Dependencies {
-		eco := strings.TrimSpace(dep.Ecosystem)
-		pkg := strings.TrimSpace(dep.Package)
-		if eco == "" || pkg == "" {
-			eco, pkg = mapPurlEcoToVendorGo(dep.Purl)
-		} else if strings.EqualFold(eco, "PyPI") {
-			pkg = strings.ToLower(pkg)
+		rawEco := strings.TrimSpace(dep.Ecosystem)
+		rawPkg := strings.TrimSpace(dep.Package)
+		if rawEco == "" || rawPkg == "" {
+			rawEco, rawPkg = mapPurlEcoToVendorGo(dep.Purl)
 		}
 		ver := strings.TrimSpace(dep.Version)
-		if eco == "" || pkg == "" || ver == "" {
+		eco, pkg, candPkgs := expandScaPackageCandidatesGo(rawEco, rawPkg, ver)
+		if eco == "" || pkg == "" || ver == "" || len(candPkgs) == 0 {
 			continue
-		}
-		candPkgs := []string{pkg}
-		if strings.EqualFold(eco, "PyPI") {
-			candPkgs = expandPypiCandidateNamesGo(pkg)
 		}
 		var dCves []string
 		seenD := make(map[string]bool)
@@ -1585,11 +1810,17 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 			rows := rd.queryCvesByVendorProdGo(eco, cPkg, 2048)
 			for _, rw := range rows {
 				if compareSemverSimpleGo(ver, rw.MinVer, rw.MaxVer) {
+					_ = resolveCveIntel(rw.CveID, rw.EPSS, rw.IsKEV)
 					if !seenD[rw.CveID] {
 						seenD[rw.CveID] = true
 						dCves = append(dCves, rw.CveID)
 					}
 					candFix := normalizeScaAdvisoryVerGo(rw.MaxVer, false)
+					if strings.HasPrefix(strings.TrimSpace(rw.MaxVer), "<=") && candFix != "" {
+						if bumped := bumpLastAffectedSemverGo(candFix); bumped != "" {
+							candFix = bumped
+						}
+					}
 					if candFix != "" {
 						if bestFix == "" {
 							bestFix = candFix
@@ -1621,6 +1852,20 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 			if len(dCves) > 512 {
 				dCves = dCves[:512]
 			}
+			maxEpss, maxPct := 0.0, 0.0
+			anyKev := false
+			for _, dc := range dCves {
+				cm := cveIntelCache[strings.ToUpper(dc)]
+				if cm.EPSS > maxEpss {
+					maxEpss = cm.EPSS
+				}
+				if cm.EpssPercentile > maxPct {
+					maxPct = cm.EpssPercentile
+				}
+				if cm.IsKEV {
+					anyKev = true
+				}
+			}
 			vulns = append(vulns, StandaloneOciVulnFindingGo{
 				Distro:           eco,
 				Package:          pkg,
@@ -1630,6 +1875,9 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 				CVEs:             dCves,
 				Severity:         sev,
 				CVSS:             bestCvss,
+				EPSS:             maxEpss,
+				EpssPercentile:   maxPct,
+				IsKEV:            anyKev,
 				CWE:              bestCwe,
 				QoD:              95,
 				Remediation:      fmt.Sprintf("Upgrade %s package %s to >= %s", eco, pkg, bestFix),
@@ -1677,6 +1925,7 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 		Vulnerabilities: vulns,
 		RawPackagesText: cat.PackagesText,
 		RawDependencies: cat.Dependencies,
+		CveIntel:        cveIntelCache,
 	}, nil
 }
 
@@ -1716,9 +1965,15 @@ func classifyPreReleaseTagRankGo(preTag string, isInline bool) int {
 		return -300 + extractPreOrdinalGo(p[5:])
 	case strings.HasPrefix(p, "beta"):
 		return -200 + extractPreOrdinalGo(p[4:])
+	case strings.HasPrefix(p, "milestone"):
+		return -150 + extractPreOrdinalGo(p[9:])
+	case strings.HasPrefix(p, "preview"):
+		return -150 + extractPreOrdinalGo(p[7:])
 	case strings.HasPrefix(p, "pre"):
 		return -150 + extractPreOrdinalGo(p[3:])
 	case strings.HasPrefix(p, "rc"):
+		return -100 + extractPreOrdinalGo(p[2:])
+	case strings.HasPrefix(p, "cr") && (len(p) == 2 || p[2] == '.' || p[2] == '-' || p[2] == '_' || (p[2] >= '0' && p[2] <= '9')):
 		return -100 + extractPreOrdinalGo(p[2:])
 	}
 	if isInline {
@@ -1766,6 +2021,30 @@ func parseSimpleSemverTupleExtGo(v string, allowSinglePart bool) ([5]int, bool) 
 		s = s[:idx]
 	}
 	parts := strings.Split(s, ".")
+	postRank := 0
+	if !hasHyphenPre {
+		for k := 1; k < len(parts); k++ {
+			segK := parts[k]
+			if len(segK) > 0 && (segK[0] < '0' || segK[0] > '9') {
+				dotTail := strings.Join(parts[k:], ".")
+				if r := classifyPreReleaseTagRankGo(dotTail, false); r != 0 {
+					preRank = r
+					hasHyphenPre = true
+					parts = parts[:k]
+					break
+				}
+				if strings.HasPrefix(dotTail, "post") {
+					postRank = extractPreOrdinalGo(dotTail[4:])
+					if postRank == 0 {
+						postRank = 1
+					}
+					parts = parts[:k]
+					break
+				}
+				return [5]int{}, false
+			}
+		}
+	}
 	minParts := 2
 	if allowSinglePart {
 		minParts = 1
@@ -1793,6 +2072,9 @@ func parseSimpleSemverTupleExtGo(v string, allowSinglePart bool) ([5]int, bool) 
 			return [5]int{}, false
 		}
 		out[i] = n
+	}
+	if postRank > 0 && len(parts) <= 3 && out[3] == 0 {
+		out[3] = postRank
 	}
 	out[4] = preRank
 	return out, true
@@ -2189,6 +2471,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 				"btree_roots":      len(rd.roots),
 				"total_records":    totalRecs,
 				"distro_lsc_rows":  manifests["distro_lsc_advisories"],
+				"epss_rows":        manifests["first_epss_v3_scores"],
 				"win_msrc_rows":    manifests["windows_msrc_lsc"],
 				"mit_nvt_rows":     manifests["defensive_mit_nvts"],
 				"index_probe_hits": len(probeRows),
@@ -2262,8 +2545,13 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 				if len(showCves) > 6 {
 					showCves = showCves[:6]
 				}
-				fmt.Printf("  [%s %.1f] %s (src:%s) %s < %s -> %s\n",
-					v.Severity, v.CVSS, v.Package, v.SourcePackage,
+				kevTag := ""
+				if v.IsKEV {
+					kevTag = " [KEV]"
+				}
+				fmt.Printf("  [%s %.1f | EPSS=%.4f (P%.1f%%)%s] %s (src:%s) %s < %s -> %s\n",
+					v.Severity, v.CVSS, v.EPSS, v.EpssPercentile*100.0, kevTag,
+					v.Package, v.SourcePackage,
 					v.InstalledVersion, v.FixedVersion, strings.Join(showCves, ", "))
 			}
 		}

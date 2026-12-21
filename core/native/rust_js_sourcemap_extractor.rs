@@ -160,7 +160,7 @@ pub fn is_vendor_js_asset(js_url: &str) -> bool {
         "livewire", "jquery", "bootstrap", "alpine", "alpinejs", "vue", "vue-router",
         "react-dom", "axios", "popper", "popperjs", "swiper", "chart", "chartjs",
         "lodash", "moment", "sweetalert", "sweetalert2", "select2", "datatables",
-        "tinymce", "ckeditor", "ckeditor5", "polyfill", "polyfills", "htmx",
+        "daterangepicker", "tinymce", "ckeditor", "ckeditor5", "polyfill", "polyfills", "htmx",
         "modernizr", "videojs", "playerjs", "jwplayer", "plyr", "shaka-player",
         "clappr", "dplayer", "fontawesome", "fancybox", "gsap",
         "adminlte", "jsw", "require", "requirejs", "prototype", "mootools",

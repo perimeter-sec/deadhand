@@ -14185,6 +14185,208 @@ def test_law39_industry_6_gauntlet_kernel_refinements() -> None:
     assert (root_pf / "benchmarks" / "run_industry_6_gauntlet.py").is_file()
 
 
+def test_m06_8lang_osv_oci_vfs_first_epss_v3_and_uds_binary_parity() -> None:
+    """Module M-06: Vendor DOM-XSS filter, 60m CI timeout, UDS SHA-256 parity, 8-Lang OSV + OCI VFS + FIRST EPSS v3."""
+    import hashlib
+    import io
+    import json
+    import os
+    import shutil
+    import subprocess
+    import tarfile
+    import tempfile
+    from pathlib import Path
+
+    from core.native_bridge import (
+        DeadHandNativeDaemonClient,
+        fast_go_selftest_sockets,
+        fast_rust_canonicalize_finding,
+        get_go_indexer_bin,
+        is_vendor_js_or_map_py,
+    )
+    from core.sca_engine import match_dependencies_advisories
+    from core.threat_intel_pack import (
+        compare_sca_semver_bounds_py,
+        expand_sca_package_candidates_py,
+        query_offline_distro_advisories,
+        query_offline_sca_advisories,
+    )
+
+    root_pf = Path(__file__).resolve().parent.parent
+    wf_txt = (root_pf / ".github" / "workflows" / "nightly-intel-feed.yml").read_text(encoding="utf-8")
+    assert "timeout-minutes: 60" in wf_txt
+
+    # 1. Go wire self-tests 68/68 PASS
+    st = fast_go_selftest_sockets()
+    assert st.get("all_passed") is True and int(st.get("checks_passed") or 0) >= 68, st
+    assert "PASS" in str((st.get("details") or {}).get("osv_8lang_oci_vfs_and_first_epss_v3_btree") or "")
+
+    # 2. Rust DOM XSS multi-bundle filter drops vendor JS & updates first-party count
+    mixed = fast_rust_canonicalize_finding(
+        "DEADHAND-Recon", "DOM XSS Sinks Identified Across 8 JS Bundles", "Client-Side Security",
+        "Medium", 5.3, "CWE-79", "https://mail.example.test/program/js/app.min.js",
+        "app.min.js [innerHTML] | jsw.min.js [eval(] | require.js [eval(] | prototype.js [eval(] | daterangepicker.js [innerHTML] | global.js [innerHTML] | common.js [innerHTML] | main.js [innerHTML]",
+        "DOM sinks detected", "Confirmed (QoD: 85%)",
+    )
+    assert mixed.get("verdict") != "DROP" and mixed.get("title") == "DOM XSS Sinks Identified Across 3 JS Bundles", mixed
+    assert "require.js" not in mixed["evidence"] and "app.min.js" not in mixed["evidence"]
+    all_vendor = fast_rust_canonicalize_finding(
+        "DEADHAND-Recon", "DOM XSS Sinks Identified Across 3 JS Bundles", "Client-Side Security",
+        "Medium", 5.3, "CWE-79", "https://mail.example.test/js/require.js",
+        "require.js [eval(] | prototype.js [eval(] | vendor-8f1a2b3c.js [innerHTML]",
+        "DOM sinks detected", "Confirmed (QoD: 85%)",
+    )
+    assert all_vendor.get("verdict") == "DROP", all_vendor
+
+    # 3. Stale external /opt/deadhand UDS daemon SHA-256/path mismatch rejected -> repo binary cutover
+    go_bin = get_go_indexer_bin()
+    assert go_bin is not None
+    exp_path = str(go_bin.resolve())
+    exp_sha = hashlib.sha256(go_bin.read_bytes()).hexdigest()
+    rt_base = root_pf / "workspaces" / "tmp_runtime"
+    rt_base.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=str(rt_base)) as td:
+        fake_opt_bin = Path(td) / "deadhand-opt-stale"
+        shutil.copy2(go_bin, fake_opt_bin)
+        os.chmod(fake_opt_bin, 0o755)
+        raw_abs = f"deadhand_stale_m06_{os.getpid()}_{os.urandom(4).hex()}"
+        fake_addr = f"@{raw_abs}"
+        fake_tok = hashlib.sha256(b"stale_m06_tok").hexdigest()
+        child_env = dict(os.environ)
+        child_env["DEADHAND_DAEMON_TOKEN"] = fake_tok
+        proc = subprocess.Popen(
+            [str(fake_opt_bin), "-engine-daemon", fake_addr, "-daemon-token-env", "DEADHAND_DAEMON_TOKEN"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=child_env,
+        )
+        old_addr, old_tok = os.environ.get("DEADHAND_DAEMON_ADDR"), os.environ.get("DEADHAND_DAEMON_TOKEN")
+        cli = DeadHandNativeDaemonClient()
+        try:
+            import time
+            stale_live = False
+            for _ in range(30):
+                try:
+                    s_chk = cli._connect_new_socket(timeout_s=0.5, uds_addr=f"\x00{raw_abs}")
+                    s_chk.close()
+                    stale_live = True
+                    break
+                except OSError:
+                    time.sleep(0.05)
+            assert stale_live
+            os.environ["DEADHAND_DAEMON_ADDR"] = fake_addr
+            os.environ["DEADHAND_DAEMON_TOKEN"] = fake_tok
+            ok_p, ping_rep = cli.call_rpc("ping", None, timeout_s=5.0)
+            assert ok_p and isinstance(ping_rep, dict), ping_rep
+            assert ping_rep.get("exe_path") == exp_path and ping_rep.get("exe_sha256") == exp_sha, ping_rep
+
+            # Valid external daemon attach (_external_only=True) -> crash -> clean failover (0 IndexError)
+            ext_abs = f"deadhand_ext_m06_{os.getpid()}_{os.urandom(4).hex()}"
+            ext_addr = f"@{ext_abs}"
+            ext_tok = hashlib.sha256(b"valid_ext_m06_tok").hexdigest()
+            ext_env = dict(os.environ)
+            ext_env["DEADHAND_DAEMON_TOKEN"] = ext_tok
+            ext_proc = subprocess.Popen(
+                [str(go_bin), "-engine-daemon", ext_addr, "-daemon-token-env", "DEADHAND_DAEMON_TOKEN"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=ext_env,
+            )
+            cli_ext = DeadHandNativeDaemonClient()
+            try:
+                for _ in range(30):
+                    try:
+                        s2 = cli_ext._connect_new_socket(timeout_s=0.5, uds_addr=f"\x00{ext_abs}")
+                        s2.close()
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+                os.environ["DEADHAND_DAEMON_ADDR"] = ext_addr
+                os.environ["DEADHAND_DAEMON_TOKEN"] = ext_tok
+                ok_e1, rep_e1 = cli_ext.call_rpc("ping", None, timeout_s=5.0)
+                assert ok_e1 and cli_ext._external_only is True and rep_e1.get("socket_addr") == ext_addr
+                ext_proc.terminate()
+                ext_proc.wait(timeout=3)
+                ok_e2, rep_e2 = cli_ext.call_rpc("ping", None, timeout_s=5.0)
+                assert ok_e2 and cli_ext._external_only is False and rep_e2.get("socket_addr") != ext_addr
+            finally:
+                cli_ext.close()
+                if ext_proc.poll() is None:
+                    ext_proc.terminate()
+                    ext_proc.wait(timeout=3)
+        finally:
+            cli.close()
+            if old_addr is None:
+                os.environ.pop("DEADHAND_DAEMON_ADDR", None)
+            else:
+                os.environ["DEADHAND_DAEMON_ADDR"] = old_addr
+            if old_tok is None:
+                os.environ.pop("DEADHAND_DAEMON_TOKEN", None)
+            else:
+                os.environ["DEADHAND_DAEMON_TOKEN"] = old_tok
+            proc.terminate()
+            proc.wait(timeout=3)
+
+    # 4. 8-Language SemVer/name parity + FIRST EPSS v3 enrichment across Go OCI & Python SCA/Distro
+    assert is_vendor_js_or_map_py("https://portal.example.test/js/daterangepicker.js") is True
+    assert expand_sca_package_candidates_py("cargo", "tokio_rustls", "0.24.0")[2][:2] == ["tokio_rustls", "tokio-rustls"]
+    assert compare_sca_semver_bounds_py("5.3.18.RELEASE", "5.3.0", "5.3.19")
+    assert compare_sca_semver_bounds_py("8.0.0.0", "8.0.0", "8.0.5")
+    assert compare_sca_semver_bounds_py("7.0.4.pre1", "7.0.0", "7.0.4.rc1")
+    assert compare_sca_semver_bounds_py("5.4rc", "0", "5.4.0")
+    assert compare_sca_semver_bounds_py("11.0.0-preview.1", "11.0.0-preview.0", "11.0.0-preview.2")
+    assert compare_sca_semver_bounds_py("8.0.0-rc.1.23419.4", "8.0.0-rc.1", "8.0.5")
+    assert compare_sca_semver_bounds_py("1.2.3a", "1.2.3", "1.2.3.1")
+    adv_pre4 = [
+        ("PyPI", "pyyaml", "5.4rc"),
+        ("NuGet", "System.Text.Json", "8.0.0-rc.1.23419.4"),
+        ("RubyGems", "actionpack", "7.0.4.rc1.1"),
+        ("crates.io", "hyper", "0.14.20-rc.1.2"),
+    ]
+    assert len(query_offline_sca_advisories(adv_pre4)) == 4
+    deps8 = [
+        ("Go", "github.com/golang-jwt/jwt/v4", "4.4.3"), ("PyPI", "pyyaml", "5.3.1"),
+        ("npm", "@babel/traverse", "7.23.1"), ("crates.io", "hyper", "0.14.20"),
+        ("Maven", "org.apache.logging.log4j:log4j-core", "2.14.1"), ("NuGet", "Newtonsoft.Json", "12.0.3"),
+        ("Packagist", "guzzlehttp/psr7", "2.4.4"), ("RubyGems", "actionpack", "7.0.4.pre1"),
+    ]
+    py_hits = query_offline_sca_advisories(deps8)
+    eng_hits = match_dependencies_advisories(deps8, allow_online_osv=False)
+    assert len(py_hits) == 8 and len(eng_hits) == 8
+    log4j_h = py_hits[("Maven", "org.apache.logging.log4j:log4j-core", "2.14.1")]
+    assert log4j_h["is_kev"] is True and log4j_h["epss"] > 0.9 and log4j_h["epss_percentile"] > 0.99
+    d_hits = query_offline_distro_advisories("debian:12", [("libssl3", "3.0.11-1~deb12u2", "openssl", "3.0.11-1~deb12u2")])
+    assert d_hits and d_hits[0]["epss"] > 0.0 and d_hits[0]["epss_percentile"] > 0.0
+
+    # Synthetic OCI archive with *.deps.json -> Go standalone oci --json
+    with tempfile.TemporaryDirectory() as td2:
+        l_buf = io.BytesIO()
+        with tarfile.open(fileobj=l_buf, mode="w:gz") as ltf:
+            b_dep = b'{"libraries":{"Newtonsoft.Json/12.0.3":{"type":"package"}}}'
+            ti = tarfile.TarInfo("app/Billing.deps.json")
+            ti.size = len(b_dep)
+            ltf.addfile(ti, io.BytesIO(b_dep))
+        l_bytes = l_buf.getvalue()
+        oci_tar = Path(td2) / "m06_mini.tar"
+        with tarfile.open(oci_tar, mode="w") as otf:
+            for nm, bb in (
+                ("manifest.json", b'[{"Config":"config.json","Layers":["layer.tar.gz"]}]'),
+                ("config.json", b'{"config":{"User":"65532:65532"}}'),
+                ("layer.tar.gz", l_bytes),
+            ):
+                ti2 = tarfile.TarInfo(nm)
+                ti2.size = len(bb)
+                otf.addfile(ti2, io.BytesIO(bb))
+        sar_p, cdx_p = Path(td2) / "o.sarif", Path(td2) / "o.cdx.json"
+        cp = subprocess.run(
+            [str(go_bin), "oci", "--json", "--sarif", str(sar_p), "--sbom", str(cdx_p), str(oci_tar)],
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        oci_j = json.loads(cp.stdout)
+        assert oci_j["findings_count"] == 1
+        v0 = oci_j["vulnerabilities"][0]
+        assert v0["distro"] == "NuGet" and v0["package"] == "Newtonsoft.Json"
+        assert abs(v0["epss"] - py_hits[("NuGet", "Newtonsoft.Json", "12.0.3")]["epss"]) < 1e-5
+        assert v0["epss_percentile"] > 0.5
+        assert "epss" in json.loads(sar_p.read_text(encoding="utf-8"))["runs"][0]["results"][0]["properties"]
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -14308,4 +14510,5 @@ if __name__ == "__main__":
     test_v24_3_world_class_platform_rebirth_suite()
     test_peer_review_6_residual_refinements()
     test_law39_industry_6_gauntlet_kernel_refinements()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_122_OF_122")
+    test_m06_8lang_osv_oci_vfs_first_epss_v3_and_uds_binary_parity()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_123_OF_123")

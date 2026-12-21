@@ -14,7 +14,10 @@ from core.native_bridge import (
 )
 
 _SEMVER_RE = re.compile(
-    r"(?i)^(?:\d+:)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:\.(\d+)|p(\d+)|([a-z]{1,3})(?![a-z0-9]))?(?:[-~]?(rc|alpha|beta|pre|dev)(\d*)|(?<![a-z])(a|b)(\d+))?"
+    r"(?i)^(?:\d+:)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?"
+    r"(?:\.(\d+)|p(\d+)|(?!(?:nightly|canary|dev|alpha|beta|milestone|preview|pre|rc)|cr(?![a-z]))([a-z]{1,3})(?![a-z0-9]))?"
+    r"(?:[-.~]?(nightly|canary|dev|alpha|beta|milestone|preview|pre|rc|cr)(?:[._-]?(\d+))?(?:[._-][a-z0-9]+)*"
+    r"|(?:[-.~]|(?<![a-z]))(a|b|m)(?:[._-]?(\d+))?(?:[._-][a-z0-9]+)*|[.-]?post[._-]?(\d+))?"
 )
 _NOISE_BRACKETS_RE = re.compile(r"(?i)\[(?:http-title|ssl-cert|http-robots\.txt|http-favicon):[^\]]*\]")
 _HTML_TITLE_TAG_RE = re.compile(r"(?is)<title\b[^>]*>.*?</title>")
@@ -79,14 +82,22 @@ def parse_semver(version_str: str) -> tuple[int, int, int, int, int] | None:
         sub = 0
     if m.group(7):
         tag_l = m.group(7).lower()
-        tag_base = {"dev": -400, "alpha": -300, "beta": -200, "pre": -150, "rc": -100}.get(tag_l, -100)
+        tag_base = {
+            "nightly": -450, "canary": -450, "dev": -400,
+            "alpha": -300, "beta": -200, "milestone": -150,
+            "preview": -150, "pre": -150, "rc": -100, "cr": -100,
+        }.get(tag_l, -100)
         tag_num = int(m.group(8)) if m.group(8) else 0
         pre = tag_base + min(tag_num, 89)
     elif m.group(9):
         tag_l = m.group(9).lower()
-        tag_base = -300 if tag_l == "a" else -200
+        tag_base = {"a": -300, "b": -200, "m": -150}.get(tag_l, -200)
         tag_num = int(m.group(10)) if m.group(10) else 0
         pre = tag_base + min(tag_num, 89)
+    elif m.group(11):
+        if sub == 0:
+            sub = int(m.group(11)) or 1
+        pre = 0
     else:
         pre = 0
     return (major, minor, patch, sub, pre)

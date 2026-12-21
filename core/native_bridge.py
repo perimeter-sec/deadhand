@@ -1264,6 +1264,8 @@ def _resolve_go_bin() -> str | None:
 def get_go_indexer_bin() -> Path | None:
     global _GO_BIN, _TRIED_GO_BUILD
     if _TRIED_GO_BUILD:
+        if _GO_BIN is None and GO_BIN_PATH.is_file():
+            _GO_BIN = GO_BIN_PATH
         return _GO_BIN
     with _BUILD_LOCK:
         if _TRIED_GO_BUILD:
@@ -1278,10 +1280,15 @@ def get_go_indexer_bin() -> Path | None:
                     if tmp_go.is_symlink():
                         raise RuntimeError("Refusing symlinked Go stage artifact")
                     try:
+                        go_env = {**os.environ, "CGO_ENABLED": "0"}
+                        ws_go_tmp = NATIVE_DIR.parent.parent / "workspaces" / "tmp_runtime"
+                        if os.access(NATIVE_DIR.parent.parent / "workspaces", os.W_OK):
+                            ws_go_tmp.mkdir(mode=0o700, parents=True, exist_ok=True)
+                            go_env.setdefault("GOTMPDIR", str(ws_go_tmp))
                         _run_isolated_subproc(
                             [go_bin, "build", "-ldflags=-s -w", "-o", str(tmp_go), "."],
                             cwd=str(NATIVE_DIR),
-                            env={**os.environ, "CGO_ENABLED": "0"},
+                            env=go_env,
                             timeout=60.0,
                             check=True,
                         )
@@ -1757,7 +1764,7 @@ def fast_cpp_mad_latency_us(samples_us: list[int]) -> float:
 
 def fast_go_sync_feeds(
     out_tsv: str,
-    ecosystems: str = "crates.io,NuGet,RubyGems,Go,Maven,Packagist,PyPI",
+    ecosystems: str = "Go,PyPI,npm,crates.io,Maven,NuGet,Packagist,RubyGems",
     proxy_url: str = "",
     timeout: float = 900.0,
 ) -> dict | None:
@@ -1772,6 +1779,40 @@ def fast_go_sync_feeds(
     try:
         proc = _run_isolated_subproc(
             cmd,
+            text_mode=True,
+            timeout=float(timeout),
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return _json.loads(proc.stdout.strip())
+    except Exception:
+        return None
+    return None
+
+
+def fast_go_sync_epss_v3(
+    out_tsv: str,
+    feed_url: str = "",
+    proxy_url: str = "",
+    allow_loopback: bool = False,
+    timeout: float = 300.0,
+) -> dict | None:
+    import json as _json
+    gobin = get_go_indexer_bin()
+    if gobin is None or not out_tsv:
+        return None
+    req_obj = {
+        "output_tsv_path": str(out_tsv),
+        "feed_url": str(feed_url or "").strip(),
+        "proxy_url": str(proxy_url or "").strip(),
+        "allow_loopback": bool(allow_loopback),
+    }
+    cmd = [str(gobin), "-sync-epss", "-"]
+    if req_obj["proxy_url"]:
+        cmd.extend(["-proxy-url", req_obj["proxy_url"]])
+    try:
+        proc = _run_isolated_subproc(
+            cmd,
+            input_data=_json.dumps(req_obj),
             text_mode=True,
             timeout=float(timeout),
         )
@@ -2010,6 +2051,58 @@ def _exchange_uds_rpc_frame(
     return parsed if isinstance(parsed, dict) else {"ok": False, "error": "non-dict response"}
 
 
+_GO_BIN_HASH_CACHE_LOCK = threading.Lock()
+_GO_BIN_HASH_CACHE: tuple[str, int, int, int, str, str] = ("", 0, 0, 0, "", "")
+
+
+def _get_go_bin_identity(gobin: Path) -> tuple[int, int, int, str, str]:
+    """Returns `(mtime_ns, size, ino, canonical_realpath, sha256_hex)` for `gobin` with stat-guarded caching."""
+    global _GO_BIN_HASH_CACHE
+    st = gobin.stat()
+    mtime_ns, size_b, ino_n = int(st.st_mtime_ns), int(st.st_size), int(st.st_ino)
+    raw_key = str(gobin)
+    with _GO_BIN_HASH_CACHE_LOCK:
+        ck, cm, cs, ci, cpath, csha = _GO_BIN_HASH_CACHE
+        if ck == raw_key and cm == mtime_ns and cs == size_b and ci == ino_n and cpath and csha:
+            return (mtime_ns, size_b, ino_n, cpath, csha)
+    real_path = os.path.realpath(str(gobin))
+    h = hashlib.sha256()
+    with gobin.open("rb") as fh:
+        while True:
+            chunk = fh.read(131072)
+            if not chunk:
+                break
+            h.update(chunk)
+    sha_hex = h.hexdigest()
+    with _GO_BIN_HASH_CACHE_LOCK:
+        _GO_BIN_HASH_CACHE = (raw_key, mtime_ns, size_b, ino_n, real_path, sha_hex)
+    return (mtime_ns, size_b, ino_n, real_path, sha_hex)
+
+
+def _normalize_uds_connect_addr(raw_addr: str) -> str:
+    addr = str(raw_addr or "").strip()
+    if addr.startswith("@") and sys.platform.startswith("linux"):
+        return "\x00" + addr[1:]
+    return addr
+
+
+def _ping_matches_expected_binary(resp: dict[str, Any], expected_realpath: str, expected_sha256: str) -> bool:
+    if resp.get("ok") is not True:
+        return False
+    res_obj = resp.get("result") if isinstance(resp.get("result"), dict) else {}
+    if int(res_obj.get("abi") or 0) < EXPECTED_NATIVE_ABI:
+        return False
+    remote_sha = str(res_obj.get("exe_sha256") or "").strip().lower()
+    remote_path_raw = str(res_obj.get("exe_path") or "").strip()
+    if not remote_sha or not remote_path_raw:
+        return False
+    remote_realpath = os.path.realpath(remote_path_raw)
+    return (
+        hmac.compare_digest(remote_sha, expected_sha256.lower())
+        and remote_realpath == expected_realpath
+    )
+
+
 class DeadHandNativeDaemonClient:
     """Persistent Linux Abstract Namespace AF_UNIX + SO_PEERCRED Go engine client."""
 
@@ -2018,8 +2111,11 @@ class DeadHandNativeDaemonClient:
         self._pool_lock = threading.Lock()
         self._idle_conns: collections.deque[socket.socket] = collections.deque()
         self._proc: subprocess.Popen | None = None
+        self._external_only: bool = False
+        self._rejected_ext_addr: str = ""
         self._owner_pid: int = 0
         self._bin_sig: tuple[int, int, int] = (0, 0, 0)
+        self._bin_identity: tuple[str, str] = ("", "")
         self._token: str = ""
         self._cli_addr: str = ""
         self._uds_addr: str = ""
@@ -2073,27 +2169,74 @@ class DeadHandNativeDaemonClient:
         if gobin is None or not gobin.is_file():
             return False, "", ""
         cur_pid = os.getpid()
-        st = gobin.stat()
-        cur_sig = (int(st.st_mtime_ns), int(st.st_size), int(st.st_ino))
+        try:
+            cur_full = _get_go_bin_identity(gobin)
+        except OSError:
+            return False, "", ""
+        cur_sig = (cur_full[0], cur_full[1], cur_full[2])
+        cur_realpath, cur_sha256 = cur_full[3], cur_full[4]
+        cur_ident = (cur_realpath, cur_sha256)
 
         with self._lock:
             if (
-                self._proc is not None
-                and self._owner_pid == cur_pid
+                self._owner_pid == cur_pid
                 and self._bin_sig == cur_sig
-                and self._proc.poll() is None
+                and self._bin_identity == cur_ident
                 and self._uds_addr
                 and self._token
+                and (
+                    self._external_only
+                    or (self._proc is not None and self._proc.poll() is None)
+                )
             ):
                 return True, self._uds_addr, self._token
-            if self._proc is not None and self._owner_pid == cur_pid:
+            if self._proc is not None and self._owner_pid == cur_pid and not self._external_only:
                 self._shutdown_proc_unlocked()
             else:
                 self._drain_pool()
                 self._proc = None
+                self._external_only = False
                 self._uds_addr = ""
                 self._cli_addr = ""
                 self._token = ""
+
+            ext_raw_addr = (
+                os.environ.get("DEADHAND_DAEMON_ADDR", "").strip()
+                or os.environ.get("DEADHAND_DAEMON_SOCKET", "").strip()
+            )
+            ext_tok = os.environ.get("DEADHAND_DAEMON_TOKEN", "").strip()
+            if ext_raw_addr and ext_tok and self._rejected_ext_addr != f"{ext_raw_addr}|{cur_sha256}":
+                ext_uds = _normalize_uds_connect_addr(ext_raw_addr)
+                ext_s: socket.socket | None = None
+                try:
+                    ext_s = self._connect_new_socket(timeout_s=1.0, uds_addr=ext_uds)
+                    ext_resp = _exchange_uds_rpc_frame(
+                        ext_s,
+                        {"id": "ext_boot", "method": "ping", "token": ext_tok},
+                        timeout_s=1.5,
+                    )
+                    if (
+                        str(ext_resp.get("id") or "") == "ext_boot"
+                        and _ping_matches_expected_binary(ext_resp, cur_realpath, cur_sha256)
+                    ):
+                        self._proc = None
+                        self._external_only = True
+                        self._owner_pid = cur_pid
+                        self._bin_sig = cur_sig
+                        self._bin_identity = cur_ident
+                        self._token = ext_tok
+                        self._cli_addr = ext_raw_addr
+                        self._uds_addr = ext_uds
+                        with self._pool_lock:
+                            self._idle_conns.append(ext_s)
+                        return True, ext_uds, ext_tok
+                    self._rejected_ext_addr = f"{ext_raw_addr}|{cur_sha256}"
+                except Exception:
+                    self._rejected_ext_addr = f"{ext_raw_addr}|{cur_sha256}"
+                finally:
+                    if ext_s is not None and not self._external_only:
+                        with contextlib.suppress(Exception):
+                            ext_s.close()
 
             uid = os.getuid() if hasattr(os, "getuid") else 0
             raw_name = f"deadhand_engine_{uid}_{cur_pid}_{os.urandom(6).hex()}"
@@ -2154,15 +2297,15 @@ class DeadHandNativeDaemonClient:
                         {"id": "boot", "method": "ping", "token": tok},
                         timeout_s=1.5,
                     )
-                    res_obj = resp.get("result") if isinstance(resp.get("result"), dict) else {}
                     if (
-                        resp.get("ok") is True
-                        and str(resp.get("id") or "") == "boot"
-                        and int(res_obj.get("abi") or 0) >= EXPECTED_NATIVE_ABI
+                        str(resp.get("id") or "") == "boot"
+                        and _ping_matches_expected_binary(resp, cur_realpath, cur_sha256)
                     ):
                         self._proc = proc
+                        self._external_only = False
                         self._owner_pid = cur_pid
                         self._bin_sig = cur_sig
+                        self._bin_identity = cur_ident
                         self._token = tok
                         self._cli_addr = cli_addr
                         self._uds_addr = uds_addr
@@ -2191,13 +2334,15 @@ class DeadHandNativeDaemonClient:
     def _shutdown_proc_unlocked(self) -> None:
         self._drain_pool()
         proc = self._proc
+        is_ext = self._external_only
         addr = self._uds_addr
         tok = self._token
         self._proc = None
+        self._external_only = False
         self._uds_addr = ""
         self._cli_addr = ""
         self._token = ""
-        if proc is None:
+        if is_ext or proc is None:
             return
         if proc.poll() is None and addr and tok:
             with contextlib.suppress(Exception):
@@ -2283,7 +2428,10 @@ class DeadHandNativeDaemonClient:
             except (OSError, EOFError, ValueError):
                 if attempt == 0:
                     with self._lock:
-                        if self._proc is not None and self._proc.poll() is not None:
+                        if self._external_only:
+                            self._rejected_ext_addr = f"{self._cli_addr}|{self._bin_identity[1]}"
+                            self._shutdown_proc_unlocked()
+                        elif self._proc is not None and self._proc.poll() is not None:
                             self._shutdown_proc_unlocked()
                     continue
                 return False, None
@@ -4133,7 +4281,7 @@ def is_vendor_js_or_map_py(url_or_path: str) -> bool:
         _VENDOR_JS_STEM_RE = _re.compile(
             r"(?:^|[\-._])(?:livewire|jquery|bootstrap|alpine|alpinejs|vue|vue-router|"
             r"react-dom|axios|popper|popperjs|swiper|chart|chartjs|lodash|moment|"
-            r"sweetalert|sweetalert2|select2|datatables|tinymce|ckeditor|ckeditor5|"
+            r"sweetalert|sweetalert2|select2|datatables|daterangepicker|tinymce|ckeditor|ckeditor5|"
             r"polyfill|polyfills|htmx|modernizr|videojs|playerjs|jwplayer|plyr|"
             r"shaka-player|clappr|dplayer|fontawesome|fancybox|gsap|highlight|fullcalendar|"
             r"adminlte|jsw|require|requirejs|prototype|mootools|underscore|backbone|"

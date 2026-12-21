@@ -1390,12 +1390,43 @@ pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {
     if tl.contains("server-timing header") && ["desc=\"hit", "desc=\"miss", "host;desc=\"cp", "services: host, co_id", "services: host"].iter().any(|k| ev_l.contains(k)) {
         return "{\"verdict\":\"DROP\",\"reason\":\"CDN_SERVER_TIMING_FP\"}".to_string();
     }
-    if tl.contains("dom xss sinks identified across") && ev_l.contains("vendor-") {
+    if tl.starts_with("dom xss sink in ") {
+        let bname = title.get(16..).unwrap_or("").trim();
+        let btok = bname.split_whitespace().next().unwrap_or(bname);
+        if is_vendor_js_asset(asset) || (!btok.is_empty() && is_vendor_js_asset(btok)) {
+            return "{\"verdict\":\"DROP\",\"reason\":\"VENDOR_ONLY_DOM_XSS\"}".to_string();
+        }
+    }
+    if tl.contains("dom xss sinks identified across") {
+        let asset_is_vendor = is_vendor_js_asset(asset);
+        let asset_fname = asset
+            .split('?')
+            .next()
+            .unwrap_or(asset)
+            .split('#')
+            .next()
+            .unwrap_or(asset)
+            .rsplit('/')
+            .next()
+            .unwrap_or("");
         let rhs = evid.split_once(':').map(|(_, r)| r).unwrap_or(&evid);
-        let kept: Vec<&str> = rhs.split('|').map(|p| p.trim()).filter(|p| {
-            let pl = p.to_ascii_lowercase();
-            !p.is_empty() && !pl.starts_with("vendor-") && !pl.starts_with("vendor.") && !pl.starts_with("runtime-") && !pl.starts_with("polyfills-")
-        }).collect();
+        let kept: Vec<&str> = rhs
+            .split('|')
+            .map(|p| p.trim())
+            .filter(|p| {
+                if p.is_empty() {
+                    return false;
+                }
+                let bname = p.split_whitespace().next().unwrap_or(p);
+                if is_vendor_js_asset(bname) {
+                    return false;
+                }
+                if asset_is_vendor && !asset_fname.is_empty() && bname.eq_ignore_ascii_case(asset_fname) {
+                    return false;
+                }
+                true
+            })
+            .collect();
         if kept.is_empty() {
             return "{\"verdict\":\"DROP\",\"reason\":\"VENDOR_ONLY_DOM_XSS\"}".to_string();
         }
@@ -1564,6 +1595,27 @@ mod tests {
         assert!(res_prom.contains("\"rule_id\":\"SEM_NODE_EXPORTER_9100\""));
         assert!(res_prom.contains("\"canonical_host\":\"node.example.org:9100\""));
         assert!(res_prom.contains("\"qod_score\":95"));
+
+        // M-06: DOM XSS bundle filter without "vendor-" substring using full is_vendor_js_asset()
+        let dom_vendor_only = concat!(
+            "DEADHAND-SAST\tDOM XSS Sinks Identified Across 6 JS Bundles\tCross-Site Scripting (DOM Review)\tMedium\t6.1\tCWE-79\t",
+            "https://admin.example.org:8443/javascript/externals/require.js\t",
+            "Topilgan JS paketlar (6): require.js (eval) | prototype.js (eval, innerHTML) | jsw.min.js (eval) | adminlte.min.js (innerHTML) | runtime-app.js (eval) | polyfills-es5.js (innerHTML)\t",
+            "RC\tStatic-SAST (QoD: 80%)"
+        );
+        assert!(canonicalize_finding_tsv_json(dom_vendor_only).contains("\"verdict\":\"DROP\""));
+
+        let dom_mixed = concat!(
+            "DEADHAND-SAST\tDOM XSS Sinks Identified Across 8 JS Bundles\tCross-Site Scripting (DOM Review)\tMedium\t6.1\tCWE-79\t",
+            "https://mail.example.org/webmail/static.php/program/js/app.min.js\t",
+            "Topilgan JS paketlar (8): app.min.js (document.write, eval) | global.js (innerHTML) | jsw.min.js (eval) | ",
+            "require.js (eval) | prototype.js (eval) | common.js (innerHTML) | main.js (innerHTML) | daterangepicker.js (innerHTML)\t",
+            "RC\tStatic-SAST (QoD: 80%)"
+        );
+        let res_mixed = canonicalize_finding_tsv_json(dom_mixed);
+        assert!(res_mixed.contains("\"verdict\":\"KEEP\""));
+        assert!(res_mixed.contains("\"title\":\"DOM XSS Sinks Identified Across 3 JS Bundles\""));
+        assert!(res_mixed.contains("Topilgan JS paketlar (3): global.js (innerHTML) | common.js (innerHTML) | main.js (innerHTML)"));
     }
 }
 

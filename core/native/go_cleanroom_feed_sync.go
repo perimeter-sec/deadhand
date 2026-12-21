@@ -26,6 +26,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -80,6 +81,7 @@ type osvPackage struct {
 type osvAffected struct {
 	Package          osvPackage     `json:"package"`
 	Ranges           []osvRange     `json:"ranges"`
+	Versions         []string       `json:"versions"`
 	Severity         []osvSeverity  `json:"severity"`
 	DatabaseSpecific map[string]any `json:"database_specific"`
 }
@@ -316,7 +318,7 @@ func streamCanonicalUbuntuOvalGo(
 			rem := fmt.Sprintf("Upgrade %s (%s) to patched version >= %s", pf.pkg, eco, pf.ver)
 			_, _ = fmt.Fprintf(
 				bw,
-				"%s\t%s\t%s\t%s\t*\t%s\t%.1f\t%s\tCWE-1104\t0\tUnknown\t0.15\t%s\t%s\tCC-BY-4.0\n",
+				"%s\t%s\t%s\t%s\t*\t%s\t%.1f\t%s\tCWE-1104\t0\tUnknown\t0.0\t%s\t%s\tCC-BY-4.0\n",
 				cleanTsvFieldGo(cveID, 40),
 				cleanTsvFieldGo(eco, 40),
 				cleanTsvFieldGo(pf.pkg, 80),
@@ -722,7 +724,7 @@ func ParseEnterpriseDistroOvalOrVuxmlRowsGo(eco string, xmlBytes []byte) []strin
 				}
 				rem := fmt.Sprintf("Upgrade %s (%s) to >= %s", fx.pkg, eco, fx.fixV)
 				rows = append(rows, fmt.Sprintf(
-					"%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\tCWE-1104\t0\tUnknown\t0.15\t%s\t%s\tCC-BY-4.0",
+					"%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\tCWE-1104\t0\tUnknown\t0.0\t%s\t%s\tCC-BY-4.0",
 					cleanTsvFieldGo(cid, 40), cleanTsvFieldGo(eco, 40), cleanTsvFieldGo(fx.pkg, 80),
 					cleanTsvFieldGo(cpe, 140), cleanTsvFieldGo(minV, 40), cleanTsvFieldGo(fx.fixV, 40),
 					cvss, sev, cleanTsvFieldGo(summ, 240), cleanTsvFieldGo(rem, 200),
@@ -916,6 +918,7 @@ func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
 		}
 		type verPair struct{ minV, maxV string }
 		var pairs []verPair
+		const maxBranchPairs = 16
 		for _, rng := range aff.Ranges {
 			if strings.EqualFold(rng.Type, "GIT") {
 				continue
@@ -937,24 +940,75 @@ func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
 					}
 					pairs = append(pairs, verPair{minV: curIntro, maxV: fxTrim})
 					curIntro = "*"
-					if len(pairs) >= 4 {
+					if len(pairs) >= maxBranchPairs {
 						break
 					}
 				} else if ev.LastAffected != "" {
-					if maxExcl := bumpLastAffectedSemverGo(ev.LastAffected); maxExcl != "" {
+					laTrim := strings.TrimSpace(ev.LastAffected)
+					if !isDistroEco && laTrim != "" && !isGitCommitShaVerGo(laTrim) {
+						pairs = append(pairs, verPair{minV: curIntro, maxV: "<=" + laTrim})
+						curIntro = "*"
+						if len(pairs) >= maxBranchPairs {
+							break
+						}
+					} else if maxExcl := bumpLastAffectedSemverGo(laTrim); maxExcl != "" {
 						pairs = append(pairs, verPair{minV: curIntro, maxV: maxExcl})
 						curIntro = "*"
-						if len(pairs) >= 4 {
+						if len(pairs) >= maxBranchPairs {
 							break
 						}
 					}
 				}
 			}
-			if curIntro != "*" && len(pairs) < 4 {
+			if curIntro != "*" && len(pairs) < maxBranchPairs {
 				pairs = append(pairs, verPair{minV: curIntro, maxV: "*"})
 			}
-			if len(pairs) >= 4 {
+			if len(pairs) >= maxBranchPairs {
 				break
+			}
+		}
+		if len(pairs) == 0 && !isDistroEco && len(aff.Versions) > 0 {
+			type parsedAffVer struct {
+				raw string
+				tup [5]int
+			}
+			var pvs []parsedAffVer
+			for _, rv := range aff.Versions {
+				vTrim := strings.TrimSpace(rv)
+				if vTrim == "" || isGitCommitShaVerGo(vTrim) {
+					continue
+				}
+				if tup, ok := parseSimpleSemverTupleExtGo(normalizeScaAdvisoryVerGo(vTrim, false), false); ok {
+					pvs = append(pvs, parsedAffVer{raw: vTrim, tup: tup})
+				}
+			}
+			if len(pvs) > 0 {
+				sort.Slice(pvs, func(i, j int) bool { return cmpTuple5Go(pvs[i].tup, pvs[j].tup) < 0 })
+				runStart := pvs[0]
+				runEnd := pvs[0]
+				for idx := 1; idx < len(pvs); idx++ {
+					cur := pvs[idx]
+					if cmpTuple5Go(cur.tup, runEnd.tup) == 0 {
+						continue
+					}
+					isContigPatch := cur.tup[0] == runEnd.tup[0] &&
+						cur.tup[1] == runEnd.tup[1] &&
+						cur.tup[3] == 0 && runEnd.tup[3] == 0 &&
+						cur.tup[4] == 0 && runEnd.tup[4] == 0 &&
+						cur.tup[2] == runEnd.tup[2]+1
+					if isContigPatch {
+						runEnd = cur
+					} else {
+						if len(pairs) < maxBranchPairs {
+							pairs = append(pairs, verPair{minV: runStart.raw, maxV: "<=" + runEnd.raw})
+						}
+						runStart = cur
+						runEnd = cur
+					}
+				}
+				if len(pairs) < maxBranchPairs {
+					pairs = append(pairs, verPair{minV: runStart.raw, maxV: "<=" + runEnd.raw})
+				}
 			}
 		}
 		if len(pairs) == 0 {
@@ -978,7 +1032,7 @@ func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
 				if vp.maxV == "*" {
 					rem = fmt.Sprintf("Apply official %s security update for %s (%s)", eco, pkg, chosenID)
 				}
-				line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\t0\tUnknown\t0.15\t%s\t%s\tCC-BY-4.0",
+				line := fmt.Sprintf("%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\t0\tUnknown\t0.0\t%s\t%s\tCC-BY-4.0",
 					cleanTsvFieldGo(chosenID, 40),
 					cleanTsvFieldGo(eco, 40),
 					cleanTsvFieldGo(pkg, 80),
@@ -1208,6 +1262,8 @@ func hashAdvDedupKey64Go(parts ...string) uint64 {
 }
 
 func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFeedsReport, error) {
+	prevGC := debug.SetGCPercent(50)
+	defer debug.SetGCPercent(prevGC)
 	const maxTotalAdvisories = 1600000
 	const maxPerEco = 450000
 	if lfi, lErr := os.Lstat(outTsvPath); lErr == nil && (lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular()) {
@@ -1251,7 +1307,7 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 			continue
 		}
 		seenKeys[compK] = struct{}{}
-		_, _ = fmt.Fprintf(bw, "%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\t%d\tUnknown\t0.65\t%s\t%s\t%s\n",
+		_, _ = fmt.Fprintf(bw, "%s\t%s\t%s\t%s\t%s\t%s\t%.1f\t%s\t%s\t%d\tUnknown\t0.0\t%s\t%s\t%s\n",
 			r.ID, r.Vendor, r.Product, r.CPE23, r.MinVer, r.MaxVer, r.CVSS, r.Severity, r.CWE, r.IsKEV,
 			cleanTsvFieldGo(r.Summary, 240), cleanTsvFieldGo(r.Remediation, 200), r.SPDX)
 		ecoCounts["DEADHAND-Cleanroom-Seed"]++

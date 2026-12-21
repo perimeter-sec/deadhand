@@ -312,7 +312,20 @@ def get_epss_scores(
         if str(c or "").strip().upper().startswith("CVE-")
     ]
     try:
-        from core.threat_intel_pack import lookup_cve_offline
+        from core.threat_intel_pack import INTEL_DB_PATH, _ro_intel_db_conn, lookup_cve_offline
+        if INTEL_DB_PATH.is_file() and not INTEL_DB_PATH.is_symlink() and norm_ids:
+            with _ro_intel_db_conn(INTEL_DB_PATH) as conn:
+                for off_i in range(0, len(norm_ids), 200):
+                    chunk_i = norm_ids[off_i : off_i + 200]
+                    ph_i = ",".join("?" for _ in chunk_i)
+                    try:
+                        for r_cid, r_ep in conn.execute(
+                            f"SELECT cve_id, epss FROM epss_scores WHERE cve_id IN ({ph_i})",
+                            chunk_i,
+                        ):
+                            scores[str(r_cid).upper()] = float(r_ep)
+                    except Exception:
+                        break
         for cid_u in norm_ids:
             if cid_u not in scores:
                 db_row = lookup_cve_offline(cid_u)

@@ -98,6 +98,33 @@ var (
 	}
 )
 
+func decodeScaNpmPkgNameGo(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 3 && strings.EqualFold(s[:3], "%40") {
+		s = "@" + s[3:]
+	}
+	if strings.Contains(s, "%2f") || strings.Contains(s, "%2F") {
+		s = strings.ReplaceAll(strings.ReplaceAll(s, "%2f", "/"), "%2F", "/")
+	}
+	return s
+}
+
+func stripRubyGemPlatformSuffixGo(raw string) string {
+	s := strings.TrimSpace(raw)
+	low := strings.ToLower(s)
+	for _, plat := range []string{
+		"-x86_64-linux-musl", "-x86_64-linux-gnu", "-x86_64-linux",
+		"-aarch64-linux-musl", "-aarch64-linux-gnu", "-aarch64-linux",
+		"-arm64-darwin", "-x86_64-darwin", "-universal-darwin",
+		"-x64-mingw-ucrt", "-x64-mingw32", "-x86-mingw32", "-mswin32", "-java",
+	} {
+		if idx := strings.Index(low, plat); idx > 0 {
+			return s[:idx]
+		}
+	}
+	return s
+}
+
 func buildArtifactPurlGo(eco string, pkg string, ver string) string {
 	ecoMap := map[string]string{
 		"npm": "npm", "PyPI": "pypi", "Packagist": "composer",
@@ -111,8 +138,11 @@ func buildArtifactPurlGo(eco string, pkg string, ver string) string {
 	cleanP := strings.TrimSpace(pkg)
 	if pType == "maven" && strings.Contains(cleanP, ":") {
 		cleanP = strings.Replace(cleanP, ":", "/", 1)
-	} else if pType == "npm" && strings.HasPrefix(cleanP, "@") {
-		cleanP = "%40" + cleanP[1:]
+	} else if pType == "npm" {
+		cleanP = decodeScaNpmPkgNameGo(cleanP)
+		if strings.HasPrefix(cleanP, "@") {
+			cleanP = "%40" + cleanP[1:]
+		}
 	}
 	return "pkg:" + pType + "/" + cleanP + "@" + strings.TrimSpace(ver)
 }
