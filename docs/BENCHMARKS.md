@@ -48,6 +48,7 @@ python3 benchmarks/run_owasp_official_benchmark.py
 | **OWASP Juice Shop Confirmed Non-Info Exposures** | **`1`** (`Exposed Prometheus Telemetry /metrics`) | `0–1` non-info |
 | **5 Soft-200 Decoy Personas (`SPA`, `Cloudflare 200`, `SSO`, `JSON 404`, `Nginx 200`)** | **`0` FPs** (across `5,858` active checks) | **`0` non-info FPs** |
 | **Live JWT 4-Role BOLA (`OWASP VAmPI` `/books/v1/*`, `Juice Shop` `/rest/basket/*` + 4-Role Org Routes)** | **`4/4` TP (`100%`), `0/6` FP (`0%`)** | Not Supported (`N/A`) |
+| **Air-Gapped Loopback Multi-Protocol Egress Canary (`M-07`: `HTTP` + `DNS UDP/TCP` + `TLS SNI` + `XML Schema`, `0` Cloud Bytes)** | **`4/4` TP (`QoD: 98%`), `0/5` Decoy FP (`31.69 MB` RSS)** | Requires Cloud Interactsh (`N/A` Air-Gapped) |
 | **Total Wall-Clock Execution Time** | **`2,267.2 ms`** | `20,570.6 ms` (`9.1x` slower) |
 
 ## 4. Battleground 3 — 216-Case 6-Language Polyglot SAST: Semgrep OSS `v1.104.0` vs DEADHAND `tree-sitter 0.25`

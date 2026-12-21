@@ -1130,6 +1130,7 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		}), false
 
 	case "shutdown":
+		GlobalEgressCanaryManagerGo.StopSessionGo("")
 		return marshalRpcSuccessGo(req.ID, map[string]any{
 			"shutting_down": true,
 			"pid":           os.Getpid(),
@@ -1651,6 +1652,66 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
 		}
 		rep := EvaluateScanWindowAndZoneShardsGo(r)
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "canary_start":
+		var r EgressCanaryStartReqGo
+		if len(payload) > 0 {
+			if err := json.Unmarshal(payload, &r); err != nil {
+				return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+			}
+		}
+		rep, err := GlobalEgressCanaryManagerGo.StartSessionGo(r)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "canary_mint_token":
+		var r EgressCanaryMintReqGo
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		sess, ok := GlobalEgressCanaryManagerGo.GetSessionGo(r.SessionID)
+		if !ok || sess == nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: "canary_session_not_found"}, false
+		}
+		rep, err := sess.MintTokenGo(r)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "canary_poll":
+		var r EgressCanaryPollReqGo
+		if len(payload) > 0 {
+			if err := json.Unmarshal(payload, &r); err != nil {
+				return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+			}
+		}
+		sess, ok := GlobalEgressCanaryManagerGo.GetSessionGo(r.SessionID)
+		if !ok || sess == nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: "canary_session_not_found"}, false
+		}
+		rep := sess.PollEventsGo(r.Token, r.Asset)
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "canary_stop":
+		var r struct {
+			SessionID string `json:"session_id"`
+		}
+		if len(payload) > 0 {
+			_ = json.Unmarshal(payload, &r)
+		}
+		rep := GlobalEgressCanaryManagerGo.StopSessionGo(r.SessionID)
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "verify_egress_canary", "canary_verify":
+		var r EgressCanaryVerifyReqGo
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		rep := VerifyEgressCanaryPostureGo(r)
 		return marshalRpcSuccessGo(req.ID, rep), false
 
 	default:

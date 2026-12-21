@@ -67,6 +67,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--postman-spec", default="", help="Optional Postman v2.1 collection JSON path for Resource->ID BOLA DAG")
     p.add_argument("--proxy-har", default="", help="Optional :8088 Live Proxy HAR JSON path for observed ID BOLA DAG")
     p.add_argument("--proxy", default="", help="Outbound HTTP/SOCKS proxy URL")
+    p.add_argument("--canary-listen", "--oast-listen", dest="canary_listen", nargs="?", const="127.0.0.1:0,0,0", default="", help="Optional air-gapped loopback/self-hosted egress callback listener (e.g. auto or 127.0.0.1:0,0,0)")
     p.add_argument("--ssh-audit", default="", help="Optional user@host[:port] for read-only SSH CIS/package audit")
     p.add_argument("--ssh-key", default="", help="Optional SSH private key path for --ssh-audit")
     p.add_argument("--profile", choices=("", *SCAN_PROFILES.keys()), default="", help="Enterprise scan profile preset")
@@ -1290,6 +1291,7 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
         role_a_refresh=(auth_cfg_obj.get("role_a_refresh") or auth_cfg_obj.get("role_a_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
         role_b_refresh=(auth_cfg_obj.get("role_b_refresh") or auth_cfg_obj.get("role_b_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
         since_git_ref=eff_since_git_ref,
+        canary_listen=args.canary_listen,
     )
 
     cur_phase = "init"

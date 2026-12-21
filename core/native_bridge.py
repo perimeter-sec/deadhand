@@ -2012,6 +2012,7 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-sync-csaf-feeds",
     "-run-nvt-v3-dag",
     "-discover-subnet-alive",
+    "-verify-egress-canary",
 })
 
 
@@ -5471,6 +5472,89 @@ def fast_go_eval_scan_window(
         return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "invalid_scan_window_payload"}
     res = _call_go_json_mode("-eval-scan-window", payload, timeout_s=float(timeout_s))
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_scan_window_unavailable"}
+
+
+def fast_go_canary_start(
+    listen_spec: str = "127.0.0.1:0,0,0",
+    *,
+    session_id: str = "",
+    ttl_sec: int = 120,
+    dns_base_domain: str = "",
+    timeout_s: float = 6.0,
+) -> dict[str, Any]:
+    """Starts an air-gapped loopback/self-hosted HTTP + DNS + TLS-SNI callback listener on Go UDS daemon."""
+    req_obj: dict[str, Any] = {
+        "listen_spec": str(listen_spec or "127.0.0.1:0,0,0").strip(),
+        "ttl_sec": int(ttl_sec or 120),
+    }
+    if str(session_id or "").strip():
+        req_obj["session_id"] = str(session_id).strip()
+    if str(dns_base_domain or "").strip():
+        req_obj["dns_base_domain"] = str(dns_base_domain).strip()
+    ok, res = _GO_DAEMON_CLIENT.call_rpc("canary_start", payload=req_obj, timeout_s=float(timeout_s))
+    return res if (ok and isinstance(res, dict)) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "canary_start_failed"}
+
+
+def fast_go_canary_mint_token(
+    session_id: str,
+    asset: str,
+    check_id: str = "urlfetch",
+    *,
+    param: str = "",
+    ttl_sec: int = 0,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    """Mints a 96-bit HMAC-SHA256 signed diagnostic callback token in the active Go daemon canary session."""
+    req_obj: dict[str, Any] = {
+        "session_id": str(session_id or "").strip(),
+        "asset": str(asset or "").strip(),
+        "check_id": str(check_id or "urlfetch").strip(),
+        "param": str(param or "").strip(),
+        "ttl_sec": int(ttl_sec or 0),
+    }
+    ok, res = _GO_DAEMON_CLIENT.call_rpc("canary_mint_token", payload=req_obj, timeout_s=float(timeout_s))
+    return res if (ok and isinstance(res, dict)) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "canary_mint_failed"}
+
+
+def fast_go_canary_poll(
+    session_id: str = "",
+    *,
+    token: str = "",
+    asset: str = "",
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    """Polls verified HMAC-correlated callback telemetry events from the active Go daemon canary session."""
+    req_obj = {
+        "session_id": str(session_id or "").strip(),
+        "token": str(token or "").strip(),
+        "asset": str(asset or "").strip(),
+    }
+    ok, res = _GO_DAEMON_CLIENT.call_rpc("canary_poll", payload=req_obj, timeout_s=float(timeout_s))
+    return res if (ok and isinstance(res, dict)) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "events": []}
+
+
+def fast_go_canary_stop(
+    session_id: str = "",
+    *,
+    timeout_s: float = 5.0,
+) -> dict[str, Any]:
+    """Stops the Go daemon canary session and zeroizes its 256-bit CSPRNG HMAC key."""
+    ok, res = _GO_DAEMON_CLIENT.call_rpc(
+        "canary_stop", payload={"session_id": str(session_id or "").strip()}, timeout_s=float(timeout_s)
+    )
+    return res if (ok and isinstance(res, dict)) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "key_zeroized": False}
+
+
+def fast_go_verify_egress_canary(
+    payload: dict[str, Any],
+    *,
+    timeout_s: float = 20.0,
+) -> dict[str, Any]:
+    """Executes air-gapped self-hosted outbound callback correlation checks via Go UDS daemon or standalone IPC."""
+    if not isinstance(payload, dict):
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "invalid_canary_payload", "findings": []}
+    res = _call_go_json_mode("-verify-egress-canary", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_canary_unavailable", "findings": []}
 
 
 

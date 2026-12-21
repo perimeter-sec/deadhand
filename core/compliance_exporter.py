@@ -589,13 +589,13 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.PS-05 (Secure Software Development)"
         soc2 = "SOC 2 CC8.1 & CC7.1 (Change & Input Integrity)"
         mitre = "MITRE ATT&CK v15 T1190 / T1059 (Exploit Public-Facing App & Execution)"
-    elif cwe == "CWE-918" or "ssrf" in cat:
+    elif cwe == "CWE-918" or "ssrf" in cat or "outbound egress posture" in cat:
         api_ctrl = "API7:2023 - Server Side Request Forgery"
-        pci = "PCI-DSS v4.0 Req 6.4.1 (Public Web App SSRF Protection)"
-        iso = "ISO/IEC 27001:2022 A.8.20 (Networks Security)"
-        nist = "NIST CSF 2.0 PR.IR-01 (Network Boundary Protection)"
+        pci = "PCI-DSS v4.0 Req 6.4.1 (Public Web App SSRF & Outbound Egress Protection)"
+        iso = "ISO/IEC 27001:2022 A.8.20 (Networks Security & Egress Filtering)"
+        nist = "NIST CSF 2.0 PR.IR-01 (Network Boundary & Egress Protection)"
         soc2 = "SOC 2 CC6.6 (External Network Boundary Controls)"
-        mitre = "MITRE ATT&CK v15 T1090 / T1552.005 (Cloud Instance Metadata & Proxy)"
+        mitre = "MITRE ATT&CK v15 T1090 / T1552.005 (Internal Proxy & Outbound Metadata Access)"
     elif cwe in ("CWE-350", "CWE-353", "CWE-427", "CWE-494", "CWE-506", "CWE-1104", "CWE-1395", "CWE-829") or "sca" in cat or "supply-chain" in cat or "outdated" in cat or "cve" in cat or "kev" in cat or "ci/cd" in cat:
         api_ctrl = "API9:2023 - Improper Inventory Management"
         pci = "PCI-DSS v4.0 Req 6.3.2 & Req 6.3.3 (SBOM & Patch Management)"

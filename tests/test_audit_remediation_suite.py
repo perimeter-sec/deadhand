@@ -14405,6 +14405,136 @@ def test_m06_8lang_osv_oci_vfs_first_epss_v3_and_uds_binary_parity() -> None:
         _nb.fast_go_sync_feeds, _nb.fast_go_sync_epss_v3, _tip.build_offline_intel_pack = orig_sync_f, orig_sync_ep, orig_build
 
 
+def test_m07_egress_canary_hmac_http_dns_sni_correlator_and_triad() -> None:
+    """Module M-07: Air-gapped loopback HTTP/DNS/TLS-SNI HMAC-SHA256 callback correlator, UDS RPC, CLI & Law 21 Triad."""
+    import socket
+    import ssl
+    import urllib.request
+
+    import deadhand_cli
+    from agents.vuln_agent import DeadHandVulnAuditor
+    from core.compliance_exporter import build_compliance_matrix
+    from core.database import DatabaseManager
+    from core.native_bridge import (
+        fast_go_canary_mint_token,
+        fast_go_canary_poll,
+        fast_go_canary_start,
+        fast_go_canary_stop,
+        fast_go_selftest_sockets,
+    )
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    # 1. Go wire self-test #69
+    st = fast_go_selftest_sockets()
+    assert st.get("all_passed") is True and int(st.get("checks_passed") or 0) >= 69, st
+    assert "PASS" in str((st.get("details") or {}).get("egress_canary_hmac_http_dns_sni_correlator") or "")
+
+    # 2. UDS Daemon RPC lifecycle: start -> mint -> HTTP + DNS + TLS-SNI + tamper reject -> poll -> stop (key zeroized)
+    started = fast_go_canary_start("127.0.0.1:0,0,0", ttl_sec=60)
+    assert started.get("ok") is True and started.get("session_id"), started
+    sid = str(started["session_id"])
+    try:
+        m_http = fast_go_canary_mint_token(sid, "http://127.0.0.1/api/webhook", "urlfetch", param="target_url")
+        m_dns = fast_go_canary_mint_token(sid, "http://127.0.0.1/api/dns", "dnscheck", param="dns_uri")
+        m_sni = fast_go_canary_mint_token(sid, "http://127.0.0.1/api/tls", "tlssni", param="sni_url")
+        assert m_http.get("ok") and m_dns.get("ok") and m_sni.get("ok")
+
+        with urllib.request.urlopen(str(m_http["http_url"]), timeout=2.0) as resp_h:
+            assert resp_h.status == 204
+
+        dns_host, dns_port_s = str(started["dns_udp_addr"]).rsplit(":", 1)
+        pkt = bytearray(b"\x31\x42\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00")
+        for lbl in str(m_dns["dns_qname"]).strip(".").split("."):
+            lb = lbl.encode("ascii")
+            pkt.append(len(lb))
+            pkt.extend(lb)
+        pkt.extend(b"\x00\x00\x01\x00\x01")
+        us = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        us.settimeout(2.0)
+        try:
+            us.sendto(bytes(pkt), (dns_host, int(dns_port_s)))
+            raw_d, _ = us.recvfrom(512)
+            assert len(raw_d) >= 12 and (raw_d[3] & 0x0F) == 3
+        finally:
+            us.close()
+
+        tls_host, tls_port_s = str(started["tls_sni_addr"]).rsplit(":", 1)
+        ts = socket.create_connection((tls_host, int(tls_port_s)), timeout=2.0)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        try:
+            ws = ctx.wrap_socket(ts, server_hostname=str(m_sni["tls_sni_host"]))
+            ws.close()
+        except Exception:
+            ts.close()
+
+        bad_u = f"http://{started['http_addr']}/cb/00000000000000000000.aaaa.urlfetch.ffffffffffffffffffffffff"
+        with urllib.request.urlopen(bad_u, timeout=2.0) as resp_bad:
+            assert resp_bad.status == 204
+
+        polled = fast_go_canary_poll(sid)
+        assert polled.get("ok") is True and int(polled.get("correlated_count") or 0) == 3, polled
+        assert int(polled.get("rejected_invalid_count") or 0) >= 1, polled
+    finally:
+        stopped = fast_go_canary_stop(sid)
+        assert stopped.get("ok") is True and stopped.get("key_zeroized") is True, stopped
+
+    # 3. CLI flag + VulnAgent wiring + Law 21 Triad (reproducer + fix patch + MITRE ATT&CK v15 + NIST CSF 2.0)
+    p = deadhand_cli.build_parser()
+    parsed = p.parse_args(["-t", "http://127.0.0.1:8080", "--canary-listen"])
+    assert parsed.canary_listen == "127.0.0.1:0,0,0"
+
+    mem_db = DatabaseManager(":memory:")
+    pid = mem_db.create_project("M07_Triad", "127.0.0.1", "127.0.0.1")
+    va = DeadHandVulnAuditor(mem_db)
+    va.configure_context(canary_listen="auto")
+    assert va.canary_listen == "auto"
+    va._store_native_dast_findings(
+        pid,
+        [
+            {
+                "agent": "DEADHAND-Canary",
+                "title": "Confirmed Outbound URL Fetch Discrepancy via Local Canary (HTTP)",
+                "category": "Outbound Egress Posture (Canary Verified)",
+                "severity": "High",
+                "cvss": 8.6,
+                "cwe": "CWE-918",
+                "owasp": "A10:2021 - Server-Side Request Forgery (SSRF)",
+                "asset": "http://127.0.0.1:8080/api/v1/webhook/preview",
+                "evidence": "Protocol=http | Param=target_url",
+                "root_cause": "Unrestricted outbound URL fetch",
+                "remediation": "Allowlist outbound hosts",
+                "qod": 98,
+            },
+            {
+                "agent": "DEADHAND-Canary",
+                "title": "Confirmed External XML Schema Network Resolution via Local Canary Callback",
+                "category": "XML Parser Configuration Posture (Canary Verified)",
+                "severity": "High",
+                "cvss": 8.2,
+                "cwe": "CWE-611",
+                "owasp": "A05:2021 - Security Misconfiguration",
+                "asset": "http://127.0.0.1:8080/api/v1/xml/validate",
+                "evidence": "Protocol=http | Param=xsi:noNamespaceSchemaLocation",
+                "root_cause": "External schema network resolution enabled",
+                "remediation": "Disable external network schema resolution",
+                "qod": 98,
+            },
+        ],
+        lambda _m: None,
+    )
+    bundle = mem_db.get_project_bundle(pid)
+    assert len(bundle["findings"]) == 2
+    for f_row in bundle["findings"]:
+        assert "Confirmed-Canary (QoD: 98%)" in f_row["confidence"]
+        assert "curl " in build_safe_reproducer(f_row)
+        assert len(build_fix_patch_snippet(f_row)) > 30
+    cm = build_compliance_matrix(bundle)
+    assert cm["frameworks"].get("mitre_attack_v15") and cm["frameworks"].get("nist_csf_2")
+    mem_db.close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -14529,4 +14659,5 @@ if __name__ == "__main__":
     test_peer_review_6_residual_refinements()
     test_law39_industry_6_gauntlet_kernel_refinements()
     test_m06_8lang_osv_oci_vfs_first_epss_v3_and_uds_binary_parity()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_123_OF_123")
+    test_m07_egress_canary_hmac_http_dns_sni_correlator_and_triad()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_124_OF_124")

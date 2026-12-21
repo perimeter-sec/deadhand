@@ -95,6 +95,7 @@ class DeadHandVulnAuditor:
         self.role_b_refresh_spec: dict | None = None
         self.race_candidates: list[dict] = []
         self.since_git_ref: str = ""
+        self.canary_listen: str = ""
         self.abort_flags: set[int] = set()
         self.cancel_events: dict[int, threading.Event] = {}
         self.active_procs: dict[int, list[object]] = {}
@@ -147,6 +148,7 @@ class DeadHandVulnAuditor:
         role_a_refresh_spec: dict | None = None,
         role_b_refresh_spec: dict | None = None,
         since_git_ref: str = "",
+        canary_listen: str = "",
     ) -> None:
         from core.http_engine import _SENSITIVE_AUTH_HEADERS
         self.admin_headers = self._parse_auth_header(admin_auth)
@@ -169,6 +171,7 @@ class DeadHandVulnAuditor:
         self.role_b_refresh_spec = dict(rb_ref) if isinstance(rb_ref, dict) else None
         self.race_candidates = list(race_candidates) if isinstance(race_candidates, list) else []
         self.since_git_ref = str(since_git_ref or "").strip()
+        self.canary_listen = str(canary_listen or "").strip()
         self.proxy_url = proxy_url.strip()
         self.session.proxies.clear()
         if self.proxy_url:
@@ -1165,9 +1168,13 @@ class DeadHandVulnAuditor:
             if not isinstance(f, dict) or not f.get("title"):
                 continue
             qod_v = max(50, min(99, int(f.get("qod") or 95)))
+            ag_s = str(f.get("agent") or "DEADHAND-Web")
+            conf_s = str(f.get("confidence") or "").strip()
+            if not conf_s:
+                conf_s = f"Confirmed-Canary (QoD: {qod_v}%)" if ag_s == "DEADHAND-Canary" else f"Confirmed (QoD: {qod_v}%)"
             self.db.upsert_finding(
                 project_id,
-                str(f.get("agent") or "DEADHAND-Web"),
+                ag_s,
                 str(f["title"]),
                 str(f.get("category") or "Active DAST Verification"),
                 str(f.get("severity") or "Medium"),
@@ -1179,9 +1186,45 @@ class DeadHandVulnAuditor:
                 str(f.get("evidence") or ""),
                 str(f.get("root_cause") or ""),
                 str(f.get("remediation") or ""),
-                confidence=f"Confirmed (QoD: {qod_v}%)",
+                confidence=conf_s,
             )
             log_fn(f"  [NATIVE-DAST] {f['title']} (QoD: {qod_v}%)")
+
+    def _audit_egress_canary_posture(self, project_id: int, http_svcs: list[dict], endpoints: list[dict], log_fn) -> None:
+        spec = str(getattr(self, "canary_listen", "") or "").strip()
+        if not spec:
+            return
+        from core.native_bridge import fast_go_verify_egress_canary
+        svc_urls = [
+            str(s.get("url") or "").strip()
+            for s in (http_svcs or [])[:12]
+            if str(s.get("url") or "").strip() and not self._is_redirect_or_stub_service(s)
+        ]
+        ep_items: list[dict] = []
+        for ep in (endpoints or [])[:40]:
+            u_s = str(ep.get("url") or "").strip()
+            if not u_s:
+                continue
+            p_l, b_f, c_h, r_t = self._unpack_endpoint_schema_meta(ep)
+            ep_items.append({
+                "url": u_s.replace("{param}", "1"),
+                "method": str(ep.get("method") or "GET").upper(),
+                "params": [str(x) for x in p_l[:8]],
+                "body_fields": [str(x) for x in b_f[:8]],
+                "custom_headers": c_h,
+                "risk_tags": r_t[:16],
+            })
+        if not svc_urls and not ep_items:
+            return
+        ctx_base = self._build_native_dast_context(project_id)
+        rep = fast_go_verify_egress_canary({
+            **ctx_base,
+            "listen_spec": spec,
+            "http_services": svc_urls,
+            "endpoints": ep_items,
+        })
+        if isinstance(rep, dict) and rep.get("findings"):
+            self._store_native_dast_findings(project_id, rep["findings"], log_fn)
 
     @staticmethod
     def _parse_tech_stack_items(raw_ts: Any) -> list[str]:
@@ -2177,6 +2220,17 @@ class DeadHandVulnAuditor:
             orch.register("nvt_http_methods", ScanPhase.ACT_VERIFY, self._audit_http_methods_and_overrides, project_id, http_svcs, log_fn, require_keys=["Services/www"])
             orch.register("nvt_multi_role_bola", ScanPhase.ACT_VERIFY, self._audit_multi_role_access_control, project_id, eps, log_fn, require_keys=["Endpoints/api"])
             orch.register("nvt_differential_verifier", ScanPhase.ACT_VERIFY, self._audit_safe_differential_verifiers, project_id, eps, log_fn, require_keys=["Endpoints/parameterized"])
+            if str(getattr(self, "canary_listen", "") or "").strip():
+                orch.register(
+                    "nvt_egress_canary",
+                    ScanPhase.ACT_VERIFY,
+                    self._audit_egress_canary_posture,
+                    project_id,
+                    http_svcs,
+                    eps,
+                    log_fn,
+                    require_any_keys=["Services/www", "Endpoints/all"],
+                )
             orch.register(
                 "nvt_cli_scanners",
                 ScanPhase.ACT_VERIFY,

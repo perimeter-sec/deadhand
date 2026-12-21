@@ -323,6 +323,14 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             if "deprecated tls" in title or cwe_u == "CWE-326" or "tlsv1.1" in evid_l or "tlsv1.0" in evid_l:
                 tls_flag = " -tls1" if ("tlsv1.0" in evid_l and "tlsv1.1" not in evid_l) else " -tls1_1"
             return f"openssl s_client{tls_flag} -connect {shlex.quote(hp)} -servername {shlex.quote(safe_h)} </dev/null"
+        if "outbound egress posture" in cat or ("local canary" in title and cwe_u == "CWE-918"):
+            return f"curl -isk --max-time 8 -H 'Cache-Control: no-store' -- {q_url}"
+        if "xml parser configuration posture" in cat or ("local canary" in title and cwe_u == "CWE-611"):
+            return (
+                "curl -isk --max-time 8 -X POST -H 'Cache-Control: no-store' "
+                "-H 'Content-Type: application/xml; charset=utf-8' "
+                f"-d '<dhPostureCheck><status>ping</status></dhPostureCheck>' -- {q_url}"
+            )
         return f"curl -i -s -k -m 8 -- {q_url}"
 
     if ":" in asset and not asset.endswith("/udp"):
@@ -864,10 +872,11 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Replace Non-Cryptographic PRNG with CSPRNG for Security Tokens:\n"
             "token = secrets.token_urlsafe(32)  # Go: crypto/rand.Read | Java: SecureRandom | JS: crypto.randomBytes"
         )
-    if cwe == "CWE-611" or "xxe" in title or "xml external entity" in title:
+    if cwe == "CWE-611" or "xml parser configuration posture" in cat or "xxe" in title or "xml external" in title:
         return (
-            "# Disable DTDs & External XML Entities Before Parsing:\n"
-            "parser = etree.XMLParser(resolve_entities=False, no_network=True, dtd_validation=False)"
+            "# Disable External XML Schema / Network URI Resolution Before Parsing:\n"
+            "parser = etree.XMLParser(resolve_entities=False, no_network=True, dtd_validation=False)\n"
+            "# Java JAXP: factory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, \"\");"
         )
     if cwe in ("CWE-90", "CWE-643", "CWE-943") or "ldap" in title or "xpath" in title or "nosql" in title:
         return (
@@ -884,12 +893,12 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Pass Untrusted Input as Bound Template Context, Never Template Source:\n"
             "render_template('profile.html', display_name=untrusted_input)"
         )
-    if cwe == "CWE-918" or "ssrf" in title or "request forgery" in title:
+    if cwe == "CWE-918" or "outbound egress posture" in cat or "ssrf" in title or "request forgery" in title:
         return (
-            "# Enforce Outbound Host Allowlist & Block Private / Link-Local / IMDS IPs:\n"
+            "# Enforce Outbound Host Allowlist & Block Loopback / Private / Link-Local / IMDS IPs:\n"
             "parsed = urllib.parse.urlsplit(target_url)\n"
             "if parsed.scheme != 'https' or parsed.hostname not in ALLOWED_UPSTREAM_HOSTS:\n"
-            "    raise PermissionError('Untrusted outbound SSRF destination')"
+            "    raise PermissionError('Untrusted outbound destination blocked')"
         )
     if cwe in ("CWE-22", "CWE-73", "CWE-98") or "path traversal" in title or "file inclusion" in title:
         return (

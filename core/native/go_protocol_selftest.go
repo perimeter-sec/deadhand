@@ -3800,6 +3800,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"oci_streaming_40mb_go_rust_fatjar_whiteout_vfs", runOciStreaming40mbGoRustFatJarWhiteoutCheckGo},
 		{"multi_distro_debian_alas_wolfi_and_rpm_source_lsc", runMultiDistroDebianAlasWolfiAndRpmSourceWireCheckGo},
 		{"osv_8lang_oci_vfs_and_first_epss_v3_btree", runOsv8LangOciVfsAndFirstEpssV3WireCheckGo},
+		{"egress_canary_hmac_http_dns_sni_correlator", runEgressCanaryHmacHttpDnsSniWireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()
@@ -3817,5 +3818,222 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		ChecksTotal:  len(checks),
 		Details:      details,
 	}
+}
+
+func buildSelftestDnsQueryPktGo(txID uint16, qname string) []byte {
+	pkt := []byte{
+		byte(txID >> 8), byte(txID),
+		0x01, 0x00,
+		0x00, 0x01,
+		0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+	}
+	for _, lbl := range strings.Split(strings.Trim(qname, "."), ".") {
+		if len(lbl) == 0 || len(lbl) > 63 {
+			continue
+		}
+		pkt = append(pkt, byte(len(lbl)))
+		pkt = append(pkt, []byte(lbl)...)
+	}
+	pkt = append(pkt, 0x00, 0x00, 0x01, 0x00, 0x01)
+	return pkt
+}
+
+func runEgressCanaryHmacHttpDnsSniWireCheckGo() (bool, string) {
+	// 1. Air-gap bind OPSEC: reject wildcard 0.0.0.0 and public 8.8.8.8
+	if _, errW := StartEgressCanarySessionGo(EgressCanaryStartReqGo{ListenSpec: "0.0.0.0:0"}); errW == nil {
+		return false, "wildcard 0.0.0.0 canary bind was not rejected"
+	}
+	if _, errPub := StartEgressCanarySessionGo(EgressCanaryStartReqGo{ListenSpec: "8.8.8.8:0"}); errPub == nil {
+		return false, "public IP 8.8.8.8 canary bind was not rejected"
+	}
+
+	// 2. Start primary & secondary loopback sessions
+	sess, err := StartEgressCanarySessionGo(EgressCanaryStartReqGo{ListenSpec: "127.0.0.1:0,0,0", TTLSec: 60})
+	if err != nil {
+		return false, "StartEgressCanarySessionGo failed: " + err.Error()
+	}
+	defer sess.StopGo()
+
+	otherSess, err2 := StartEgressCanarySessionGo(EgressCanaryStartReqGo{ListenSpec: "127.0.0.1:0,0,0", TTLSec: 60})
+	if err2 != nil {
+		return false, "secondary session failed: " + err2.Error()
+	}
+	defer otherSess.StopGo()
+
+	tokHTTP, _ := sess.MintTokenGo(EgressCanaryMintReqGo{Asset: "http://127.0.0.1/hook", CheckID: "urlfetch", Param: "url"})
+	tokDNS, _ := sess.MintTokenGo(EgressCanaryMintReqGo{Asset: "http://127.0.0.1/dns", CheckID: "dnscheck", Param: "dns_uri"})
+	tokSNI, _ := sess.MintTokenGo(EgressCanaryMintReqGo{Asset: "http://127.0.0.1/tls", CheckID: "tlssni", Param: "sni_url"})
+	tokExp, _ := sess.MintTokenGo(EgressCanaryMintReqGo{Asset: "http://127.0.0.1/exp", CheckID: "urlfetch", TTLSec: 1})
+	tokCross, _ := otherSess.MintTokenGo(EgressCanaryMintReqGo{Asset: "http://127.0.0.1/cross", CheckID: "urlfetch"})
+
+	// Valid HTTP callback -> 204 No Content
+	hCli := &http.Client{Timeout: 2 * time.Second}
+	resp, hErr := hCli.Get(tokHTTP.HTTPURL)
+	if hErr != nil || resp.StatusCode != http.StatusNoContent {
+		return false, fmt.Sprintf("HTTP canary callback failed: err=%v resp=%v", hErr, resp)
+	}
+	_ = resp.Body.Close()
+
+	// Valid DNS UDP + DNS TCP callbacks -> RCODE=3 NXDOMAIN
+	qPkt := buildSelftestDnsQueryPktGo(0x4a21, tokDNS.DNSQName)
+	uConn, uErr := net.DialTimeout("udp", sess.dnsUDPAddr, 2*time.Second)
+	if uErr != nil {
+		return false, uErr.Error()
+	}
+	_ = uConn.SetDeadline(time.Now().Add(2 * time.Second))
+	_, _ = uConn.Write(qPkt)
+	var dResp [512]byte
+	dn, rErr := uConn.Read(dResp[:])
+	_ = uConn.Close()
+	if rErr != nil || dn < 12 || (dResp[3]&0x0f) != 3 {
+		return false, fmt.Sprintf("DNS UDP NXDOMAIN failed: err=%v dn=%d", rErr, dn)
+	}
+
+	tConn, tErr := net.DialTimeout("tcp", sess.dnsTCPAddr, 2*time.Second)
+	if tErr != nil {
+		return false, tErr.Error()
+	}
+	_ = tConn.SetDeadline(time.Now().Add(2 * time.Second))
+	tcpFrame := make([]byte, 2+len(qPkt))
+	binary.BigEndian.PutUint16(tcpFrame[0:2], uint16(len(qPkt)))
+	copy(tcpFrame[2:], qPkt)
+	_, _ = tConn.Write(tcpFrame)
+	var tcpOut [64]byte
+	_, _ = tConn.Read(tcpOut[:])
+	_ = tConn.Close()
+
+	// Valid TLS ClientHello SNI callback (zero external certificate)
+	rawTlsConn, sErr := net.DialTimeout("tcp", sess.tlsSNIAddr, 2*time.Second)
+	if sErr != nil {
+		return false, sErr.Error()
+	}
+	_ = rawTlsConn.SetDeadline(time.Now().Add(2 * time.Second))
+	tlsCli := tls.Client(rawTlsConn, &tls.Config{ServerName: tokSNI.TLSSNIHost, InsecureSkipVerify: true})
+	_ = tlsCli.Handshake()
+	_ = rawTlsConn.Close()
+
+	// Anti-spoofing traps: tampered HMAC, random noise, cross-session token, and expired TTL token
+	lastCh := tokHTTP.Token[len(tokHTTP.Token)-1]
+	flipCh := byte('a')
+	if lastCh == 'a' {
+		flipCh = 'b'
+	}
+	tamperedURL := fmt.Sprintf("http://%s/cb/%s%c", sess.httpAddr, tokHTTP.Token[:len(tokHTTP.Token)-1], flipCh)
+	if rT, eT := hCli.Get(tamperedURL); eT == nil {
+		_ = rT.Body.Close()
+	}
+	if rN, eN := hCli.Get(fmt.Sprintf("http://%s/cb/unauthenticated-noise", sess.httpAddr)); eN == nil {
+		_ = rN.Body.Close()
+	}
+	if rC, eC := hCli.Get(fmt.Sprintf("http://%s/cb/%s", sess.httpAddr, tokCross.Token)); eC == nil {
+		_ = rC.Body.Close()
+	}
+	time.Sleep(1150 * time.Millisecond) // expire TTLSec=1 token
+	if rE, eE := hCli.Get(tokExp.HTTPURL); eE == nil {
+		_ = rE.Body.Close()
+	}
+
+	poll := sess.PollEventsGo("", "")
+	if poll.CorrelatedCount != 4 || poll.RejectedInvalidCount < 4 {
+		return false, fmt.Sprintf("unexpected poll counts: corr=%d rej=%d", poll.CorrelatedCount, poll.RejectedInvalidCount)
+	}
+	stopRep := sess.StopGo()
+	if !stopRep.KeyZeroized {
+		return false, "session HMAC key was not zeroized"
+	}
+	for _, kb := range sess.hmacKey {
+		if kb != 0 {
+			return false, "non-zero byte remained in zeroized hmacKey"
+		}
+	}
+
+	// 3. End-to-end VerifyEgressCanaryPostureGo: 2 real callbacks + 5 Soft-200 Decoys (0 FP) + fail-closed proxy
+	decoyBodies := []string{
+		"<!doctype html><html><head><title>App</title></head><body><div id='app'>Loading</div></body></html>",
+		"<html><head><title>Just a moment...</title></head><body>Cloudflare Ray ID</body></html>",
+		"<html><head><title>SSO Sign In</title></head><body><form action='/sso'></form></body></html>",
+		`{"status":200,"code":"NOT_FOUND","message":"soft 404"}`,
+		"<html><head><title>Welcome to nginx!</title></head><body>nginx</body></html>",
+	}
+	var decoys []*httptest.Server
+	var decoySvcs []string
+	for _, db := range decoyBodies {
+		bodyCopy := db
+		ds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(bodyCopy))
+		}))
+		decoys = append(decoys, ds)
+		decoySvcs = append(decoySvcs, ds.URL)
+	}
+	defer func() {
+		for _, ds := range decoys {
+			ds.Close()
+		}
+	}()
+
+	repDecoy := VerifyEgressCanaryPostureGo(EgressCanaryVerifyReqGo{
+		ListenSpec:   "127.0.0.1:0,0,0",
+		HttpServices: decoySvcs,
+		WaitAfterMs:  80,
+	})
+	if !repDecoy.OK || len(repDecoy.Findings) != 0 {
+		return false, fmt.Sprintf("5 Soft-200 decoys produced false positives: %+v", repDecoy.Findings)
+	}
+
+	repPx := VerifyEgressCanaryPostureGo(EgressCanaryVerifyReqGo{
+		ListenSpec:   "127.0.0.1:0,0,0",
+		HttpServices: decoySvcs[:1],
+		ProxyURL:     "http://127.0.0.1:1",
+		TimeoutMs:    500,
+	})
+	if len(repPx.Findings) != 0 || repPx.EndpointsProbed != 0 {
+		return false, fmt.Sprintf("unreachable proxy was not fail-closed: %+v", repPx)
+	}
+
+	vulnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			_, _ = w.Write([]byte(`<a href="/hook?target_url=http://example.invalid">h</a><form action="/xml/validate"></form>`))
+			return
+		}
+		if r.URL.Path == "/hook" {
+			if u := r.URL.Query().Get("target_url"); strings.HasPrefix(u, "http://127.0.0.1:") {
+				go func(cb string) {
+					if rr, ee := hCli.Get(cb); ee == nil {
+						_ = rr.Body.Close()
+					}
+				}(u)
+			}
+			_, _ = w.Write([]byte(`{"queued":true}`))
+			return
+		}
+		if r.URL.Path == "/xml/validate" {
+			rawB, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+			s := string(rawB)
+			if idx := strings.Index(s, "http://127.0.0.1:"); idx >= 0 {
+				end := strings.IndexByte(s[idx:], '"')
+				if end > 0 {
+					go func(cb string) {
+						if rr, ee := hCli.Get(cb); ee == nil {
+							_ = rr.Body.Close()
+						}
+					}(s[idx : idx+end])
+				}
+			}
+			_, _ = w.Write([]byte(`<ok/>`))
+			return
+		}
+	}))
+	defer vulnSrv.Close()
+
+	repVuln := VerifyEgressCanaryPostureGo(EgressCanaryVerifyReqGo{
+		ListenSpec:   "127.0.0.1:0,0,0",
+		HttpServices: []string{vulnSrv.URL},
+		WaitAfterMs:  220,
+	})
+	if !repVuln.OK || len(repVuln.Findings) != 2 {
+		return false, fmt.Sprintf("expected 2 canary findings (CWE-918 + CWE-611), got %+v", repVuln)
+	}
+	return true, "Hmac96_HTTP204+DNS_UDP_TCP_NXDOMAIN+TLS_SNI+TTL_Tamper_Reject+KeyZeroize+5Decoy0FP+ProxyFailClosed OK"
 }
 

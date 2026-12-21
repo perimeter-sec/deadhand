@@ -201,6 +201,7 @@ func main() {
 	auditApiCrudBola := flag.String("audit-api-crud-bola", "", "JSON input path (or '-') for Stateful API CRUD BOLA/BOPLA, GraphQL 4-Role & Native gRPC Verifier")
 	postgresWireRpc := flag.String("postgres-wire-rpc", "", "JSON input path (or '-') for Pure-Go PostgreSQL v3 TLS 1.3 + SCRAM-SHA-256 + Advisory Lock Wire RPC")
 	evalScanWindow := flag.String("eval-scan-window", "", "JSON input path (or '-') for Business-Hour Blackout Window Scheduler & Zone Relay CIDR Sharding")
+	verifyEgressCanary := flag.String("verify-egress-canary", "", "JSON input path (or '-') for Air-Gapped Loopback Egress Callback & HMAC-SHA256 Verifier")
 	vaultSeal := flag.String("vault-seal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Sealer")
 	vaultUnseal := flag.String("vault-unseal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Unsealer")
 	syncCsafFeeds := flag.String("sync-csaf-feeds", "", "JSON input path (or '-') for OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT Feed Indexer")
@@ -307,6 +308,24 @@ func main() {
 			os.Exit(1)
 		}
 		res := EvaluateScanWindowAndZoneShardsGo(req)
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *verifyEgressCanary != "" {
+		raw, err := readJsonFileOrStdinGo(*verifyEgressCanary)
+		if err != nil {
+			os.Exit(1)
+		}
+		var req EgressCanaryVerifyReqGo
+		if err := json.Unmarshal(raw, &req); err != nil {
+			os.Exit(1)
+		}
+		if req.ProxyURL == "" {
+			req.ProxyURL = getSocketProxyUrlGo()
+		}
+		res := VerifyEgressCanaryPostureGo(req)
 		b, _ := json.Marshal(res)
 		fmt.Println(string(b))
 		return

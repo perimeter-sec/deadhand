@@ -2155,7 +2155,7 @@ func printStandaloneHelpGo() {
 	fmt.Println("  deadhand-core audit <target | --manifest FILE> [--bola-mode readonly] [--proxy url] [--json]")
 	fmt.Println("  deadhand-core doctor [--intel-db path] [--json]")
 	fmt.Println("  deadhand-core oci <image.tar | oci://registry/repo:tag> [--intel-db path] [--sarif out.sarif] [--sbom out.cdx.json] [--json]")
-	fmt.Println("  deadhand-core scan <host_or_url> [--ports 22,80,443,6379] [--proxy url] [--sarif out.sarif] [--json]")
+	fmt.Println("  deadhand-core scan <host_or_url> [--ports 22,80,443,6379] [--canary-listen auto] [--proxy url] [--sarif out.sarif] [--json]")
 	fmt.Println("  deadhand-core bola --url <endpoint> --role-a <hdr> --role-b <hdr> [--proxy url] [--sarif out.sarif] [--json]")
 	fmt.Println("  deadhand-core sync-db [--url <bundle.sqlite.gz>] [--intel-db dest] [--sha256 hex] [--proxy url] [--json]")
 	fmt.Println("  deadhand-core bundle-db [--intel-db src] --out <deadhand-intel-db.sqlite.gz> [--json]")
@@ -2564,12 +2564,13 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		plugDir := fs.String("plugins-dir", "", "Optional YAML plugins directory")
 		kbFlag := fs.String("kb", "", "Optional HostKB facts (e.g. lsc/verified=true)")
 		pxFlag := fs.String("proxy", "", "Optional SOCKS5/HTTP proxy URL")
+		canaryListen := fs.String("canary-listen", "", "Optional local/self-hosted egress canary listener (e.g. auto or 127.0.0.1:0,0,0)")
 		tMs := fs.Int("timeout-ms", 2500, "Probe timeout in milliseconds")
 		sarifOut := fs.String("sarif", "", "Optional OASIS SARIF 2.1.0 output path (or '-')")
 		asJson := fs.Bool("json", false, "Emit JSON report")
 		_ = fs.Parse(permuteFlagSetArgsGo(fs, args[2:]))
 		if fs.NArg() < 1 {
-			fmt.Fprintln(os.Stderr, "Usage: deadhand-core scan <host_or_url> [--ports 22,80,443] [--kb lsc/verified=true] [--json]")
+			fmt.Fprintln(os.Stderr, "Usage: deadhand-core scan <host_or_url> [--ports 22,80,443] [--canary-listen auto] [--kb lsc/verified=true] [--json]")
 			os.Exit(2)
 		}
 		rawTarget := strings.TrimSpace(fs.Arg(0))
@@ -2596,6 +2597,36 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		nvtFindings := runStandaloneWebNvtProbeWithTechGo(
 			httpURLs, cpeRep.DetectedTech, hostKB, *dbFlag, *plugDir, *pxFlag, *tMs,
 		)
+		var canaryFindings []ActiveDastFinding
+		if strings.TrimSpace(*canaryListen) != "" && len(httpURLs) > 0 {
+			runtime.GC()
+			cRep := VerifyEgressCanaryPostureGo(EgressCanaryVerifyReqGo{
+				ListenSpec:   strings.TrimSpace(*canaryListen),
+				HttpServices: httpURLs,
+				ProxyURL:     *pxFlag,
+				TimeoutMs:    *tMs,
+			})
+			canaryFindings = cRep.Findings
+			for _, cf := range canaryFindings {
+				nvtFindings = append(nvtFindings, YamlPluginFinding{
+					PluginID:    "CANARY-" + cf.CWE,
+					Title:       cf.Title,
+					Category:    cf.Category,
+					Severity:    cf.Severity,
+					CVSS:        cf.CVSS,
+					CWE:         cf.CWE,
+					OWASP:       cf.OWASP,
+					QoD:         "Confirmed-Canary (QoD: 98%)",
+					Asset:       cf.Asset,
+					Evidence:    cf.Evidence,
+					Remediation: cf.Remediation,
+					Confidence:  cf.QoD,
+				})
+			}
+		}
+		if canaryFindings == nil {
+			canaryFindings = []ActiveDastFinding{}
+		}
 		outObj := map[string]any{
 			"abi":                     1000,
 			"engine":                  "deadhand-go-standalone-cgo0",
@@ -2606,6 +2637,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			"suppressed_by_lsc_count": cpeRep.SuppressedByLSC,
 			"socket_findings":         sockHits,
 			"web_findings":            nvtFindings,
+			"canary_findings":         canaryFindings,
 		}
 		if err := WriteStandaloneScanSarifGo(rawTarget, sockHits, nvtFindings, cpeRep.Vulnerabilities, *sarifOut); err != nil {
 			fmt.Fprintf(os.Stderr, "[SARIF-ERR] %v\n", err)
