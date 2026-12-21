@@ -56,7 +56,18 @@ const BUILTIN_ALIASES: &[(&str, &str, &[&str], &[&str], &[&str], &[&str])] = &[
     ("vmware", "tools", &["vmware", "broadcom"], &["vmware tools"], &[], &["com.vmware.tools"]),
     ("vmware", "workstation", &["vmware", "broadcom"], &["vmware workstation"], &[], &["com.vmware.fusion"]),
     ("proxmox", "virtual_environment", &["proxmox"], &["proxmox virtual environment", "pve-manager"], &[], &["com.proxmox.ve"]),
-    ("microsoft", "sql_server", &["microsoft"], &["sql server"], &["management studio", "odbc", "oledb", "native client", "compact", "clr types"], &[]),
+    (
+        "microsoft",
+        "sql_server",
+        &["microsoft"],
+        &["sql server"],
+        &[
+            "management studio", "odbc", "oledb", "ole db", "driver", "native client",
+            "compact", "clr types", "setup", "localdb", "data tools", "dacfx",
+            "transact-sql", "language service",
+        ],
+        &[],
+    ),
     ("microsoft", "exchange_server", &["microsoft"], &["exchange server"], &["management"], &[]),
     ("microsoft", "sharepoint_server", &["microsoft"], &["sharepoint server"], &["designer"], &[]),
     ("microsoft", "dotnet", &["microsoft"], &[".net runtime", "asp.net core"], &["sdk"], &["com.microsoft.dotnet"]),
@@ -161,16 +172,72 @@ fn detect_sw_prerelease_rank(rem: &str) -> i8 {
     }
 }
 
+fn is_iso_date_or_git_sha_sw(raw: &str) -> bool {
+    let s = raw.trim().trim_start_matches(|c: char| matches!(c, '<' | '>' | '=')).trim();
+    let b = s.as_bytes();
+    if b.len() >= 10
+        && b[0..4].iter().all(|c| c.is_ascii_digit())
+        && b[4] == b'-'
+        && b[5..7].iter().all(|c| c.is_ascii_digit())
+        && b[7] == b'-'
+        && b[8..10].iter().all(|c| c.is_ascii_digit())
+        && (b.len() == 10 || !b[10].is_ascii_digit())
+    {
+        return true;
+    }
+    if (7..=40).contains(&b.len())
+        && !b.contains(&b'.')
+        && b.iter().all(|c| c.is_ascii_hexdigit())
+        && b.iter().any(|c| c.is_ascii_alphabetic())
+    {
+        return true;
+    }
+    if let Some(last_dash) = s.rfind('-') {
+        let sha_part = &b[last_dash + 1..];
+        let prefix = &s[..last_dash];
+        if (7..=40).contains(&sha_part.len()) && sha_part.iter().all(|c| c.is_ascii_hexdigit()) {
+            if let Some(prev_dash) = prefix.rfind('-') {
+                let ts_part = &prefix.as_bytes()[prev_dash + 1..];
+                if ts_part.len() >= 12 && ts_part.iter().all(|c| c.is_ascii_digit()) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn strip_sw_range_operator(raw: &str) -> (&str, bool) {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix("<=") {
+        (rest.trim(), true)
+    } else if let Some(rest) = s.strip_prefix('<') {
+        (rest.trim(), false)
+    } else if let Some(rest) = s.strip_prefix(">=") {
+        (rest.trim(), false)
+    } else if let Some(rest) = s.strip_prefix('>') {
+        (rest.trim(), true)
+    } else {
+        (s, false)
+    }
+}
+
 fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
     let mut out = [0u64; 5];
-    let mut s = raw.trim();
-    if s.is_empty() || s == "*" {
+    let (mut s, _) = strip_sw_range_operator(raw);
+    if s.is_empty() || s == "*" || is_iso_date_or_git_sha_sw(s) {
         return None;
+    }
+    if let Some(colon_idx) = s.find(':') {
+        if colon_idx > 0 && s.as_bytes()[..colon_idx].iter().all(|c| c.is_ascii_digit()) {
+            if let Some(after_epoch) = s.get(colon_idx + 1..) {
+                s = after_epoch;
+            }
+        }
     }
     if let Some(rest) = s.strip_prefix('v').or_else(|| s.strip_prefix('V')) {
         s = rest;
     }
-    // Handle Java legacy "8.0.3910.13" or "1.8.0_391" while preserving prerelease ordering ("131.0b9", "20.11.1-rc1")
     let mut count = 0usize;
     let mut cur_num = 0u64;
     let mut in_digits = false;
@@ -188,20 +255,54 @@ fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
                 }
                 cur_num = 0;
                 in_digits = false;
+                let rem = s.get(idx..).unwrap_or("");
                 if b.is_ascii_alphabetic() {
-                    pre_rank = detect_sw_prerelease_rank(&s[idx..]);
+                    pre_rank = detect_sw_prerelease_rank(rem);
+                    if pre_rank == 0 && count < 5 {
+                        let mut l_val = 0u64;
+                        let mut l_len = 0usize;
+                        for &ch in rem.as_bytes() {
+                            if ch.is_ascii_alphabetic() {
+                                l_len += 1;
+                                l_val = l_val
+                                    .saturating_mul(26)
+                                    .saturating_add((ch.to_ascii_lowercase() - b'a' + 1) as u64);
+                            } else {
+                                break;
+                            }
+                        }
+                        if (1..=2).contains(&l_len) {
+                            out[count] = l_val;
+                            count += 1;
+                        }
+                    }
                     break;
                 }
-                if matches!(b, b'-' | b'_' | b'.') && detect_sw_prerelease_rank(&s[idx..]) < 0 {
+                if matches!(b, b'-' | b'_' | b'.') && detect_sw_prerelease_rank(rem) < 0 {
                     pre_rank = -1;
                     break;
+                }
+                if matches!(b, b'-' | b'_') {
+                    let rb = rem.as_bytes();
+                    if rb.len() >= 3
+                        && matches!(rb[1], b'h' | b'H' | b'p' | b'P')
+                        && rb[2].is_ascii_digit()
+                    {
+                        continue;
+                    }
                 }
                 if count >= 5 {
                     break;
                 }
             } else if count > 0 {
+                let rem = s.get(idx..).unwrap_or("");
+                if matches!(b, b'h' | b'H' | b'p' | b'P')
+                    && rem.as_bytes().get(1).is_some_and(|c| c.is_ascii_digit())
+                {
+                    continue;
+                }
                 if b.is_ascii_alphabetic() {
-                    pre_rank = detect_sw_prerelease_rank(&s[idx..]);
+                    pre_rank = detect_sw_prerelease_rank(rem);
                     break;
                 }
                 if b != b'.' && b != b'_' && b != b'-' && b != b'+' {
@@ -221,23 +322,48 @@ fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
     }
 }
 
-fn version_in_sw_bounds(inst_raw: &str, min_raw: &str, fixed_raw: &str) -> bool {
+fn evaluate_sw_semver_range(
+    inst_raw: &str,
+    min_raw: &str,
+    fixed_raw: &str,
+) -> (bool, String, bool, bool) {
     let Some(inst) = parse_sw_ver_parts(inst_raw) else {
-        return false;
+        return (false, String::new(), false, false);
     };
-    let Some(fixed) = parse_sw_ver_parts(fixed_raw) else {
-        return false;
+    let (fixed_clean, max_inc) = strip_sw_range_operator(fixed_raw);
+    let Some(fixed) = parse_sw_ver_parts(fixed_clean) else {
+        return (false, String::new(), false, false);
     };
-    let min_clean = min_raw.trim();
-    if !min_clean.is_empty() && min_clean != "*" && min_clean != "0" && min_clean != "0.0.0" {
-        let Some(min_v) = parse_sw_ver_parts(min_clean) else {
-            return false;
-        };
-        if inst < min_v || min_v >= fixed {
-            return false;
-        }
+    let min_trim = min_raw.trim();
+    let (min_clean, min_exc) = strip_sw_range_operator(min_trim);
+    let unbounded_min = min_clean.is_empty() || min_clean == "*" || min_clean == "0" || min_clean == "0.0.0";
+    if unbounded_min && fixed.1 < 0 && inst.1 >= 0 {
+        return (false, String::new(), false, false);
     }
-    inst < fixed
+    let low_ok = if unbounded_min {
+        true
+    } else {
+        let Some(min_v) = parse_sw_ver_parts(min_clean) else {
+            return (false, String::new(), false, false);
+        };
+        if (max_inc && min_v > fixed) || (!max_inc && min_v >= fixed) {
+            return (false, String::new(), false, false);
+        }
+        if min_exc {
+            inst > min_v
+        } else {
+            inst >= min_v
+        }
+    };
+    let high_ok = if max_inc { inst <= fixed } else { inst < fixed };
+    let same_minor_max = inst.0[0] == fixed.0[0] && inst.0[1] == fixed.0[1];
+    let same_train_patched = low_ok && !high_ok && same_minor_max;
+    let disp_fix = if max_inc {
+        format!(">{}", fixed_clean)
+    } else {
+        fixed_clean.to_string()
+    };
+    (low_ok && high_ok, disp_fix, same_minor_max, same_train_patched)
 }
 
 fn resolve_software_alias<'a>(
@@ -429,6 +555,19 @@ pub fn evaluate_installed_software_cpe_json(input_json: &str) -> String {
             ));
 
             if let Some(rules) = adv_by_vp.get(&(al.cpe_vendor.clone(), al.cpe_product.clone())) {
+                let mut has_same_train_patched: HashSet<String> = HashSet::new();
+                let mut has_same_train_vuln: HashSet<String> = HashSet::new();
+                for rl in rules {
+                    let (ok_pre, _, same_minor_pre, patched_pre) =
+                        evaluate_sw_semver_range(d_ver, &rl.min_ver, &rl.fixed_ver);
+                    if ok_pre && same_minor_pre {
+                        has_same_train_vuln.insert(rl.cve_id.clone());
+                    }
+                    if patched_pre {
+                        has_same_train_patched.insert(rl.cve_id.clone());
+                    }
+                }
+
                 let mut hit_cves: Vec<String> = Vec::new();
                 let mut best_cvss = 0.0f64;
                 let mut best_cwe = "CWE-1104".to_string();
@@ -437,21 +576,32 @@ pub fn evaluate_installed_software_cpe_json(input_json: &str) -> String {
                 let mut any_kev = false;
 
                 for rl in rules {
-                    if version_in_sw_bounds(d_ver, &rl.min_ver, &rl.fixed_ver) {
-                        if !hit_cves.contains(&rl.cve_id) {
-                            hit_cves.push(rl.cve_id.clone());
-                        }
-                        if rl.is_kev {
-                            any_kev = true;
-                        }
-                        if rl.cvss >= best_cvss {
-                            best_cvss = rl.cvss;
-                            best_cwe = rl.cwe.clone();
-                            best_sum = rl.summary.clone();
-                        }
-                        if best_fix.is_empty() || parse_sw_ver_parts(&rl.fixed_ver) > parse_sw_ver_parts(&best_fix) {
-                            best_fix = rl.fixed_ver.clone();
-                        }
+                    let (matched_b, disp_fix, same_minor_max, _) =
+                        evaluate_sw_semver_range(d_ver, &rl.min_ver, &rl.fixed_ver);
+                    if !matched_b {
+                        continue;
+                    }
+                    if !same_minor_max
+                        && (has_same_train_patched.contains(&rl.cve_id)
+                            || has_same_train_vuln.contains(&rl.cve_id))
+                    {
+                        continue;
+                    }
+                    if !hit_cves.contains(&rl.cve_id) {
+                        hit_cves.push(rl.cve_id.clone());
+                    }
+                    if rl.is_kev {
+                        any_kev = true;
+                    }
+                    if rl.cvss >= best_cvss {
+                        best_cvss = rl.cvss;
+                        best_cwe = rl.cwe.clone();
+                        best_sum = rl.summary.clone();
+                    }
+                    if best_fix.is_empty()
+                        || parse_sw_ver_parts(&disp_fix) > parse_sw_ver_parts(&best_fix)
+                    {
+                        best_fix = disp_fix;
                     }
                 }
 

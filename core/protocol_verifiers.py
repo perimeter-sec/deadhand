@@ -101,8 +101,7 @@ def _probe_middleware_and_infra_v7(db: Any, http_engine: Any, project_id: int, c
     return _probe_enterprise_rpc_and_mgmt(db, http_engine, project_id, connect_target, target_ip, disp_host, port, connect_port=connect_port)
 
 def _format_socket_evidence(base_ev: str, target_ip: str, aliases: list[str] | None = None) -> str:
-    parts = ([f"IP: {target_ip}"] if target_ip else []) + ([f"VHosts: {', '.join(aliases[:6])}"] if aliases else [])
-    return " | ".join(parts + ([base_ev] if base_ev else []))
+    return " | ".join(([f"IP: {target_ip}"] if target_ip else []) + ([f"VHosts: {', '.join(aliases[:6])}"] if aliases else []) + ([base_ev] if base_ev else []))
 
 def _store_go_socket_items(
     db: Any, project_id: int, disp_host: str, target_ip: str, proto: str, items: list[dict[str, Any]],
@@ -201,17 +200,17 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
     if not tcp_tasks and not udp_tasks:
         return 0
     tcp_tasks.sort(key=lambda x: (0 if x[3] in SUPPORTED_ACTIVE_PORTS else (2 if x[3] in (80, 443) else 1), x[2], x[3]))
-    from core.native_bridge import fast_go_probe_sockets, fast_go_probe_udp_sockets
-    total_hits, smb_consolidated, ssh_weak_list, other_batches, by_tcp_host = 0, {}, [], [], {}
+    from core.native_bridge import fast_go_probe_sockets, fast_go_probe_udp_sockets, persist_go_cpe_advisories_to_db
+    total_hits, smb_consolidated, ssh_weak_list, other_batches, by_tcp_host, sock_cpe_advs = 0, {}, [], [], {}, []
     for dk, tip, ch, pn, ev, bnr_h in tcp_tasks[:96]:
         by_tcp_host.setdefault((dk, tip or ch, ch), []).append((pn, ev, bnr_h))
 
     for (dk, conn_h, ch), p_list in by_tcp_host.items():
         has_445, b_hints = any(pn == 445 for pn, _, _ in p_list), {pn: bh for pn, _, bh in p_list if bh}
-        go_res = fast_go_probe_sockets(conn_h, ch, [(pn, pn) for pn, _, _ in p_list if not (has_445 and pn == 139)], timeout_ms=2500, proxy_url=proxy_u, banner_hints=b_hints, out_of_scope=oos_list)
+        go_res = fast_go_probe_sockets(conn_h, ch, [(pn, pn) for pn, _, _ in p_list if not (has_445 and pn == 139)], timeout_ms=2500, proxy_url=proxy_u, banner_hints=b_hints, out_of_scope=oos_list, out_cpe_advisories=sock_cpe_advs)
         if go_res is None: continue
         if has_445 and any(pn == 139 for pn, _, _ in p_list) and not any(int(x.get("port") or 0) == 445 for x in go_res):
-            go_res.extend(fast_go_probe_sockets(conn_h, ch, [(139, 139)], timeout_ms=2500, proxy_url=proxy_u, banner_hints=b_hints, out_of_scope=oos_list) or [])
+            go_res.extend(fast_go_probe_sockets(conn_h, ch, [(139, 139)], timeout_ms=2500, proxy_url=proxy_u, banner_hints=b_hints, out_of_scope=oos_list, out_cpe_advisories=sock_cpe_advs) or [])
         ev_map, als_map = {pn: ev for pn, ev, _ in p_list}, {pn: target_aliases.get((dk, pn, "tcp"), []) for pn, _, _ in p_list}
         tip_s, rem_items = (conn_h if conn_h != ch else ""), []
         for it in go_res:
@@ -245,6 +244,7 @@ def run_active_protocol_verifiers(db: Any, http_engine: Any, project_id: int, po
         total_hits += _store_go_socket_items(db, project_id, sw0["canon_h"], "", "tcp", [cl_item], {sw0["port"]: "1"}, {}, existing_http_urls, kb=kb)
     for ch, tip_s, pr_s, r_items, ev_m, als_m in other_batches:
         total_hits += _store_go_socket_items(db, project_id, ch, tip_s, pr_s, r_items, ev_m, als_m, existing_http_urls, kb=kb)
+    if sock_cpe_advs: total_hits += persist_go_cpe_advisories_to_db(db, project_id, sock_cpe_advs, auto_skip_port_curated=True, sg_wp=sg_proj)
 
     if udp_tasks and proxy_u:
         if log_fn: log_fn("  [OPSEC] --proxy faol bo'lgani uchun to'g'ridan-to'g'ri UDP paketlar yuborilmadi (0% Real-IP Leak).")

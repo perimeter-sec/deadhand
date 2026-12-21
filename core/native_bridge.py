@@ -1497,6 +1497,7 @@ def fast_go_probe_sockets(
     proxy_url: str = "",
     banner_hints: dict[int, str] | None = None,
     out_of_scope: list[str] | None = None,
+    out_cpe_advisories: list[dict] | None = None,
 ) -> list[dict] | None:
     rep = fast_go_classify_sockets(
         host,
@@ -1508,6 +1509,8 @@ def fast_go_probe_sockets(
         out_of_scope=out_of_scope,
     )
     if isinstance(rep, dict):
+        if out_cpe_advisories is not None and isinstance(rep.get("cpe_advisories"), list):
+            out_cpe_advisories.extend(x for x in rep["cpe_advisories"] if isinstance(x, dict))
         res_list = rep.get("results")
         return res_list if isinstance(res_list, list) else []
     return None
@@ -2838,11 +2841,197 @@ def fast_go_audit_ldap_posture(
     return res if isinstance(res, dict) else {}
 
 
+def _format_go_posture_qod_confidence(
+    qod_n: int,
+    *,
+    distro_backport: bool = False,
+    raw_confidence: str = "",
+    is_cpe_advisory: bool = False,
+) -> str:
+    from core.plugin_runner import QoD
+    rc_s = str(raw_confidence or "").strip()
+    if distro_backport or qod_n <= 60 or "distro backport possible" in rc_s.lower():
+        return "Heuristic-Match (QoD: 60% [OS Distro Backport Possible])"
+    if rc_s and "QoD:" in rc_s:
+        return rc_s
+    if qod_n >= 95:
+        return QoD.ACTIVE_VERIFIED
+    if qod_n >= 90:
+        return QoD.PROTOCOL_VERIFIED
+    if qod_n < 80:
+        return f"Version-Match (QoD: {qod_n}%)"
+    if is_cpe_advisory:
+        return f"Version-Verified (QoD: {qod_n}%)"
+    return QoD.HEADER_CONFIG
+
+
+import re as _re_nb
+
+_CVE_TOKEN_SPLIT_RE = _re_nb.compile(r"CVE-\d{4}-\d+")
+
+_CURATED_PROD_CPE_SYNONYMS: dict[str, tuple[str, ...]] = {
+    "apache": ("apache", "http_server"),
+    "apache_http_server": ("apache", "http_server"),
+    "iis": ("iis", "internet_information_services"),
+    "weblogic": ("weblogic", "weblogic_server"),
+    "nextcloud": ("nextcloud", "nextcloud_server"),
+    "vcenter": ("vcenter", "vcenter_server"),
+}
+
+
+def _extract_curated_cves_and_prods_from_blob(blob: str) -> tuple[set[str], set[str]]:
+    cves: set[str] = set()
+    prods: set[str] = set()
+    if not blob:
+        return cves, prods
+    with contextlib.suppress(Exception):
+        from core.advisory_kb import match_version_advisories
+        for a in match_version_advisories(blob):
+            cves.update(_CVE_TOKEN_SPLIT_RE.findall(str(a.get("cve") or "").upper()))
+            pk = str(a.get("product") or "").strip().lower()
+            if pk:
+                prods.add(pk)
+                prods.update(_CURATED_PROD_CPE_SYNONYMS.get(pk, ()))
+    return cves, prods
+
+
+def persist_go_cpe_advisories_to_db(
+    db: object,
+    project_id: int,
+    advisories: list[dict] | None,
+    *,
+    existing_curated_cves: set[str] | None = None,
+    existing_curated_prods: set[str] | None = None,
+    auto_skip_port_curated: bool = False,
+    emitted_titles_assets: set[tuple[str, str]] | None = None,
+    sg_wp: object = None,
+    asset_override: str = "",
+) -> int:
+    if db is None or not hasattr(db, "upsert_finding") or not advisories:
+        return 0
+    curated_skip: set[str] = set()
+    for raw_c in (existing_curated_cves or set()):
+        curated_skip.update(_CVE_TOKEN_SPLIT_RE.findall(str(raw_c or "").upper()))
+    prod_skip: set[str] = {str(p).strip().lower() for p in (existing_curated_prods or set()) if p}
+    if auto_skip_port_curated and hasattr(db, "get_project_bundle"):
+        with contextlib.suppress(Exception):
+            p_rows = (db.get_project_bundle(project_id) or {}).get("ports") or []
+            for pt_r in p_rows:
+                blob_pt = "\n".join(
+                    str(x) for x in (pt_r.get("service") or "", pt_r.get("version") or "", pt_r.get("banner") or "") if x
+                )
+                c_s, p_s = _extract_curated_cves_and_prods_from_blob(blob_pt)
+                curated_skip.update(c_s)
+                prod_skip.update(p_s)
+    seen_ta = emitted_titles_assets if emitted_titles_assets is not None else set()
+    written = 0
+    for adv in advisories:
+        if not isinstance(adv, dict) or not adv.get("title"):
+            continue
+        title_s = str(adv["title"]).strip()
+        prod_s_low = str(adv.get("product") or "").strip().lower()
+        adv_cves = set(_CVE_TOKEN_SPLIT_RE.findall(title_s.upper()))
+        if adv.get("primary_cve"):
+            adv_cves.update(_CVE_TOKEN_SPLIT_RE.findall(str(adv["primary_cve"]).upper()))
+        for tc in (adv.get("top_cves") or []):
+            adv_cves.update(_CVE_TOKEN_SPLIT_RE.findall(str(tc).upper()))
+        if (adv_cves and (adv_cves & curated_skip)) or (prod_s_low and prod_s_low in prod_skip):
+            continue
+        asset_s = str(asset_override or adv.get("asset") or "").strip()
+        if sg_wp is not None and asset_s:
+            if (sg_wp.out_of_scope and sg_wp.is_out_of_scope(asset_s, proxy_active=True)[0]) or (
+                sg_wp.in_scope and not sg_wp.is_in_scope(asset_s, proxy_active=True)[0]
+            ):
+                continue
+        ta_key = (title_s.lower(), asset_s.lower())
+        if ta_key in seen_ta:
+            continue
+        seen_ta.add(ta_key)
+        qod_n = int(adv.get("qod") or 88)
+        bp_flag = bool(adv.get("distro_backport_possible")) or "[os distro backport possible]" in title_s.lower()
+        conf_s = _format_go_posture_qod_confidence(
+            qod_n,
+            distro_backport=bp_flag,
+            raw_confidence=str(adv.get("confidence") or ""),
+            is_cpe_advisory=True,
+        )
+        cvss_v = float(adv.get("cvss") or 7.5)
+        vec_s = (
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+            if cvss_v >= 9.0
+            else "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L"
+        )
+        vend_s = str(adv.get("vendor") or "").strip()
+        prod_s = str(adv.get("product") or "").strip()
+        ver_s = str(adv.get("detected_version") or "").strip()
+        tot_n = int(adv.get("total_matched_cves") or len(adv.get("top_cves") or []) or 1)
+        desc_s = str(
+            adv.get("description")
+            or f"Detected {vend_s}:{prod_s} {ver_s} matching {tot_n} NVD/KEV version-bounded advisories."
+        )
+        db.upsert_finding(
+            project_id,
+            str(adv.get("agent") or "DEADHAND-CPE-BTree"),
+            title_s,
+            "Outdated Component Advisory (CPE B-Tree)",
+            str(adv.get("severity") or "High"),
+            cvss_v,
+            vec_s,
+            str(adv.get("cwe") or "CWE-1104"),
+            str(adv.get("owasp") or "A06:2021 - Vulnerable and Outdated Components"),
+            asset_s,
+            str(adv.get("evidence") or ""),
+            desc_s,
+            str(adv.get("remediation") or ""),
+            confidence=conf_s,
+        )
+        written += 1
+    return written
+
+
 def persist_go_web_posture_report(db: object, project_id: int, report: dict) -> int:
     if not isinstance(report, dict) or db is None:
         return 0
-    from core.plugin_runner import QoD
+    import urllib.parse as _up_wp
     host_res = report.get("host_results")
+    pre_curated_by_url: dict[str, set[str]] = {}
+    pre_prods_by_url: dict[str, set[str]] = {}
+    non_cdn_dom_ip: dict[str, str] = {}
+    has_cpe_items = (
+        isinstance(host_res, dict) and any(isinstance(v, dict) and v.get("cpe_advisories") for v in host_res.values())
+    ) or any(
+        isinstance(f, dict) and ("cpe" in str(f.get("agent") or "").lower() or "outdated component advisory" in str(f.get("category") or "").lower())
+        for f in (report.get("findings") or [])
+    )
+    if has_cpe_items and hasattr(db, "get_project_bundle"):
+        with contextlib.suppress(Exception):
+            b_snap = db.get_project_bundle(project_id) or {}
+            for d_row in (b_snap.get("domains") or []):
+                dom_l = str(d_row.get("domain") or "").strip().lower()
+                dip_s = str(d_row.get("ip") or "").strip()
+                if dom_l and dip_s and not d_row.get("cdn_waf"):
+                    non_cdn_dom_ip[dom_l] = dip_s
+            for hs in (b_snap.get("http_services") or []):
+                u_norm = str(hs.get("url") or "").strip().rstrip("/").lower()
+                if not u_norm:
+                    continue
+                ts_raw = hs.get("tech_stack")
+                if isinstance(ts_raw, str):
+                    try:
+                        import json as _json_ts
+                        ts_list = _json_ts.loads(ts_raw) if ts_raw.startswith("[") else [ts_raw]
+                    except Exception:
+                        ts_list = [ts_raw]
+                elif isinstance(ts_raw, list):
+                    ts_list = ts_raw
+                else:
+                    ts_list = []
+                blob_hs = "\n".join(str(x) for x in [hs.get("server") or "", *ts_list] if x)
+                c_set, p_set = _extract_curated_cves_and_prods_from_blob(blob_hs)
+                if c_set:
+                    pre_curated_by_url.setdefault(u_norm, set()).update(c_set)
+                if p_set:
+                    pre_prods_by_url.setdefault(u_norm, set()).update(p_set)
     if isinstance(host_res, dict) and hasattr(db, "merge_http_tech_stack"):
         try:
             from core.threat_intel_pack import (
@@ -2855,6 +3044,14 @@ def persist_go_web_posture_report(db: object, project_id: int, report: dict) -> 
         for h_url, h_obj in host_res.items():
             if isinstance(h_obj, dict):
                 techs = [str(t) for t in (h_obj.get("tech_additions") or []) if t]
+                for cpe_s in (h_obj.get("detected_cpes") or []):
+                    parts = str(cpe_s or "").split(":")
+                    if len(parts) >= 6 and parts[0] == "cpe" and parts[1] == "2.3":
+                        p_slug, v_slug = parts[4].strip(), parts[5].strip()
+                        if p_slug and p_slug != "*" and v_slug and v_slug != "*":
+                            pv_tok = f"{p_slug}/{v_slug}"
+                            if pv_tok not in techs:
+                                techs.append(pv_tok)
                 fav_mmh3_raw = h_obj.get("favicon_mmh3")
                 if bool(h_obj.get("favicon_found")) or (fav_mmh3_raw is not None and int(fav_mmh3_raw or 0) != 0):
                     fav_val = int(fav_mmh3_raw or 0)
@@ -2925,33 +3122,93 @@ def persist_go_web_posture_report(db: object, project_id: int, report: dict) -> 
                     str(t_lg.get("summary") or ""),
                 )
     written = 0
+    emitted_ta: set[tuple[str, str]] = set()
     if hasattr(db, "upsert_finding"):
         for f in (report.get("findings") or []):
             if not isinstance(f, dict) or not f.get("title"):
                 continue
+            title_s = str(f["title"]).strip()
+            asset_s = str(f.get("asset") or "").strip()
             qod_n = int(f.get("qod") or 95)
-            conf_s = (
-                QoD.ACTIVE_VERIFIED
-                if qod_n >= 95
-                else (QoD.PROTOCOL_VERIFIED if qod_n >= 90 else QoD.HEADER_CONFIG)
+            ag_s = str(f.get("agent") or "DEADHAND-Web")
+            bp_f = bool(f.get("distro_backport_possible")) or "[os distro backport possible]" in title_s.lower()
+            is_cpe_f = "cpe" in ag_s.lower() or "outdated component advisory" in str(f.get("category") or "").lower()
+            if is_cpe_f:
+                # Defer CPE B-Tree findings to the VHost-clustered cpe_advisories pass below when host_results has them
+                if isinstance(host_res, dict) and any(
+                    isinstance(v, dict) and v.get("cpe_advisories") for v in host_res.values()
+                ):
+                    continue
+                u_f_norm = asset_s.rstrip("/").lower()
+                f_cves = set(_CVE_TOKEN_SPLIT_RE.findall(title_s.upper()))
+                if f_cves & (pre_curated_by_url.get(u_f_norm) or set()):
+                    continue
+            conf_s = _format_go_posture_qod_confidence(
+                qod_n,
+                distro_backport=bp_f,
+                raw_confidence=str(f.get("confidence") or ""),
+                is_cpe_advisory=is_cpe_f,
             )
             db.upsert_finding(
                 project_id,
-                str(f.get("agent") or "DEADHAND-Web"),
-                str(f["title"]),
+                ag_s,
+                title_s,
                 str(f.get("category") or "Security Misconfiguration"),
                 str(f.get("severity") or "Medium"),
                 float(f.get("cvss") or 5.3),
                 str(f.get("vector") or "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:L/I:N/A:N"),
                 str(f.get("cwe") or "CWE-200"),
                 str(f.get("owasp") or "A05:2021 - Security Misconfiguration"),
-                str(f.get("asset") or ""),
+                asset_s,
                 str(f.get("evidence") or ""),
                 str(f.get("description") or ""),
                 str(f.get("remediation") or ""),
                 confidence=conf_s,
             )
+            emitted_ta.add((title_s.lower(), asset_s.lower()))
             written += 1
+        if isinstance(host_res, dict):
+            clustered_cpe: dict[tuple[str, int, str], dict] = {}
+            for h_url in sorted(host_res.keys()):
+                h_obj = host_res[h_url]
+                if not isinstance(h_obj, dict) or not h_obj.get("cpe_advisories"):
+                    continue
+                u_str = str(h_url or "").strip()
+                u_norm = u_str.rstrip("/").lower()
+                parsed_u = _up_wp.urlparse(u_str)
+                h_name = (parsed_u.hostname or u_str).strip().lower()
+                eff_port = parsed_u.port or (443 if parsed_u.scheme.lower() == "https" else 80)
+                orig_k = non_cdn_dom_ip.get(h_name, h_name)
+                url_cves = pre_curated_by_url.get(u_norm) or set()
+                url_prods = pre_prods_by_url.get(u_norm) or set()
+                for adv in (h_obj.get("cpe_advisories") or []):
+                    if not isinstance(adv, dict) or not adv.get("title"):
+                        continue
+                    t_adv = str(adv["title"]).strip()
+                    p_low = str(adv.get("product") or "").strip().lower()
+                    a_cves = set(_CVE_TOKEN_SPLIT_RE.findall(t_adv.upper()))
+                    for tc in (adv.get("top_cves") or []):
+                        a_cves.update(_CVE_TOKEN_SPLIT_RE.findall(str(tc).upper()))
+                    if (a_cves and (a_cves & url_cves)) or (p_low and p_low in url_prods):
+                        continue
+                    ck = (orig_k, eff_port, t_adv.lower())
+                    if ck not in clustered_cpe:
+                        clustered_cpe[ck] = {"adv": dict(adv), "primary_url": u_str, "vhosts": [h_name]}
+                    elif h_name and h_name not in clustered_cpe[ck]["vhosts"]:
+                        clustered_cpe[ck]["vhosts"].append(h_name)
+            for grp in clustered_cpe.values():
+                adv_out = grp["adv"]
+                vhs = grp["vhosts"]
+                if len(vhs) > 1:
+                    adv_out["evidence"] = f"Shared Origin VHosts ({len(vhs)}): {', '.join(vhs[:8])} | {adv_out.get('evidence') or ''}"
+                written += persist_go_cpe_advisories_to_db(
+                    db,
+                    project_id,
+                    [adv_out],
+                    emitted_titles_assets=emitted_ta,
+                    sg_wp=sg_wp,
+                    asset_override=grp["primary_url"],
+                )
     return written
 
 

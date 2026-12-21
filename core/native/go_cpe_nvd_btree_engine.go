@@ -47,12 +47,23 @@ type compiledTechSigGo struct {
 	Part     string
 }
 
+type compiledSoftwareAliasGo struct {
+	AliasID        string
+	VendorTokens   []string
+	ProductTokens  []string
+	ExcludeTokens  []string
+	BundlePrefixes []string
+	CpeVendor      string
+	CpeProduct     string
+}
+
 type compiledSurfaceIntelCacheGo struct {
 	dbPath    string
 	fileSize  int64
 	mtimeNano int64
 	techSigs  []compiledTechSigGo
 	favicons  map[int32]string
+	swAliases []compiledSoftwareAliasGo
 }
 
 var (
@@ -134,15 +145,15 @@ var (
 	reIsoDateVerCpeGo     = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}(?:\b|\.)`)
 	rePrereleaseTagCpeGo  = regexp.MustCompile(`(?i)(?:[-.~_]|^|\d)(?:alpha|beta|rc|pre|dev)[._\-]?\d*`)
 	reStrictPatchVerCpeGo = regexp.MustCompile(
-		`(?i)^(?:\d+:)?v?\d+\.\d+(?:\.\d+|[-_]?p\d+|[rRsS]\d+(?:\.\d+)?|-\d+$)` +
-			`(?:[a-z]{1,2})?(?:[-.~+_][a-z0-9._\-]+)?$`,
+		`(?i)^(?:\d+:)?v?\d+\.\d+(?:\.\d+|[-_]?p\d+|-h\d+|[rRsS]\d+(?:\.\d+)?|-\d+$)` +
+			`(?:[a-z]{1,2}|-h\d+)?(?:[-.~+_][a-z0-9._\-]+)?$`,
 	)
 	reTwoSegVerCpeGo = regexp.MustCompile(
-		`(?i)^(?:\d+:)?v?(\d+)\.(\d+)(?:[-_]?p(\d+)|[rRsS](\d+)|([a-z]{1,2}))?(?:[-.~+_][a-z0-9._\-]+)?$`,
+		`(?i)^(?:\d+:)?v?(\d+)\.(\d+)(?:[-_]?p(\d+)|-h(\d+)|[rRsS](\d+)|([a-z]{1,2}))?(?:[-.~+_][a-z0-9._\-]+)?$`,
 	)
 	reSemverFullTokenGo = regexp.MustCompile(
 		`(?i)^(?:\d+:)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?` +
-			`(?:\.(\d+)|\.v\d{6,10}|[-_]?p(\d+)|[rRsS](\d+)(?:\.(\d+))?|-(\d+)(?:$|[+~]))?` +
+			`(?:\.(\d+)|\.v\d{6,10}|(?:[-_]?p|-h)(\d+)|[rRsS](\d+)(?:\.(\d+))?|-(\d+)(?:$|[+~]))?` +
 			`(?:[-.~_]?(rc|alpha|beta|pre|dev)[._\-]?(\d*)|([a-z]{1,2}))?` +
 			`(?:[+~][a-z0-9._\-]+|-r\d+)?$`,
 	)
@@ -411,11 +422,186 @@ var compiledProductBannerRegexesGo = []productBannerRegexGo{
 	{"milvus", regexp.MustCompile(`(?i)\bmilvus[:/\s=\-_(]+v?(\d+\.\d+\.\d+)`)},
 	{"litellm", regexp.MustCompile(`(?i)\blitellm[:/\s=\-_(]+v?(\d+\.\d+\.\d+)`)},
 	{"fortios", regexp.MustCompile(`(?i)\bfortios[:/\s=\-_(]+v?(\d+\.\d+\.\d+)`)},
-	{"panos", regexp.MustCompile(`(?i)\bpan-os[:/\s=\-_(]+v?(\d+\.\d+\.\d+)`)},
+	{"panos", regexp.MustCompile(`(?i)\b(?:x-pan-os|pan-os|panos)[:/\s=\-_(]+v?(\d+\.\d+\.\d+(?:-h\d+)?)`)},
 	{"junos", regexp.MustCompile(`(?i)\bjunos[:/\s=\-_(]+v?(\d+\.\d+[rRsS]\d+(?:\.\d+)?)`)},
 	{"esxi", regexp.MustCompile(`(?i)\besxi[:/\s=\-_(]+v?(\d+\.\d+\.\d+)`)},
 	{"vcenter", regexp.MustCompile(`(?i)\bvcenter(?:\s+server)?[:/\s=\-_(]+v?(\d+\.\d+\.\d+)`)},
 	{"proxmox", regexp.MustCompile(`(?i)\b(?:proxmox(?:\s+ve)?|pve-manager)[:/\s=\-_(]+v?(\d+\.\d+(?:-\d+|\.\d+)?)`)},
+}
+
+var cpeVendorProductAliasGroupsGo = [][][2]string{
+	{{"paloaltonetworks", "pan-os"}, {"palo_alto_networks", "pan-os"}, {"palo alto networks", "pan-os"}},
+	{
+		{"atlassian", "confluence_server"},
+		{"atlassian", "confluence_data_center"},
+		{"atlassian", "confluence"},
+		{"atlassian", "confluence_data_center_and_server"},
+		{"atlassian", "confluence_server_and_data_center"},
+	},
+	{
+		{"atlassian", "jira_server"},
+		{"atlassian", "jira_data_center"},
+		{"atlassian", "jira"},
+		{"atlassian", "jira_software_data_center"},
+	},
+	{
+		{"vmware", "rabbitmq"},
+		{"pivotal_software", "rabbitmq"},
+		{"pivotal", "rabbitmq"},
+		{"rabbitmq", "rabbitmq"},
+		{"rabbitmq", "rabbitmq-server"},
+	},
+	{{"f5", "nginx"}, {"nginx", "nginx"}, {"igor_sysoev", "nginx"}},
+	{
+		{"gitlab", "gitlab"},
+		{"gitlab", "gitlab_enterprise"},
+		{"gitlab", "gitlab_community_edition"},
+		{"gitlab", "gitlab_enterprise_edition"},
+	},
+	{{"linuxfoundation", "harbor"}, {"vmware", "harbor"}, {"goharbor", "harbor"}},
+	{{"redhat", "keycloak"}, {"keycloak", "keycloak"}, {"jboss", "keycloak"}},
+	{
+		{"ivanti", "connect_secure"},
+		{"ivanti", "pulse_connect_secure"},
+		{"pulsesecure", "pulse_connect_secure"},
+	},
+	{
+		{"citrix", "application_delivery_controller"},
+		{"citrix", "netscaler"},
+		{"citrix", "netscaler_adc"},
+		{"citrix", "netscaler_gateway"},
+		{"citrix", "netscaler_adc_and_netscaler_gateway"},
+		{"citrix", "netscaler_adc_and_gateway"},
+	},
+	{{"alibaba", "nacos"}, {"nacos", "nacos"}},
+	{{"hashicorp", "vault"}, {"hashicorp", "vault_enterprise"}},
+	{{"hashicorp", "consul"}, {"hashicorp", "consul_enterprise"}},
+	{{"elastic", "elasticsearch"}, {"elasticsearch", "elasticsearch"}},
+	{{"elastic", "kibana"}, {"elasticsearch", "kibana"}},
+	{{"elastic", "logstash"}, {"elasticsearch", "logstash"}},
+	{{"sonatype", "nexus_repository_manager"}, {"sonatype", "nexus"}},
+	{{"jfrog", "artifactory"}, {"jfrog", "artifactory_pro"}},
+	{
+		{"adobe", "acrobat_dc"},
+		{"adobe", "acrobat_reader_dc"},
+		{"adobe", "acrobat"},
+		{"adobe", "acrobat_reader"},
+		{"adobe", "acrobat_and_reader"},
+		{"adobe", "reader_and_acrobat"},
+	},
+	{
+		{"foxitsoftware", "foxit_reader"},
+		{"foxit", "foxit_pdf_reader"},
+		{"foxitsoftware", "phantompdf"},
+		{"foxit", "pdf_editor"},
+	},
+	{{"rarlab", "winrar"}, {"win.rar", "winrar"}},
+	{{"7-zip", "7-zip"}, {"igor_pavlov", "7-zip"}},
+	{{"videolan", "vlc_media_player"}, {"videolan", "vlc"}},
+	{{"vmware", "vcenter_server"}, {"broadcom", "vcenter_server"}},
+	{{"vmware", "esxi"}, {"broadcom", "esxi"}},
+	{{"vmware", "workstation"}, {"broadcom", "vmware_workstation"}},
+	{{"nextcloud", "nextcloud_server"}, {"nextcloud", "nextcloud"}},
+	{{"mattermost", "mattermost_server"}, {"mattermost", "mattermost"}},
+	{{"grafana", "grafana"}, {"grafana", "grafana_enterprise"}},
+	{{"redis", "redis"}, {"redislabs", "redis"}},
+	{{"mariadb", "mariadb"}, {"mariadb", "mariadb_server"}},
+	{{"oracle", "mysql"}, {"mysql", "mysql"}},
+}
+
+var bitnamiProductSlugAliasesGo = map[string][]string{
+	"http_server":        {"apache"},
+	"apache":             {"apache"},
+	"argo_cd":            {"argo-cd"},
+	"nats_server":        {"nats"},
+	"nextcloud_server":   {"nextcloud"},
+	"mattermost_server":  {"mattermost"},
+	"varnish_cache":      {"varnish"},
+	"weblogic_server":    {"weblogic"},
+	"nexus_repository_manager": {"sonatype-nexus"},
+}
+
+func expandCpeVendorProductAliasesGo(vendor, product, productKey string) [][2]string {
+	vNorm := asciiLowerStringGo(strings.TrimSpace(vendor))
+	pNorm := asciiLowerStringGo(strings.TrimSpace(product))
+	pkNorm := asciiLowerStringGo(strings.TrimSpace(productKey))
+	seen := make(map[[2]string]bool, 12)
+	var out [][2]string
+	addPair := func(v, p string) {
+		v = asciiLowerStringGo(strings.TrimSpace(v))
+		p = asciiLowerStringGo(strings.TrimSpace(p))
+		if v == "" || p == "" || ossEcosystemVendorsGo[v] || strings.Contains(v, ":") {
+			return
+		}
+		for _, vCand := range []string{v, strings.ReplaceAll(v, "_", " "), strings.ReplaceAll(v, " ", "_")} {
+			k := [2]string{vCand, p}
+			if !seen[k] {
+				seen[k] = true
+				out = append(out, k)
+			}
+		}
+	}
+	addPair(vNorm, pNorm)
+	vUnderscore := strings.ReplaceAll(vNorm, " ", "_")
+	if pkNorm != "" {
+		addPair(vNorm, pkNorm)
+		if vUnderscore == pkNorm {
+			addPair(pkNorm, pkNorm)
+		} else if mp, ok := canonicalCpeMapGo[pkNorm]; ok && mp.Vendor == vUnderscore {
+			addPair(pkNorm, pkNorm)
+		}
+	}
+	for _, grp := range cpeVendorProductAliasGroupsGo {
+		matched := false
+		for _, item := range grp {
+			iv := strings.ReplaceAll(item[0], " ", "_")
+			if iv == vUnderscore && (item[1] == pNorm || (pkNorm != "" && item[1] == pkNorm)) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			for _, item := range grp {
+				addPair(item[0], item[1])
+			}
+		}
+	}
+	return out
+}
+
+func allowsBitnamiUpstreamUnionGo(vendor, product, productKey string) bool {
+	vLow := strings.ReplaceAll(asciiLowerStringGo(strings.TrimSpace(vendor)), " ", "_")
+	pLow := asciiLowerStringGo(strings.TrimSpace(product))
+	pkLow := asciiLowerStringGo(strings.TrimSpace(productKey))
+	if vLow == "" || ossEcosystemVendorsGo[vLow] || strings.Contains(vLow, ":") {
+		return false
+	}
+	if vLow == pLow || (pkLow != "" && vLow == pkLow) || vLow == "bitnami" {
+		return true
+	}
+	for _, k := range []string{pkLow, pLow} {
+		if k == "" {
+			continue
+		}
+		if mp, ok := canonicalCpeMapGo[k]; ok {
+			if mp.Vendor == vLow {
+				return true
+			}
+			for _, pair := range expandCpeVendorProductAliasesGo(mp.Vendor, mp.Product, k) {
+				if strings.ReplaceAll(pair[0], " ", "_") == vLow {
+					return true
+				}
+			}
+		}
+	}
+	for _, grp := range cpeVendorProductAliasGroupsGo {
+		for _, item := range grp {
+			if strings.ReplaceAll(item[0], " ", "_") == vLow && (item[1] == pLow || item[1] == pkLow) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // asciiLowerStringGo lowercases ASCII 'A'..'Z' only so len(output) == len(input) 1:1 byte-offset parity holds on arbitrary UTF-8.
@@ -839,6 +1025,42 @@ func loadCachedSurfaceIntelGo(rd *sqliteBTreeReaderGo, dbPath string) *compiledS
 			return true
 		})
 	}
+	if swRoot, ok := rd.roots["software_cpe_aliases"]; ok {
+		splitPipes := func(raw string) []string {
+			if strings.TrimSpace(raw) == "" {
+				return nil
+			}
+			var parts []string
+			for _, seg := range strings.Split(raw, "|") {
+				t := asciiLowerStringGo(strings.TrimSpace(seg))
+				if t != "" {
+					parts = append(parts, t)
+				}
+			}
+			return parts
+		}
+		rd.walkTablePagesGo(swRoot, 0, func(_ int64, cols []sqliteValGo) bool {
+			if len(cols) < 7 {
+				return true
+			}
+			cv := asciiLowerStringGo(strings.TrimSpace(cols[5].asString()))
+			cp := asciiLowerStringGo(strings.TrimSpace(cols[6].asString()))
+			vToks := splitPipes(cols[1].asString())
+			pToks := splitPipes(cols[2].asString())
+			if cv != "" && cp != "" && len(vToks) > 0 && len(pToks) > 0 {
+				built.swAliases = append(built.swAliases, compiledSoftwareAliasGo{
+					AliasID:        strings.TrimSpace(cols[0].asString()),
+					VendorTokens:   vToks,
+					ProductTokens:  pToks,
+					ExcludeTokens:  splitPipes(cols[3].asString()),
+					BundlePrefixes: splitPipes(cols[4].asString()),
+					CpeVendor:      cv,
+					CpeProduct:     cp,
+				})
+			}
+			return true
+		})
+	}
 
 	surfaceIntelCacheMuGo.Lock()
 	surfaceIntelCacheGo = built
@@ -884,7 +1106,13 @@ func isValidDetectedPatchVersionGo(product string, verStr string) bool {
 	if m := reTwoSegVerCpeGo.FindStringSubmatch(v); len(m) >= 3 {
 		maj, e1 := strconv.Atoi(m[1])
 		minV, e2 := strconv.Atoi(m[2])
-		hasSfx := (len(m) > 3 && m[3] != "") || (len(m) > 4 && m[4] != "") || (len(m) > 5 && m[5] != "")
+		hasSfx := false
+		for gi := 3; gi < len(m); gi++ {
+			if m[gi] != "" {
+				hasSfx = true
+				break
+			}
+		}
 		if e1 == nil && e2 == nil && allowsTwoSegmentPatchVersionGo(product, maj, minV, hasSfx) {
 			return true
 		}
@@ -1012,7 +1240,7 @@ func evaluateCpeSemverRangeForProductGo(
 	verStr string,
 	rawMin string,
 	rawMax string,
-) (matched bool, minDisp string, maxDisp string, lowOK bool, sameMinorTrainPatched bool) {
+) (matched bool, minDisp string, maxDisp string, isSameMinorTrainMax bool, sameMinorTrainPatched bool) {
 	sMin := strings.TrimSpace(rawMin)
 	sMax := strings.TrimSpace(rawMax)
 	if sMax == "" || sMax == "*" || reGitPseudoVerCpeGo.MatchString(sMax) || reIsoDateVerCpeGo.MatchString(sMax) {
@@ -1065,17 +1293,18 @@ func evaluateCpeSemverRangeForProductGo(
 		return false, "", "", false, false
 	}
 	cmpLow := cmpCpeSemverGo(curT, minT)
-	lowOK = (minExc && cmpLow > 0) || (!minExc && cmpLow >= 0)
+	lowOK := (minExc && cmpLow > 0) || (!minExc && cmpLow >= 0)
 	cmpHigh := cmpCpeSemverGo(curT, maxT)
 	highOK := (maxInc && cmpHigh <= 0) || (!maxInc && cmpHigh < 0)
 	maxDisp = sMax
 	if maxInc {
 		maxDisp = ">" + sMax
 	}
-	if lowOK && !highOK && curT[0] == maxT[0] && curT[1] == maxT[1] {
+	isSameMinorTrainMax = curT[0] == maxT[0] && curT[1] == maxT[1]
+	if lowOK && !highOK && isSameMinorTrainMax {
 		sameMinorTrainPatched = true
 	}
-	return lowOK && highOK, effMin, maxDisp, lowOK, sameMinorTrainPatched
+	return lowOK && highOK, effMin, maxDisp, isSameMinorTrainMax, sameMinorTrainPatched
 }
 
 // ============================================================================
@@ -1365,6 +1594,9 @@ func extractObservedCpesFromTextGo(
 				}
 				win := strings.TrimSpace(segS[wStart:wEnd])
 				if mp, ok := canonicalCpeMapGo[spec.Key]; ok {
+					if hasConflictingBannerVendorPrefixGo(rd, segLow[:mStart], spec.Key, mp.Vendor) {
+						continue
+					}
 					addCandidate(spec.Key, mp.Part, mp.Vendor, mp.Product, ver, win)
 				}
 			}
@@ -1451,6 +1683,57 @@ func extractObservedCpesFromTextGo(
 	return out
 }
 
+var neutralBannerPrefixLabelsGo = map[string]bool{
+	"server": true, "x-powered-by": true, "x-generator": true, "x-pan-os": true,
+	"x-panos-version": true, "x-jenkins": true, "x-grafana-version": true,
+	"via": true, "techstack": true, "http": true, "https": true, "ssh-2.0": true,
+	"ssh-1.99": true, "banner": true, "version": true, "welcome": true, "to": true,
+	"running": true, "powered": true, "by": true, "on": true, "with": true, "for": true,
+	"the": true, "open": true, "enterprise": true, "community": true,
+}
+
+var thirdPartyClientNamespacePrefixesGo = map[string]bool{
+	"php": true, "pecl": true, "python": true, "py": true, "ruby": true, "gem": true,
+	"perl": true, "cpan": true, "node": true, "npm": true, "rust": true, "cargo": true,
+	"dotnet": true, "nuget": true, "makandra": true, "acmecorp": true, "contoso": true,
+	"client": true, "driver": true, "connector": true, "extension": true, "module": true,
+	"plugin": true, "adapter": true,
+}
+
+func hasConflictingBannerVendorPrefixGo(
+	rd *sqliteBTreeReaderGo,
+	prefixLow string,
+	specKey string,
+	canonVendor string,
+) bool {
+	trimmed := strings.TrimRight(prefixLow, " \t:/-_=(")
+	if trimmed == "" {
+		return false
+	}
+	lastSep := strings.LastIndexAny(trimmed, " \t,;|()[]")
+	prevWord := trimmed
+	if lastSep >= 0 {
+		prevWord = trimmed[lastSep+1:]
+	}
+	prevWord = strings.Trim(prevWord, ":/-_=")
+	if len(prevWord) < 2 || neutralBannerPrefixLabelsGo[prevWord] ||
+		prevWord == canonVendor || prevWord == specKey {
+		return false
+	}
+	if thirdPartyClientNamespacePrefixesGo[prevWord] {
+		return true
+	}
+	if rd != nil {
+		for _, ex := range rd.queryProtoExtractorsByTokenGo(prevWord+" "+specKey, false, 4) {
+			ev := asciiLowerStringGo(strings.TrimSpace(ex.CpeVendor))
+			if ev != "" && ev != canonVendor {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func isAsciiAlnumCpeGo(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
@@ -1515,16 +1798,18 @@ func queryAdvisoriesForDetectedCpeGo(
 	if det.Part != "o" {
 		partsToTry = append(partsToTry, "o")
 	}
+
+	vpPairs := expandCpeVendorProductAliasesGo(det.Vendor, det.Product, det.ProductKey)
 	var cpeTemplates []string
-	seenTpl := make(map[string]bool, 6)
+	seenTpl := make(map[string]bool, 16)
 	for _, pt := range partsToTry {
 		if pt == "" {
 			continue
 		}
-		for _, prodCand := range []string{det.Product, det.ProductKey} {
-			pc := sanitizeCpeSlugTokenGo(prodCand)
-			vc := sanitizeCpeSlugTokenGo(det.Vendor)
-			if vc == "" || pc == "" {
+		for _, vp := range vpPairs {
+			vc := sanitizeCpeSlugTokenGo(strings.ReplaceAll(vp[0], " ", "_"))
+			pc := sanitizeCpeSlugTokenGo(strings.ReplaceAll(vp[1], " ", "_"))
+			if vc == "" || vc == "*" || pc == "" || pc == "*" {
 				continue
 			}
 			tpl := fmt.Sprintf("cpe:2.3:%s:%s:%s:*:*:*:*:*:*:*:*", pt, vc, pc)
@@ -1535,120 +1820,145 @@ func queryAdvisoriesForDetectedCpeGo(
 		}
 	}
 
-	var vpPairs [][2]string
-	seenVP := make(map[[2]string]bool, 6)
-	for _, pair := range [][2]string{
-		{det.Vendor, det.Product},
-		{det.Vendor, det.ProductKey},
-		{det.ProductKey, det.ProductKey},
-	} {
-		vLow := asciiLowerStringGo(strings.TrimSpace(pair[0]))
-		pLow := asciiLowerStringGo(strings.TrimSpace(pair[1]))
-		if vLow == "" || pLow == "" || ossEcosystemVendorsGo[vLow] || strings.Contains(vLow, ":") {
-			continue
+	allRows := rd.queryCveRowsDeduplicatedGo(cpeTemplates, vpPairs, 4096)
+	if allowsBitnamiUpstreamUnionGo(det.Vendor, det.Product, det.ProductKey) {
+		var bitnamiPairs [][2]string
+		seenBp := make(map[string]bool, 12)
+		addBp := func(rawSlug string) {
+			bp := asciiLowerStringGo(strings.TrimSpace(rawSlug))
+			if bp != "" && bp != "*" && !seenBp[bp] {
+				seenBp[bp] = true
+				bitnamiPairs = append(bitnamiPairs, [2]string{"Bitnami", bp})
+			}
 		}
-		k := [2]string{vLow, pLow}
-		if !seenVP[k] {
-			seenVP[k] = true
-			vpPairs = append(vpPairs, k)
+		for _, cand := range []string{
+			det.Product,
+			det.ProductKey,
+			strings.ReplaceAll(det.Product, "_", "-"),
+			strings.ReplaceAll(det.ProductKey, "_", "-"),
+		} {
+			addBp(cand)
+			for _, mapped := range bitnamiProductSlugAliasesGo[asciiLowerStringGo(strings.TrimSpace(cand))] {
+				addBp(mapped)
+			}
+		}
+		for _, vp := range vpPairs {
+			addBp(vp[1])
+			addBp(strings.ReplaceAll(vp[1], "_", "-"))
+		}
+		if len(bitnamiPairs) > 0 {
+			for _, br := range rd.queryCveRowsDeduplicatedGo(nil, bitnamiPairs, 4096) {
+				if strings.HasPrefix(strings.ToUpper(strings.TrimSpace(br.CveID)), "CVE-") {
+					allRows = append(allRows, br)
+				}
+			}
 		}
 	}
 
-	rawRows := rd.queryCveRowsDeduplicatedGo(cpeTemplates, vpPairs, 4096)
-	canonicalRowCount := len(rawRows)
 	hitsByCve := make(map[string]CpeCveAdvisoryHitGo)
 	evalProduct := det.ProductKey
 	if evalProduct == "" {
 		evalProduct = det.Product
 	}
 
-	collectRows := func(rows []sqliteCveRowGo) {
-		// Pre-pass: identify CVEs explicitly patched within the target's exact (major, minor) train
-		// so broader cross-train NVD cpeMatch rows (e.g. [6.0.0, 7.0.14) vs [6.0.0, 6.4.15)) do not override.
-		patchedInSameTrain := make(map[string]bool)
-		for _, r := range rows {
-			vLow := asciiLowerStringGo(strings.TrimSpace(r.Vendor))
-			if ossEcosystemVendorsGo[vLow] || strings.Contains(vLow, ":") {
-				continue
-			}
-			cid := strings.ToUpper(strings.TrimSpace(r.CveID))
-			if cid == "" {
-				continue
-			}
-			_, _, _, _, trainPatched := evaluateCpeSemverRangeForProductGo(evalProduct, det.Version, r.MinVer, r.MaxVer)
-			if trainPatched {
-				patchedInSameTrain[cid] = true
-			}
+	// Pre-pass: distinguish same-minor-train vulnerable ranges vs cross-train over-broad NVD ranges.
+	// A matching row in curT's own (major, minor) train is never suppressed; only cross-train rows
+	// (maxT minor-train != curT minor-train) are suppressed when curT's train is explicitly patched.
+	hasSameTrainPatched := make(map[string]bool)
+	hasSameTrainVuln := make(map[string]bool)
+	for _, r := range allRows {
+		vLow := asciiLowerStringGo(strings.TrimSpace(r.Vendor))
+		if ossEcosystemVendorsGo[vLow] || strings.Contains(vLow, ":") {
+			continue
 		}
-
-		for _, r := range rows {
-			vLow := asciiLowerStringGo(strings.TrimSpace(r.Vendor))
-			if ossEcosystemVendorsGo[vLow] || strings.Contains(vLow, ":") {
-				continue
-			}
-			cid := strings.ToUpper(strings.TrimSpace(r.CveID))
-			if cid == "" || patchedInSameTrain[cid] {
-				continue
-			}
-			if (det.Product == "openssh" || det.ProductKey == "openssh") && cid == "CVE-2024-6387" && sshBp {
-				continue
-			}
-			okBound, minClean, maxClean, _, _ := evaluateCpeSemverRangeForProductGo(evalProduct, det.Version, r.MinVer, r.MaxVer)
-			if !okBound {
-				continue
-			}
-			if _, dup := hitsByCve[cid]; dup {
-				continue
-			}
-			cvss := r.CVSS
-			if cvss <= 0 {
-				cvss = 7.5
-			}
-			cwe := strings.ToUpper(strings.TrimSpace(r.CWE))
-			if !strings.HasPrefix(cwe, "CWE-") {
-				cwe = "CWE-1104"
-			}
-			rem := strings.TrimSpace(reBitnamiSuffixRemGo.ReplaceAllString(r.Remediation, ""))
-			if rem == "" {
-				rem = fmt.Sprintf("Upgrade %s:%s from %s to >= %s.", det.Vendor, det.Product, det.Version, maxClean)
-			}
-			sum := strings.TrimSpace(r.Summary)
-			if sum == "" {
-				sum = fmt.Sprintf("Outdated %s %s (%s < %s) matches %s.", det.Vendor, det.Product, det.Version, maxClean, cid)
-			}
-			hitsByCve[cid] = CpeCveAdvisoryHitGo{
-				CVE:           cid,
-				MinVer:        minClean,
-				MaxVer:        maxClean,
-				CVSS:          cvss,
-				Severity:      normalizeCveSeverityLabelGo(r.Severity, cvss),
-				CWE:           cwe,
-				IsKEV:         r.IsKEV,
-				EPSS:          r.EPSS,
-				RansomwareUse: strings.TrimSpace(r.RansomwareUse),
-				Summary:       sum,
-				Remediation:   rem,
-			}
+		cid := strings.ToUpper(strings.TrimSpace(r.CveID))
+		if cid == "" {
+			continue
+		}
+		okPre, _, _, sameMinorPre, trainPatchedPre := evaluateCpeSemverRangeForProductGo(
+			evalProduct, det.Version, r.MinVer, r.MaxVer,
+		)
+		if okPre && sameMinorPre {
+			hasSameTrainVuln[cid] = true
+		}
+		if trainPatchedPre {
+			hasSameTrainPatched[cid] = true
 		}
 	}
 
-	collectRows(rawRows)
-	if canonicalRowCount == 0 && !ossEcosystemVendorsGo[asciiLowerStringGo(det.Vendor)] {
-		var bitnamiPairs [][2]string
-		seenBp := make(map[string]bool)
-		for _, bpProd := range []string{
-			det.Product,
-			strings.ReplaceAll(det.Product, "_", "-"),
-			strings.ReplaceAll(det.ProductKey, "_", "-"),
-		} {
-			bp := strings.TrimSpace(bpProd)
-			if bp != "" && !seenBp[bp] {
-				seenBp[bp] = true
-				bitnamiPairs = append(bitnamiPairs, [2]string{"Bitnami", bp})
-			}
+	for _, r := range allRows {
+		vLow := asciiLowerStringGo(strings.TrimSpace(r.Vendor))
+		if ossEcosystemVendorsGo[vLow] || strings.Contains(vLow, ":") {
+			continue
 		}
-		if len(bitnamiPairs) > 0 {
-			collectRows(rd.queryCveRowsDeduplicatedGo(nil, bitnamiPairs, 4096))
+		cid := strings.ToUpper(strings.TrimSpace(r.CveID))
+		if cid == "" {
+			continue
+		}
+		if (det.Product == "openssh" || det.ProductKey == "openssh") && cid == "CVE-2024-6387" && sshBp {
+			continue
+		}
+		okBound, minClean, maxClean, sameMinorMax, _ := evaluateCpeSemverRangeForProductGo(
+			evalProduct, det.Version, r.MinVer, r.MaxVer,
+		)
+		if !okBound {
+			continue
+		}
+		if !sameMinorMax && (hasSameTrainPatched[cid] || hasSameTrainVuln[cid]) {
+			continue
+		}
+		if existing, dup := hitsByCve[cid]; dup {
+			updated := false
+			if r.IsKEV && !existing.IsKEV {
+				existing.IsKEV = true
+				updated = true
+			}
+			if r.CVSS > existing.CVSS {
+				existing.CVSS = r.CVSS
+				existing.Severity = normalizeCveSeverityLabelGo(r.Severity, r.CVSS)
+				updated = true
+			}
+			if r.EPSS > existing.EPSS {
+				existing.EPSS = r.EPSS
+				updated = true
+			}
+			if existing.RansomwareUse == "" && strings.TrimSpace(r.RansomwareUse) != "" {
+				existing.RansomwareUse = strings.TrimSpace(r.RansomwareUse)
+				updated = true
+			}
+			if updated {
+				hitsByCve[cid] = existing
+			}
+			continue
+		}
+		cvss := r.CVSS
+		if cvss <= 0 {
+			cvss = 7.5
+		}
+		cwe := strings.ToUpper(strings.TrimSpace(r.CWE))
+		if !strings.HasPrefix(cwe, "CWE-") {
+			cwe = "CWE-1104"
+		}
+		rem := strings.TrimSpace(reBitnamiSuffixRemGo.ReplaceAllString(r.Remediation, ""))
+		if rem == "" {
+			rem = fmt.Sprintf("Upgrade %s:%s from %s to >= %s.", det.Vendor, det.Product, det.Version, maxClean)
+		}
+		sum := strings.TrimSpace(r.Summary)
+		if sum == "" {
+			sum = fmt.Sprintf("Outdated %s %s (%s < %s) matches %s.", det.Vendor, det.Product, det.Version, maxClean, cid)
+		}
+		hitsByCve[cid] = CpeCveAdvisoryHitGo{
+			CVE:           cid,
+			MinVer:        minClean,
+			MaxVer:        maxClean,
+			CVSS:          cvss,
+			Severity:      normalizeCveSeverityLabelGo(r.Severity, cvss),
+			CWE:           cwe,
+			IsKEV:         r.IsKEV,
+			EPSS:          r.EPSS,
+			RansomwareUse: strings.TrimSpace(r.RansomwareUse),
+			Summary:       sum,
+			Remediation:   rem,
 		}
 	}
 
@@ -1814,10 +2124,103 @@ func isAllowedServerVersionHeaderCpeGo(kl string) bool {
 	switch kl {
 	case "server", "x-powered-by", "x-generator", "x-aspnet-version", "x-aspnetmvc-version",
 		"x-jenkins", "x-hudson", "x-grafana-version", "x-drupal-cache", "x-varnish",
-		"via", "www-authenticate", "x-harbor-csrf-token", "x-keycloak", "x-sonatype-nexus":
+		"via", "www-authenticate", "x-harbor-csrf-token", "x-keycloak", "x-sonatype-nexus",
+		"x-pan-os", "x-panos-version", "x-atlassian-confluence", "x-confluence-cluster-node",
+		"x-gitlab-meta", "x-gitea-version", "x-influxdb-version", "x-sonarqube-version",
+		"x-plesk-version", "x-powered-by-plesk", "x-nacos-version", "x-argocd-version",
+		"x-vcenter-version", "x-zimbra-version", "x-fortigate":
 		return true
 	default:
 		return false
+	}
+}
+
+func effectiveUrlOriginKeyCpeGo(u *url.URL) (string, string, int, bool) {
+	if u == nil {
+		return "", "", 0, false
+	}
+	sch := asciiLowerStringGo(strings.TrimSpace(u.Scheme))
+	if sch != "http" && sch != "https" {
+		return "", "", 0, false
+	}
+	host := asciiLowerStringGo(strings.Trim(strings.TrimSpace(u.Hostname()), "[]"))
+	if host == "" {
+		return "", "", 0, false
+	}
+	port := 80
+	if sch == "https" {
+		port = 443
+	}
+	if u.Port() != "" {
+		p, err := strconv.Atoi(u.Port())
+		if err != nil || p <= 0 || p > 65535 {
+			return "", "", 0, false
+		}
+		port = p
+	}
+	return sch, host, port, true
+}
+
+func resolveSameOriginRedirectUrlCpeGo(currURL string, locHdr string) (string, bool) {
+	loc := strings.TrimSpace(locHdr)
+	if loc == "" {
+		return "", false
+	}
+	baseU, bErr := url.Parse(strings.TrimSpace(currURL))
+	relU, rErr := url.Parse(loc)
+	if bErr != nil || rErr != nil || baseU == nil || relU == nil {
+		return "", false
+	}
+	nextU := baseU.ResolveReference(relU)
+	bSch, bHost, bPort, bOK := effectiveUrlOriginKeyCpeGo(baseU)
+	nSch, nHost, nPort, nOK := effectiveUrlOriginKeyCpeGo(nextU)
+	if !bOK || !nOK || bSch != nSch || bHost != nHost || bPort != nPort {
+		return "", false
+	}
+	nextStr := nextU.String()
+	if nextStr == "" || nextStr == currURL {
+		return "", false
+	}
+	return nextStr, true
+}
+
+func isHttpRedirectStatusCpeGo(code int) bool {
+	return code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+}
+
+func collectAllowedHeadersAndCookiesCpeGo(
+	hdr http.Header,
+	hdrLines *[]string,
+	seenHdr map[string]bool,
+	cookieNames *[]string,
+	seenCookie map[string]bool,
+) {
+	if hdr == nil {
+		return
+	}
+	for k, vals := range hdr {
+		kl := asciiLowerStringGo(k)
+		if kl == "set-cookie" {
+			for _, cv := range vals {
+				cn, _, hasEq := strings.Cut(cv, "=")
+				cn = strings.TrimSpace(cn)
+				if cn != "" && hasEq {
+					tok := cn + "="
+					if !seenCookie[tok] {
+						seenCookie[tok] = true
+						*cookieNames = append(*cookieNames, tok)
+					}
+				}
+			}
+			continue
+		}
+		if isAllowedServerVersionHeaderCpeGo(kl) {
+			line := k + ": " + strings.Join(vals, ", ")
+			if !seenHdr[line] {
+				seenHdr[line] = true
+				*hdrLines = append(*hdrLines, line)
+			}
+		}
 	}
 }
 
@@ -1831,12 +2234,8 @@ func harvestHttpSurfaceForCpeGo(
 	if err != nil || u == nil || u.Hostname() == "" {
 		return nil
 	}
-	sch := asciiLowerStringGo(u.Scheme)
-	if sch != "http" && sch != "https" {
-		return nil
-	}
-	host := strings.Trim(strings.TrimSpace(u.Hostname()), "[]")
-	if host == "" || isCloudMetadataAddrGo(host) {
+	sch, host, port, okOrig := effectiveUrlOriginKeyCpeGo(u)
+	if !okOrig || isCloudMetadataAddrGo(host) {
 		return nil
 	}
 	if litIP := parseNormalizedIPGo(host); litIP != nil && isSpecialNonRoutableIPGo(litIP) {
@@ -1844,15 +2243,6 @@ func harvestHttpSurfaceForCpeGo(
 	}
 	if len(outOfScope) > 0 && !isURLInScopeReconGo(targetURL, nil, outOfScope) {
 		return nil
-	}
-	port := 80
-	if sch == "https" {
-		port = 443
-	}
-	if u.Port() != "" {
-		if p, pErr := strconv.Atoi(u.Port()); pErr == nil && p > 0 && p <= 65535 {
-			port = p
-		}
 	}
 	tMs := timeoutMs
 	if tMs < 400 || tMs > 10000 {
@@ -1878,44 +2268,56 @@ func harvestHttpSurfaceForCpeGo(
 	}
 	defer tr.CloseIdleConnections()
 
-	req, rErr := http.NewRequest("GET", targetURL, nil)
-	if rErr != nil {
-		return nil
-	}
-	req.Header.Set("User-Agent", "DEADHAND-Compliance-Scanner/0.1.0")
-	req.Header.Set("Accept", "text/html,application/json;q=0.9,*/*;q=0.5")
-	resp, dErr := client.Do(req)
-	if dErr != nil || resp == nil {
-		return nil
-	}
-	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 98304))
-	_ = resp.Body.Close()
-
 	var hdrLines []string
 	var cookieNames []string
-	for k, vals := range resp.Header {
-		kl := asciiLowerStringGo(k)
-		if kl == "set-cookie" {
-			for _, cv := range vals {
-				cn, _, hasEq := strings.Cut(cv, "=")
-				cn = strings.TrimSpace(cn)
-				if cn != "" && hasEq {
-					cookieNames = append(cookieNames, cn+"=")
-				}
+	seenHdr := make(map[string]bool, 12)
+	seenCookie := make(map[string]bool, 12)
+	seenHopURL := map[string]bool{strings.TrimSpace(targetURL): true}
+	currURL := strings.TrimSpace(targetURL)
+	lastStatus := 0
+	rawHtml := ""
+	gotAny := false
+
+	// Follow <= 2 same-origin (scheme://host:port identical) redirect hops (e.g. GET / -> 302 /login)
+	// while strictly blocking all cross-host, cross-scheme, or cross-port redirects (Laws 4 & 5).
+	for hop := 0; hop <= 2; hop++ {
+		req, rErr := http.NewRequest("GET", currURL, nil)
+		if rErr != nil {
+			break
+		}
+		req.Header.Set("User-Agent", "DEADHAND-Compliance-Scanner/0.1.0")
+		req.Header.Set("Accept", "text/html,application/json;q=0.9,*/*;q=0.5")
+		resp, dErr := client.Do(req)
+		if dErr != nil || resp == nil {
+			break
+		}
+		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 98304))
+		_ = resp.Body.Close()
+		gotAny = true
+		lastStatus = resp.StatusCode
+		rawHtml = string(bodyBytes)
+		collectAllowedHeadersAndCookiesCpeGo(resp.Header, &hdrLines, seenHdr, &cookieNames, seenCookie)
+
+		if hop < 2 && isHttpRedirectStatusCpeGo(resp.StatusCode) {
+			nextURL, okSame := resolveSameOriginRedirectUrlCpeGo(currURL, resp.Header.Get("Location"))
+			if okSame && !seenHopURL[nextURL] {
+				seenHopURL[nextURL] = true
+				currURL = nextURL
+				continue
 			}
-			continue
 		}
-		if isAllowedServerVersionHeaderCpeGo(kl) {
-			hdrLines = append(hdrLines, k+": "+strings.Join(vals, ", "))
-		}
+		break
 	}
-	rawHtml := string(bodyBytes)
+	if !gotAny {
+		return nil
+	}
+
 	out := &harvestedHttpSurfaceGo{
 		URL:         targetURL,
 		Host:        host,
 		Port:        port,
 		Scheme:      sch,
-		StatusCode:  resp.StatusCode,
+		StatusCode:  lastStatus,
 		HeaderBlock: strings.Join(hdrLines, "\n"),
 		SafeHtmlSig: extractStructuredHtmlVersionTokensGo(rawHtml),
 		RawHtmlCap:  rawHtml,
@@ -1949,9 +2351,9 @@ func matchSurfaceTechFingerprintsGo(
 	cache *compiledSurfaceIntelCacheGo,
 	surf *harvestedHttpSurfaceGo,
 	techSet map[string]bool,
-) {
+) []DetectedCpeProductGo {
 	if cache == nil || surf == nil {
-		return
+		return nil
 	}
 	addSlugTokens := func(vendor, product string) {
 		for _, tok := range []string{vendor, product} {
@@ -1971,6 +2373,7 @@ func matchSurfaceTechFingerprintsGo(
 	}
 	hdrBlob := surf.HeaderBlock
 	bodyNoTitle := reHtmlTitleStripCpeGo.ReplaceAllString(surf.RawHtmlCap, " ")
+	var captured []DetectedCpeProductGo
 	for _, sig := range cache.techSigs {
 		var hay string
 		switch sig.Source {
@@ -1983,10 +2386,68 @@ func matchSurfaceTechFingerprintsGo(
 		default:
 			hay = hdrBlob + "\n" + bodyNoTitle
 		}
-		if hay != "" && sig.Pattern.MatchString(hay) {
-			addSlugTokens(sig.Vendor, sig.Product)
+		if hay == "" {
+			continue
+		}
+		locs := sig.Pattern.FindAllStringSubmatchIndex(hay, 4)
+		if len(locs) == 0 {
+			continue
+		}
+		addSlugTokens(sig.Vendor, sig.Product)
+		vend := asciiLowerStringGo(strings.TrimSpace(sig.Vendor))
+		prod := asciiLowerStringGo(strings.TrimSpace(sig.Product))
+		if vend == "" || vend == "*" || prod == "" || prod == "*" ||
+			ossEcosystemVendorsGo[vend] || strings.Contains(vend, ":") ||
+			clientSideExcludedProductsGo[prod] {
+			continue
+		}
+		effPart := asciiLowerStringGo(strings.TrimSpace(sig.Part))
+		if effPart != "a" && effPart != "o" && effPart != "h" {
+			effPart = "a"
+		}
+		for _, loc := range locs {
+			if len(loc) < 4 {
+				continue
+			}
+			for g := 1; g*2+1 < len(loc); g++ {
+				gs, ge := loc[g*2], loc[g*2+1]
+				if gs < 0 || ge <= gs || ge > len(hay) {
+					continue
+				}
+				candVer := strings.TrimRight(strings.TrimSpace(hay[gs:ge]), ").,;\"'")
+				if !isValidDetectedPatchVersionGo(prod, candVer) {
+					continue
+				}
+				wStart := loc[0] - 24
+				if wStart < 0 {
+					wStart = 0
+				}
+				wEnd := loc[1] + 40
+				if wEnd > len(hay) {
+					wEnd = len(hay)
+				}
+				ctxWin := ""
+				if wStart < wEnd {
+					ctxWin = strings.TrimSpace(hay[wStart:wEnd])
+				}
+				captured = append(captured, DetectedCpeProductGo{
+					Host:          surf.Host,
+					Port:          surf.Port,
+					Protocol:      surf.Scheme,
+					Source:        "tech_fingerprint",
+					ProductKey:    prod,
+					Vendor:        vend,
+					Product:       prod,
+					Part:          effPart,
+					Version:       candVer,
+					CPE23:         formatCanonicalCpe23Go(effPart, vend, prod, candVer),
+					BannerContext: truncStrGo(ctxWin, 220),
+				})
+				break
+			}
 		}
 	}
+	return captured
 }
 
 func ResolveSocketResultsCpeBTreeGo(
@@ -2126,7 +2587,7 @@ func resolveCpeAdvisoriesBTreeInternalGo(
 			if surf == nil {
 				continue
 			}
-			matchSurfaceTechFingerprintsGo(surfCache, surf, techSet)
+			mergeDetected(matchSurfaceTechFingerprintsGo(surfCache, surf, techSet))
 			combinedHttp := strings.TrimSpace(surf.HeaderBlock + "\n" + surf.SafeHtmlSig)
 			if combinedHttp != "" {
 				mergeDetected(extractObservedCpesFromTextGo(
@@ -2204,54 +2665,95 @@ func (e *webPostureBatchEngine) evaluateRootHttpCpeBtreeGo(
 
 	var hdrLines []string
 	var cookieNames []string
-	if hdrRoot != nil {
-		for k, vals := range hdrRoot {
-			kl := asciiLowerStringGo(k)
-			if kl == "set-cookie" {
-				for _, cv := range vals {
-					cn, _, hasEq := strings.Cut(cv, "=")
-					cn = strings.TrimSpace(cn)
-					if cn != "" && hasEq {
-						cookieNames = append(cookieNames, cn+"=")
-					}
-				}
-				continue
+	seenHdr := make(map[string]bool, 12)
+	seenCookie := make(map[string]bool, 12)
+	collectAllowedHeadersAndCookiesCpeGo(hdrRoot, &hdrLines, seenHdr, &cookieNames, seenCookie)
+
+	effStatus := stRoot
+	effBody := bRoot
+	if isHttpRedirectStatusCpeGo(stRoot) && hdrRoot != nil {
+		currU := strings.TrimSpace(baseURL)
+		seenHop := map[string]bool{currU: true}
+		currHdr := hdrRoot
+		for hop := 0; hop < 2; hop++ {
+			nextU, okSame := resolveSameOriginRedirectUrlCpeGo(currU, currHdr.Get("Location"))
+			if !okSame || seenHop[nextU] {
+				break
 			}
-			if isAllowedServerVersionHeaderCpeGo(kl) {
-				hdrLines = append(hdrLines, k+": "+strings.Join(vals, ", "))
+			seenHop[nextU] = true
+			stNext, hdrNext, bNext := e.fetchGo(true, "GET", nextU, nil, nil, 262144)
+			if stNext <= 0 {
+				break
 			}
+			effStatus = stNext
+			effBody = bNext
+			collectAllowedHeadersAndCookiesCpeGo(hdrNext, &hdrLines, seenHdr, &cookieNames, seenCookie)
+			if !isHttpRedirectStatusCpeGo(stNext) || hdrNext == nil {
+				break
+			}
+			currU = nextU
+			currHdr = hdrNext
 		}
 	}
+
 	if strings.TrimSpace(tgt.Server) != "" {
-		hdrLines = append(hdrLines, "Server: "+strings.TrimSpace(tgt.Server))
+		srvLine := "Server: " + strings.TrimSpace(tgt.Server)
+		if !seenHdr[srvLine] {
+			hdrLines = append(hdrLines, srvLine)
+		}
 	}
 	if strings.TrimSpace(tgt.TechStack) != "" {
-		hdrLines = append(hdrLines, "TechStack: "+strings.TrimSpace(tgt.TechStack))
+		tsLine := "TechStack: " + strings.TrimSpace(tgt.TechStack)
+		if !seenHdr[tsLine] {
+			hdrLines = append(hdrLines, tsLine)
+		}
 	}
-	rawHtml := string(bRoot)
+	rawHtml := string(effBody)
 	surf := &harvestedHttpSurfaceGo{
 		URL:         baseURL,
 		Host:        host,
 		Port:        port,
 		Scheme:      sch,
-		StatusCode:  stRoot,
+		StatusCode:  effStatus,
 		HeaderBlock: strings.Join(hdrLines, "\n"),
 		SafeHtmlSig: extractStructuredHtmlVersionTokensGo(rawHtml),
 		RawHtmlCap:  rawHtml,
 		CookieNames: strings.Join(cookieNames, "; "),
 	}
 	techSet := make(map[string]bool)
-	matchSurfaceTechFingerprintsGo(e.intelCache, surf, techSet)
+	fpDetected := matchSurfaceTechFingerprintsGo(e.intelCache, surf, techSet)
 	for t := range techSet {
 		if len(t) >= 3 && !genericCpeSkipTokensGo[t] {
 			e.addTechAdditionOnceGo(hd, t)
 		}
 	}
+	var detected []DetectedCpeProductGo
+	type vpVerKey struct {
+		vendor  string
+		product string
+		version string
+	}
+	seenDet := make(map[vpVerKey]bool)
+	for _, det := range fpDetected {
+		k := vpVerKey{det.Vendor, det.Product, det.Version}
+		if !seenDet[k] {
+			seenDet[k] = true
+			detected = append(detected, det)
+		}
+	}
 	combined := strings.TrimSpace(surf.HeaderBlock + "\n" + surf.SafeHtmlSig)
-	if combined == "" {
+	if combined != "" {
+		for _, det := range extractObservedCpesFromTextGo(e.intelRd, combined, "web_posture", host, port, sch) {
+			k := vpVerKey{det.Vendor, det.Product, det.Version}
+			if !seenDet[k] {
+				seenDet[k] = true
+				detected = append(detected, det)
+			}
+		}
+	}
+	if len(detected) == 0 {
 		return
 	}
-	detected := extractObservedCpesFromTextGo(e.intelRd, combined, "web_posture", host, port, sch)
 	seenCpeStr := make(map[string]bool, len(detected))
 	var hostKB map[string]string
 	if e.req != nil {
@@ -2302,6 +2804,182 @@ func (e *webPostureBatchEngine) evaluateRootHttpCpeBtreeGo(
 			})
 		}
 	}
+}
+
+func containsWordBoundedTokenSwGo(hayLow string, needleLow string) bool {
+	if needleLow == "" || len(hayLow) < len(needleLow) {
+		return false
+	}
+	chkLeft := isAsciiAlnumCpeGo(needleLow[0])
+	chkRight := isAsciiAlnumCpeGo(needleLow[len(needleLow)-1])
+	start := 0
+	for start < len(hayLow) {
+		rel := strings.Index(hayLow[start:], needleLow)
+		if rel < 0 {
+			break
+		}
+		pos := start + rel
+		end := pos + len(needleLow)
+		leftOK := !chkLeft || pos == 0 || !isAsciiAlnumCpeGo(hayLow[pos-1])
+		rightOK := !chkRight || end == len(hayLow) || !isAsciiAlnumCpeGo(hayLow[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+	return false
+}
+
+func resolveInstalledSoftwareAliasGo(
+	item InstalledSoftwareItemGo,
+	aliases []compiledSoftwareAliasGo,
+) *compiledSoftwareAliasGo {
+	dLow := asciiLowerStringGo(strings.TrimSpace(item.DisplayName))
+	pLow := asciiLowerStringGo(strings.TrimSpace(item.Publisher))
+	bLow := asciiLowerStringGo(strings.TrimSpace(item.BundleID))
+	if dLow == "" {
+		return nil
+	}
+	combVendor := strings.TrimSpace(pLow + " " + dLow)
+	if bLow != "" {
+		for i := range aliases {
+			al := &aliases[i]
+			excluded := false
+			for _, ex := range al.ExcludeTokens {
+				if containsWordBoundedTokenSwGo(dLow, ex) {
+					excluded = true
+					break
+				}
+			}
+			if excluded {
+				continue
+			}
+			for _, bp := range al.BundlePrefixes {
+				if bp != "" && (bLow == bp || strings.HasPrefix(bLow, bp+".")) {
+					return al
+				}
+			}
+		}
+	}
+	for i := range aliases {
+		al := &aliases[i]
+		excluded := false
+		for _, ex := range al.ExcludeTokens {
+			if containsWordBoundedTokenSwGo(dLow, ex) {
+				excluded = true
+				break
+			}
+		}
+		if excluded {
+			continue
+		}
+		matchedPt := ""
+		for _, pt := range al.ProductTokens {
+			if containsWordBoundedTokenSwGo(dLow, pt) {
+				matchedPt = pt
+				break
+			}
+		}
+		if matchedPt == "" {
+			continue
+		}
+		vendOK := false
+		if pLow != "" {
+			for _, vt := range al.VendorTokens {
+				if containsWordBoundedTokenSwGo(pLow, vt) {
+					vendOK = true
+					break
+				}
+			}
+		} else {
+			for _, vt := range al.VendorTokens {
+				if vt != matchedPt && containsWordBoundedTokenSwGo(combVendor, vt) {
+					vendOK = true
+					break
+				}
+			}
+		}
+		if vendOK {
+			return al
+		}
+	}
+	return nil
+}
+
+func EvaluateInstalledSoftwareBTreeGo(
+	intelDbPath string,
+	host string,
+	items []InstalledSoftwareItemGo,
+) StandaloneCpeResolutionReportGo {
+	rep := StandaloneCpeResolutionReportGo{}
+	if len(items) == 0 {
+		return rep
+	}
+	dbPath := resolveDefaultIntelDbPathGo(intelDbPath)
+	rd, err := openSqliteBTreeReaderGo(dbPath)
+	if err != nil {
+		return rep
+	}
+	defer rd.Close()
+
+	cache := loadCachedSurfaceIntelGo(rd, dbPath)
+	if cache == nil || len(cache.swAliases) == 0 {
+		return rep
+	}
+	seenCpe := make(map[string]bool, len(items))
+	effHost := strings.TrimSpace(host)
+	if effHost == "" {
+		effHost = "localhost"
+	}
+	for _, it := range items {
+		ver := strings.TrimSpace(it.DisplayVersion)
+		if ver == "" {
+			continue
+		}
+		if _, okV := parseCpeSemverGo(ver); !okV {
+			continue
+		}
+		al := resolveInstalledSoftwareAliasGo(it, cache.swAliases)
+		if al == nil {
+			continue
+		}
+		cpe23 := formatCanonicalCpe23Go("a", al.CpeVendor, al.CpeProduct, ver)
+		if seenCpe[cpe23] {
+			continue
+		}
+		seenCpe[cpe23] = true
+		src := strings.TrimSpace(it.Source)
+		if src == "" {
+			src = "lsc_software_btree"
+		}
+		det := DetectedCpeProductGo{
+			Host:          effHost,
+			Protocol:      "lsc",
+			Source:        src,
+			ProductKey:    al.CpeProduct,
+			Vendor:        al.CpeVendor,
+			Product:       al.CpeProduct,
+			Part:          "a",
+			Version:       ver,
+			CPE23:         cpe23,
+			BannerContext: truncStrGo(it.DisplayName+" | "+it.Publisher, 160),
+		}
+		rep.DetectedCPEs = append(rep.DetectedCPEs, det)
+		allHits := queryAdvisoriesForDetectedCpeGo(rd, det, 64)
+		if len(allHits) == 0 {
+			continue
+		}
+		capped := allHits
+		if len(capped) > 8 {
+			capped = capped[:8]
+		}
+		vuln := buildVulnerabilityFromCpeHitsGo(det, capped, len(allHits))
+		vuln.QoD = 97
+		vuln.Confidence = "Authenticated-LSC (QoD: 97%)"
+		vuln.DistroBackportPossible = false
+		rep.Vulnerabilities = append(rep.Vulnerabilities, vuln)
+	}
+	return rep
 }
 
 func (e *webPostureBatchEngine) addTechAdditionOnceGo(hd *WebPostureHostDataGo, tok string) {
@@ -2385,7 +3063,8 @@ func runDynamicCpe23NvdBtreeAndBackportCheckGo() (bool, string) {
 		{Host: "127.0.0.1", Port: 54320, Service: "postgresql", Version: "PostgreSQL 15.3", Banner: "PostgreSQL 15.3"},
 		{Host: "127.0.0.1", Port: 8081, Service: "http", HttpServer: "Apache/2.4.52 (Ubuntu)", HttpTitle: "Welcome", Banner: "HTTP/200 | Apache/2.4.52 (Ubuntu) | Welcome"},
 		{Host: "127.0.0.1", Port: 8082, Service: "http", HttpStatus: 200, HttpServer: "nginx", HttpTitle: "Apache/2.4.49 & OpenSSH_9.3 Advisory", Banner: "HTTP/200 | nginx | Apache/2.4.49 & OpenSSH_9.3 Advisory"},
-		{Host: "127.0.0.1", Port: 8083, Service: "http", HttpServer: "GitLab/17.3.5", Banner: "Server: GitLab/17.3.5"},
+		{Host: "127.0.0.1", Port: 8083, Service: "http", HttpServer: "GitLab/17.3.4", Banner: "Server: GitLab/17.3.4"},
+		{Host: "127.0.0.1", Port: 8084, Service: "http", HttpServer: "GitLab/17.3.5", Banner: "Server: GitLab/17.3.5"},
 		{Host: "127.0.0.1", Port: 8443, Service: "https", UseTLS: true, HttpServer: "FortiOS/6.4.15", Banner: "Server: FortiOS/6.4.15"},
 		{Host: "127.0.0.1", Port: 1430, Service: "imap", Version: "Dovecot 2.3.4.1 (Debian)", Banner: "Dovecot 2.3.4.1 (Debian)"},
 	}
@@ -2452,9 +3131,16 @@ func runDynamicCpe23NvdBtreeAndBackportCheckGo() (bool, string) {
 			apacheBackportQoD60 = true
 		}
 		if v.Port == 8083 && v.Product == "gitlab" && v.QoD == 88 {
-			for _, c := range v.TopCVEs {
-				if c == "CVE-2024-9164" {
+			for _, advHit := range v.Advisories {
+				if advHit.CVE == "CVE-2024-9164" {
 					foundGitlab17 = true
+				}
+			}
+		}
+		if v.Port == 8084 && v.Product == "gitlab" {
+			for _, advHit := range v.Advisories {
+				if advHit.CVE == "CVE-2024-9164" {
+					return false, "patched GitLab 17.3.5 leaked cross-train CVE-2024-9164"
 				}
 			}
 		}
@@ -2478,8 +3164,115 @@ func runDynamicCpe23NvdBtreeAndBackportCheckGo() (bool, string) {
 			return false, fmt.Sprintf("OS-packaged daemon %s was not suppressed by LSC/Verified=true", v.Product)
 		}
 	}
+
+	// 5. M-01 Hotfix Regression Proofs: Confluence 8.5.4 same-train CVE-2023-22527 vs 8.5.5, PAN-OS & RabbitMQ alias/Bitnami union,
+	//    same-origin 302 /login redirect vs cross-host redirect block, Nacos capture group, and M-02 Software LSC B-Tree
+	m01Socks := []SocketProbeResult{
+		{Host: "127.0.0.1", Port: 8091, Service: "http", HttpServer: "Confluence/8.5.4", Banner: "Server: Confluence/8.5.4"},
+		{Host: "127.0.0.1", Port: 8092, Service: "http", HttpServer: "Confluence/8.5.5", Banner: "Server: Confluence/8.5.5"},
+		{Host: "127.0.0.1", Port: 56720, Service: "amqp", Version: "RabbitMQ 3.8.15", Banner: "RabbitMQ 3.8.15"},
+		{Host: "127.0.0.1", Port: 8093, Service: "http", HttpServer: "php memcached 1.6.0", Banner: "Server: php memcached 1.6.0"},
+		{Host: "127.0.0.1", Port: 8094, Service: "http", HttpServer: "makandra consul 1.15.0", Banner: "Server: makandra consul 1.15.0"},
+	}
+	repM01 := ResolveSocketResultsCpeBTreeGo(dbPath, "127.0.0.1", m01Socks, nil)
+	foundConf22527 := false
+	rabbitTotal := 0
+	for _, v := range repM01.Vulnerabilities {
+		if v.Port == 8093 {
+			if v.Vendor != "php" {
+				return false, fmt.Sprintf("php memcached 1.6.0 leaked non-php vendor %s: %+v", v.Vendor, v)
+			}
+			for _, c := range v.TopCVEs {
+				if c == "CVE-2023-46852" {
+					return false, "php:memcached leaked memcached:memcached daemon CVE-2023-46852"
+				}
+			}
+		}
+		if v.Port == 8094 && v.Vendor == "hashicorp" {
+			return false, fmt.Sprintf("makandra consul 1.15.0 leaked hashicorp:consul CVE: %+v", v)
+		}
+		if v.Port == 8091 {
+			for _, c := range v.TopCVEs {
+				if c == "CVE-2023-22527" {
+					foundConf22527 = true
+				}
+			}
+		}
+		if v.Port == 8092 {
+			for _, c := range v.TopCVEs {
+				if c == "CVE-2023-22527" {
+					return false, "patched Confluence 8.5.5 falsely matched CVE-2023-22527"
+				}
+			}
+		}
+		if v.Port == 56720 && v.Product == "rabbitmq" {
+			rabbitTotal = v.TotalMatchedCVEs
+		}
+	}
+	if !foundConf22527 || rabbitTotal < 10 {
+		return false, fmt.Sprintf("M-01 Confluence 22527=%v or RabbitMQ Bitnami union=%d failed", foundConf22527, rabbitTotal)
+	}
+
+	lnHttp, lErr := net.Listen("tcp", "127.0.0.1:0")
+	if lErr == nil {
+		srvMux := http.NewServeMux()
+		srvMux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-PAN-OS", "PAN-OS/10.2.7-h3")
+			http.Redirect(w, r, "/login", http.StatusFound)
+		})
+		srvMux.HandleFunc("/login", func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><body><script>window.grafanaBootData={"settings":{"buildInfo":{"version":"8.2.0"}}};</script>{"app":"Nacos","version":"2.1.0"}</body></html>`))
+		})
+		srvMux.HandleFunc("/xhost", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, "http://cross-origin.example.invalid/login", http.StatusFound)
+		})
+		httpSrv := &http.Server{Handler: srvMux}
+		go func() { _ = httpSrv.Serve(lnHttp) }()
+		pHttp := lnHttp.Addr().(*net.TCPAddr).Port
+		repLive := ResolveCpeAdvisoriesBTreeGo(
+			dbPath, "127.0.0.1", nil, []string{fmt.Sprintf("http://127.0.0.1:%d", pHttp)}, nil, "", 1500,
+		)
+		repCross := ResolveCpeAdvisoriesBTreeGo(
+			dbPath, "127.0.0.1", nil, []string{fmt.Sprintf("http://127.0.0.1:%d/xhost", pHttp)}, nil, "", 1500,
+		)
+		_ = httpSrv.Close()
+		if len(repCross.DetectedCPEs) != 0 {
+			return false, fmt.Sprintf("cross-origin 302 redirect leaked CPEs: %+v", repCross.DetectedCPEs)
+		}
+		gotGraf, gotNac, gotPan := false, false, false
+		for _, v := range repLive.Vulnerabilities {
+			if v.Product == "grafana" {
+				gotGraf = true
+			}
+			if v.Product == "nacos" {
+				gotNac = true
+			}
+			if v.Product == "pan-os" && v.TotalMatchedCVEs >= 5 {
+				gotPan = true
+			}
+		}
+		if !gotGraf || !gotNac || !gotPan {
+			return false, fmt.Sprintf("live 302/Nacos/PAN-OS resolution mismatch graf=%v nacos=%v panos=%v", gotGraf, gotNac, gotPan)
+		}
+	}
+
+	swRep := EvaluateInstalledSoftwareBTreeGo(dbPath, "wks-01", []InstalledSoftwareItemGo{
+		{DisplayName: "Foxit PDF Reader", DisplayVersion: "12.0.1", Publisher: "Foxit Software Inc."},
+		{DisplayName: "7-Zip 23.01 (x64)", DisplayVersion: "23.01", Publisher: "Igor Pavlov"},
+		{DisplayName: "Acme Chrome Theme Pack", DisplayVersion: "1.0.0", Publisher: "Acme Corp"},
+		{DisplayName: "Microsoft SQL Server Management Studio", DisplayVersion: "15.0.18424.0", Publisher: "Microsoft Corporation"},
+		{DisplayName: "Microsoft OLE DB Driver for SQL Server", DisplayVersion: "15.0.2000.5", Publisher: "Microsoft Corporation"},
+		{DisplayName: "Docker CLI", DisplayVersion: "4.10.0", Publisher: "Docker Inc."},
+		{DisplayName: "GitHub Desktop", DisplayVersion: "2.20.0", Publisher: "GitHub, Inc."},
+		{DisplayName: "Python 3.11 (Microsoft Store)", DisplayVersion: "3.11.9", Publisher: "Microsoft Corporation"},
+	})
+	if len(swRep.Vulnerabilities) != 2 {
+		return false, fmt.Sprintf("M-02 Pure-Go Software LSC expected 2 TPs & 0 decoy FPs, got %d (%+v)", len(swRep.Vulnerabilities), swRep.Vulnerabilities)
+	}
+
 	return true, fmt.Sprintf(
-		"idx_cve_cpe23 4096-rowid B-Tree (GitLab 17.3.5 + FortiOS train + OpenSSH 9.8/p1 + UTF8 + IPv6 + LSC=%d) verified",
-		repLsc.SuppressedByLSC,
+		"idx_cve_cpe23 4096-rowid B-Tree (Confluence 22527 + 302/login + Nacos + PAN-OS/Bitnami + SwLSC=%d + LSC=%d) verified",
+		len(swRep.Vulnerabilities), repLsc.SuppressedByLSC,
 	)
 }

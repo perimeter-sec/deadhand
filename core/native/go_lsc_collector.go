@@ -27,9 +27,11 @@ type LocalLscSnapshot struct {
 	PackageCount     int      `json:"package_count"`
 	ShadowWorldRead  bool     `json:"shadow_world_read"`
 	PasswdWorldWrite bool     `json:"passwd_world_write"`
-	DockerSockOpen   bool                      `json:"docker_sock_open"`
-	RiskySuidBins    []string                  `json:"risky_suid_bins,omitempty"`
-	InstalledApps    []InstalledSoftwareItemGo `json:"installed_apps,omitempty"`
+	DockerSockOpen       bool                        `json:"docker_sock_open"`
+	RiskySuidBins        []string                    `json:"risky_suid_bins,omitempty"`
+	InstalledApps        []InstalledSoftwareItemGo   `json:"installed_apps,omitempty"`
+	ResolvedSoftwareCPEs []DetectedCpeProductGo      `json:"resolved_software_cpes,omitempty"`
+	SoftwareCpeFindings  []CpeServiceVulnerabilityGo `json:"software_cpe_findings,omitempty"`
 }
 
 func extractPlistKeyStringLscGo(xmlText string, keyName string) string {
@@ -1196,6 +1198,11 @@ func CollectLocalLscSnapshotGo(rootPrefix string) LocalLscSnapshot {
 				snap.RiskySuidBins = append(snap.RiskySuidBins, filepath.Join(binDir, ent.Name()))
 			}
 		}
+	}
+	if len(snap.InstalledApps) > 0 {
+		swRep := EvaluateInstalledSoftwareBTreeGo("", "localhost", snap.InstalledApps)
+		snap.ResolvedSoftwareCPEs = swRep.DetectedCPEs
+		snap.SoftwareCpeFindings = swRep.Vulnerabilities
 	}
 	return snap
 }

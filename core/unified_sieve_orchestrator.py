@@ -40,6 +40,7 @@ from core.native_bridge import (
     fast_rust_evaluate_installed_software_cpe,
     fast_rust_fingerprint_os_and_device,
     fast_rust_match_distro_lsc_batch,
+    persist_go_cpe_advisories_to_db,
 )
 from core.nvt_declarative_engine import run_declarative_nvt_catalog
 from core.plugin_sdk import load_declarative_sast_rules
@@ -559,23 +560,33 @@ def run_unified_sieve_audit(
                         "open_ports": ports,
                     }])
             if host_only and ports:
-                demux = fast_go_classify_sockets(host_only, ports, disp_host=host_only, proxy_url=eff_proxy, timeout_ms=1800)
-                for sv in (demux.get("services") or []):
+                p_specs = [(int(p), int(p)) for p in ports if int(p) > 0]
+                demux = (
+                    fast_go_classify_sockets(host_only, host_only, p_specs, timeout_ms=1800, proxy_url=eff_proxy)
+                    or {}
+                )
+                for sv in (demux.get("classified_services") or demux.get("services") or []):
                     db.upsert_port(
                         pid, host_only, int(sv.get("port") or 0), "tcp",
                         service=str(sv.get("protocol") or ""), version=str(sv.get("version") or ""),
                         banner=str(sv.get("banner") or ""), source="deadhand_demux",
                     )
-                for sf in (demux.get("findings") or []):
+                for sf in (demux.get("results") or demux.get("findings") or []):
+                    if not isinstance(sf, dict) or ("has_finding" in sf and not sf.get("has_finding")):
+                        continue
                     findings_written += _persist_non_info_finding(
                         db, pid, agent="DEADHAND-Protocol",
                         title=str(sf.get("title") or ""), category=str(sf.get("category") or "Network Protocol Posture"),
                         severity=str(sf.get("severity") or "High"), cvss=float(sf.get("cvss") or 7.5),
                         cwe=str(sf.get("cwe") or "CWE-306"), owasp="A05:2021",
-                        asset=f"{host_only}:{sf.get('port', 0)}", evidence=str(sf.get("evidence") or ""),
+                        asset=str(sf.get("asset") or f"{host_only}:{sf.get('port', 0)}"),
+                        evidence=str(sf.get("evidence") or ""),
                         root_cause="Tarmoq xizmati xavfsiz konfiguratsiya talablariga javob bermaydi.",
-                        remediation=str(sf.get("remediation") or ""), qod=int(sf.get("qod") or 95),
+                        remediation=str(sf.get("remediation") or ""), qod=int(sf.get("qod") or sf.get("confidence") or 95),
                     )
+                findings_written += persist_go_cpe_advisories_to_db(
+                    db, pid, demux.get("cpe_advisories") or [], auto_skip_port_curated=True, sg_wp=scope_g,
+                )
                 perim_ran_live = True
             if not it.get("skip_live_probe") and raw_t and host_only != "sieve.local":
                 rcn = _get_recon()

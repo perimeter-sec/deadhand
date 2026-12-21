@@ -1788,7 +1788,16 @@ _CLEANROOM_SOFTWARE_CPE_ALIASES: tuple[tuple[str, str, str, str, str, str, str, 
     ("parallels_desktop", "parallels", "parallels desktop", "toolbox", "com.parallels.desktop.console", "parallels", "parallels_desktop", "macos"),
     ("proxmox_ve", "proxmox", "proxmox virtual environment|pve-manager", "", "com.proxmox.ve", "proxmox", "virtual_environment", "hypervisor"),
     ("qemu_hypervisor", "qemu", "qemu", "guest-agent", "org.qemu", "qemu", "qemu", "windows,macos,linux"),
-    ("ms_sql_server", "microsoft", "sql server", "management studio|odbc|oledb|native client|compact|clr types", "", "microsoft", "sql_server", "windows,linux"),
+    (
+        "ms_sql_server",
+        "microsoft",
+        "sql server",
+        "management studio|odbc|oledb|ole db|driver|native client|compact|clr types|setup|localdb|data tools|dacfx|transact-sql|language service",
+        "",
+        "microsoft",
+        "sql_server",
+        "windows,linux",
+    ),
     ("dbeaver_db", "dbeaver", "dbeaver", "", "org.jkiss.dbeaver", "dbeaver", "dbeaver", "windows,macos,linux"),
     ("ms_exchange", "microsoft", "exchange server", "management", "", "microsoft", "exchange_server", "windows"),
     ("ms_sharepoint", "microsoft", "sharepoint server", "designer", "", "microsoft", "sharepoint_server", "windows"),
@@ -2033,22 +2042,219 @@ _CLEANROOM_12OS_AND_SW_BASELINE_CVES: tuple[tuple[str, str, str, str, str, float
     ("CVE-2024-1709", "connectwise", "screenconnect", "0.0.0", "23.9.8", 10.0, "Critical", "CWE-287", 1, "ConnectWise ScreenConnect SetupWizard Auth Bypass (CISA KEV)"),
     ("CVE-2024-40711", "veeam", "backup_and_replication", "12.0.0", "12.2.0.334", 9.8, "Critical", "CWE-502", 1, "Veeam Backup & Replication Unauthenticated Deserialization RCE (CISA KEV)"),
     ("CVE-2024-29510", "artifex", "ghostscript", "0.0.0", "10.03.1", 8.8, "High", "CWE-94", 1, "Artifex Ghostscript PostScript Format String Sandbox Escape (CISA KEV)"),
+    ("CVE-2023-29921", "alibaba", "nacos", "2.0.0", "2.2.3", 9.8, "Critical", "CWE-287", 0, "Alibaba Nacos Default JWT Secret Authentication Bypass"),
+    ("CVE-2023-39106", "alibaba", "nacos", "2.0.0", "2.2.3", 9.8, "Critical", "CWE-502", 0, "Alibaba Nacos JRaft Hessian Deserialization Vulnerability"),
+    ("CVE-2024-0012", "paloaltonetworks", "pan-os", "10.2.0", "10.2.12", 9.8, "Critical", "CWE-287", 1, "Palo Alto Networks PAN-OS Management Web Interface Auth Bypass (CISA KEV)"),
+    ("CVE-2024-9474", "paloaltonetworks", "pan-os", "10.2.0", "10.2.12", 7.2, "High", "CWE-78", 1, "Palo Alto Networks PAN-OS Management Web Interface Privilege Escalation (CISA KEV)"),
 )
+
+
+_AUTO_SW_CPE_EXCLUDED_SUBSTRINGS: tuple[str, ...] = (
+    "multiple_products", "unspecified", "unknown", "firmware", "plugin", "plugins",
+    "addon", "add-on", "extension", "extensions", "theme", "themes", "skin", "widget",
+    "connector", "odbc", "oledb", "jdbc", "driver", "drivers", "helper", "updater",
+    "elevation", "crashpad", "webview2", "sdk", "for_wordpress", "for_joomla",
+    "for_drupal", "for_jira", "for_confluence", "for_magento", "for_chrome",
+    "for_firefox", "_for_", "management_studio", "ssms", "clr_types", "native_client",
+)
+
+_AUTO_SW_BARE_SUBCOMPONENT_WORDS: frozenset[str] = frozenset({
+    "server", "client", "agent", "desktop", "helper", "updater", "installer", "driver",
+    "plugin", "theme", "sdk", "cli", "app", "web", "cloud", "core", "base", "tools",
+    "tool", "viewer", "player", "reader", "editor", "studio", "manager", "service",
+    "console", "gateway", "proxy", "router", "switch", "common", "runtime",
+})
+
+_AUTO_SW_VENDOR_SYNONYMS: dict[str, str] = {
+    "paloaltonetworks": "palo alto|paloaltonetworks|palo alto networks",
+    "palo_alto_networks": "palo alto|paloaltonetworks|palo alto networks",
+    "foxitsoftware": "foxit|foxit software|foxitsoftware",
+    "foxit": "foxit|foxit software|foxitsoftware",
+    "7-zip": "7-zip|igor pavlov",
+    "rarlab": "rarlab|win.rar|alexander roshal",
+    "f5": "f5|f5 networks|nginx",
+    "redhat": "red hat|redhat",
+    "linuxfoundation": "linux foundation|linuxfoundation|cncf",
+    "ivanti": "ivanti|pulse secure|mobileiron",
+    "pulsesecure": "pulse secure|pulsesecure|ivanti",
+    "vmware": "vmware|broadcom",
+    "symantec": "symantec|broadcom",
+    "mcafee": "mcafee|trellix",
+    "trendmicro": "trend micro|trendmicro",
+    "hp": "hp|hewlett-packard",
+    "hpe": "hpe|hewlett packard enterprise",
+    "zohocorp": "zoho|zohocorp|manageengine",
+    "manageengine": "manageengine|zoho|zohocorp",
+    "progress": "progress|telerik|ipswitch",
+    "check_point": "check point|checkpoint",
+    "checkpoint": "check point|checkpoint",
+    "fortinet": "fortinet",
+    "citrix": "citrix|cloud software group",
+    "solarwinds": "solarwinds",
+    "sonicwall": "sonicwall",
+    "veeam": "veeam",
+    "splunk": "splunk|cisco",
+}
+
+_DEFAULT_AUTO_SW_EXCLUDES = (
+    "helper|updater|plugin|extension|theme|skin|sdk|odbc|oledb|ole db|jdbc|driver|"
+    "elevation|crashpad|webview2|management studio|redistributable|cli|language pack|help pack"
+)
+
+_AUTO_SW_PLUGIN_ECOSYSTEM_VENDORS: frozenset[str] = frozenset({
+    "jenkins", "wordpress", "drupal", "joomla", "moodle", "prestashop", "magento",
+    "typo3", "mediawiki", "nextcloud", "owncloud", "elgg", "roundcube", "redmine",
+    "grafana_plugins",
+})
+
+_AUTO_SW_BLOCKED_VP_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("docker", "docker"),
+    ("docker", "cli"),
+    ("github", "github"),
+    ("github", "enterprise_server"),
+    ("github", "runner"),
+    ("microsoft", "python"),
+    ("microsoft", "jupyter"),
+    ("microsoft", "go"),
+    ("microsoft", "java"),
+    ("microsoft", "rust"),
+    ("microsoft", "docker"),
+    ("microsoft", "kubernetes"),
+    ("microsoft", "git"),
+    ("microsoft", "c_c++"),
+    ("microsoft", "cpptools"),
+    ("microsoft", "prettier"),
+    ("microsoft", "eslint"),
+})
+
+
+def _compile_deterministic_nvd_software_aliases(
+    conn: sqlite3.Connection,
+    curated_vp: set[tuple[str, str]],
+    curated_aids: set[str],
+    max_auto: int = 2500,
+) -> list[tuple[str, str, str, str, str, str, str, str, str, str]]:
+    out: list[tuple[str, str, str, str, str, str, str, str, str, str]] = []
+    seen_vp = set(curated_vp)
+    seen_aid = set(curated_aids)
+    q = (
+        "SELECT lower(vendor), lower(product), cpe23, COUNT(*) AS cnt, MAX(is_kev) AS kev "
+        "FROM cve_advisories "
+        "WHERE cpe23 LIKE 'cpe:2.3:a:%' "
+        "AND max_ver != '*' AND max_ver != '' "
+        "AND max_ver NOT GLOB '[12][0-9][0-9][0-9]-[01][0-9]-[0-3][0-9]*' "
+        "AND lower(vendor) NOT IN ("
+        "'npm','pypi','go','maven','packagist','rubygems','crates.io','nuget',"
+        "'pub','hex','linux','wolfi','chainguard','github actions','bitnami'"
+        ") "
+        "AND vendor NOT LIKE '%:%' "
+        "GROUP BY lower(vendor), lower(product) "
+        "HAVING cnt >= 2 OR kev = 1 "
+        "ORDER BY kev DESC, MAX(cvss) DESC, cnt DESC"
+    )
+    with contextlib.suppress(Exception):
+        for _v_low, _p_low, cpe_raw, cnt, kev in conn.execute(q):
+            segs = str(cpe_raw or "").strip().lower().split(":")
+            if len(segs) < 5 or segs[0] != "cpe" or segs[1] != "2.3":
+                continue
+            cv = _clean_cpe_slug(segs[3])
+            cp = _clean_cpe_slug(segs[4])
+            if not cv or not cp or (cv, cp) in seen_vp:
+                continue
+            if cp.startswith("lib") or any(sub in cp for sub in _AUTO_SW_CPE_EXCLUDED_SUBSTRINGS):
+                continue
+            if (cv, cp) in _AUTO_SW_BLOCKED_VP_PAIRS:
+                continue
+            if cv in _AUTO_SW_PLUGIN_ECOSYSTEM_VENDORS and cp != cv:
+                continue
+            if cv == "microsoft" and (
+                "management_studio" in cp or "ssms" in cp or "sql_server" in cp
+                or "visual_c++" in cp or "redistributable" in cp
+            ):
+                continue
+            if cv.endswith("_project") and not (int(kev or 0) == 1 or int(cnt or 0) >= 8):
+                continue
+            v_base = re.sub(r"_project$", "", cv).replace("_", " ").strip()
+            p_human = cp.replace("_", " ").strip()
+            if len(v_base) < 2 or len(p_human) < 3:
+                continue
+            if p_human in _AUTO_SW_BARE_SUBCOMPONENT_WORDS and v_base == p_human:
+                continue
+            v_syn = _AUTO_SW_VENDOR_SYNONYMS.get(cv, "")
+            v_parts: list[str] = []
+            for cand_v in ([ *(v_syn.split("|") if v_syn else []), v_base, cv.replace("_", "-") ]):
+                cv_t = cand_v.strip().lower()
+                if len(cv_t) >= 2 and cv_t not in v_parts:
+                    v_parts.append(cv_t)
+            if not v_parts:
+                continue
+            p_words = p_human.split()
+            all_generic_p = all(w in _GENERIC_CPE_SKIP_TOKENS for w in p_words)
+            p_parts: list[str] = []
+            if len(p_words) == 1 and (
+                len(p_human) < 5
+                or p_human in _GENERIC_CPE_SKIP_TOKENS
+                or p_human in _AUTO_SW_BARE_SUBCOMPONENT_WORDS
+            ):
+                if v_base == p_human or p_human in _AUTO_SW_BARE_SUBCOMPONENT_WORDS:
+                    continue
+                p_parts.append(f"{v_base} {p_human}")
+            elif all_generic_p:
+                if v_base == p_human:
+                    continue
+                p_parts.append(f"{v_base} {p_human}")
+            else:
+                if v_base != p_human and not p_human.startswith(f"{v_base} "):
+                    p_parts.append(f"{v_base} {p_human}")
+                p_parts.append(p_human)
+                hy_p = cp.replace("_", "-").strip()
+                if hy_p != p_human and len(hy_p) >= 5 and hy_p not in p_parts:
+                    p_parts.append(hy_p)
+            if not p_parts:
+                continue
+            aid_base = f"nvd_{cv}_{cp}"[:64]
+            aid = aid_base
+            suffix_n = 2
+            while aid in seen_aid:
+                aid = f"{aid_base[:58]}_{suffix_n}"
+                suffix_n += 1
+            seen_aid.add(aid)
+            seen_vp.add((cv, cp))
+            v_dns = re.sub(r"[^a-z0-9\-]", "", cv.replace("_", "-")).strip("-")
+            p_dns = re.sub(r"[^a-z0-9\-]", "", cp.replace("_", "-")).strip("-")
+            b_pfx = f"com.{v_dns}.{p_dns}" if (v_dns and p_dns and len(p_dns) >= 4) else ""
+            ex_toks_auto = _DEFAULT_AUTO_SW_EXCLUDES
+            if cv == cp:
+                ex_toks_auto = f"{_DEFAULT_AUTO_SW_EXCLUDES}|desktop|client|agent|runner|viewer|workbench|compass|insight"
+            out.append((
+                aid,
+                "|".join(v_parts)[:180],
+                "|".join(p_parts)[:180],
+                ex_toks_auto,
+                b_pfx,
+                cv,
+                cp,
+                f"cpe:2.3:a:{cv}:{cp}:*:*:*:*:*:*:*:*",
+                "windows,macos,linux",
+                "US-Gov-Public-Domain",
+            ))
+            if len(out) >= max_auto:
+                break
+    return out
 
 
 def _seed_12os_and_software_aliases_tables(conn: sqlite3.Connection) -> tuple[int, int]:
     conn.execute("DELETE FROM software_cpe_aliases")
-    alias_tuples = [
-        (
+    alias_tuples: list[tuple[str, str, str, str, str, str, str, str, str, str]] = []
+    curated_vp: set[tuple[str, str]] = set()
+    curated_aids: set[str] = set()
+    for (aid, v_toks, p_toks, ex_toks, b_pfxs, cv, cp, os_sc) in _CLEANROOM_SOFTWARE_CPE_ALIASES:
+        curated_vp.add((cv.lower(), cp.lower()))
+        curated_aids.add(aid)
+        alias_tuples.append((
             aid, v_toks, p_toks, ex_toks, b_pfxs, cv, cp,
             f"cpe:2.3:a:{cv}:{cp}:*:*:*:*:*:*:*:*", os_sc, "DEADHAND-Clean-Room",
-        )
-        for (aid, v_toks, p_toks, ex_toks, b_pfxs, cv, cp, os_sc) in _CLEANROOM_SOFTWARE_CPE_ALIASES
-    ]
-    conn.executemany(
-        "INSERT OR REPLACE INTO software_cpe_aliases VALUES (?,?,?,?,?,?,?,?,?,?)",
-        alias_tuples,
-    )
+        ))
     conn.executemany(
         "DELETE FROM cve_advisories WHERE cve_id=? AND vendor=? AND product=? AND min_ver=? AND max_ver=?",
         [
@@ -2057,6 +2263,10 @@ def _seed_12os_and_software_aliases_tables(conn: sqlite3.Connection) -> tuple[in
             ("CVE-2024-9264", "grafana", "grafana", "11.0.0", "11.2.2"),
             ("CVE-2024-4577", "php", "php", "8.1.0", "8.2.20"),
         ],
+    )
+    conn.execute(
+        "DELETE FROM cve_advisories WHERE remediation LIKE 'Upgrade %:% to >= %' "
+        "AND product IN ('pan-os','fortios','ios_xe','junos')"
     )
     adv_tuples: list[tuple[Any, ...]] = []
     for (cid, vend, prod, min_v, max_v, cvss, sev, cwe, is_kev, summ) in _CLEANROOM_12OS_AND_SW_BASELINE_CVES:
@@ -2072,7 +2282,60 @@ def _seed_12os_and_software_aliases_tables(conn: sqlite3.Connection) -> tuple[in
             min_v, max_v, cvss, sev, _normalize_triad_cwe(cwe), is_kev, "Unknown", 0.65 if is_kev else 0.15,
             summ, f"Upgrade {prod} ({vend}) to >= {max_v}", "US-Gov-Public-Domain",
         ))
+    _netos_cpe_map = {
+        "panos": ("o", "paloaltonetworks", "pan-os"),
+        "fortios": ("o", "fortinet", "fortios"),
+        "iosxe": ("o", "cisco", "ios_xe"),
+        "junos": ("o", "juniper", "junos"),
+    }
+    existing_bounded_netos: set[tuple[str, str, str]] = {
+        (str(t[0]).upper(), str(t[1]).lower(), str(t[2]).lower()) for t in adv_tuples
+    }
+    with contextlib.suppress(Exception):
+        for ex_cid, ex_v, ex_p in conn.execute(
+            "SELECT upper(cve_id), lower(vendor), lower(product) FROM cve_advisories "
+            "WHERE product IN ('pan-os','fortios','ios_xe','junos') AND max_ver != '*' AND max_ver != ''"
+        ):
+            existing_bounded_netos.add((str(ex_cid), str(ex_v), str(ex_p)))
+        for n_cid, _n_v, n_fam, n_min, n_fix, n_cvss, n_cwe, n_kev, n_sum, n_spdx in conn.execute(
+            "SELECT cve_id, vendor, os_family, min_ver, fixed_ver, cvss, cwe, is_kev, summary, spdx_license "
+            "FROM netos_psirt_lsc WHERE fixed_ver != '*' AND fixed_ver != ''"
+        ):
+            mapped_no = _netos_cpe_map.get(str(n_fam or "").strip().lower())
+            if not mapped_no:
+                continue
+            pt_n, cv_n, cp_n = mapped_no
+            cid_up = str(n_cid).strip().upper()
+            if (cid_up, cv_n, cp_n) in existing_bounded_netos:
+                continue
+            cv_f = float(n_cvss or 7.5)
+            sev_n = "Critical" if cv_f >= 9.0 else ("High" if cv_f >= 7.0 else ("Medium" if cv_f >= 4.0 else "Low"))
+            sp_n = str(n_spdx or "US-Gov-Public-Domain")
+            if sp_n not in APPROVED_SPDX_LICENSES:
+                sp_n = "US-Gov-Public-Domain"
+            adv_tuples.append((
+                str(n_cid).strip().upper(),
+                cv_n,
+                cp_n,
+                f"cpe:2.3:{pt_n}:{cv_n}:{cp_n}:*:*:*:*:*:*:*:*",
+                str(n_min or "*"),
+                str(n_fix),
+                cv_f,
+                sev_n,
+                _normalize_triad_cwe(str(n_cwe or "CWE-1104")),
+                int(n_kev or 0),
+                "Unknown",
+                0.75 if int(n_kev or 0) else 0.15,
+                str(n_sum or n_cid)[:280],
+                f"Upgrade {cv_n}:{cp_n} to >= {n_fix}",
+                sp_n,
+            ))
     conn.executemany("INSERT OR IGNORE INTO cve_advisories VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", adv_tuples)
+    alias_tuples.extend(_compile_deterministic_nvd_software_aliases(conn, curated_vp, curated_aids, max_auto=2500))
+    conn.executemany(
+        "INSERT OR REPLACE INTO software_cpe_aliases VALUES (?,?,?,?,?,?,?,?,?,?)",
+        alias_tuples,
+    )
     sw_cnt = int(conn.execute("SELECT COUNT(*) FROM software_cpe_aliases").fetchone()[0])
     return sw_cnt, len(adv_tuples)
 
@@ -2085,9 +2348,44 @@ def _refresh_12os_and_software_aliases_if_empty() -> None:
         with _ro_intel_db_conn(INTEL_DB_PATH) as rconn:
             sw_cnt = int(rconn.execute("SELECT COUNT(*) FROM software_cpe_aliases").fetchone()[0])
             has_ssms_fp = int(rconn.execute("SELECT COUNT(*) FROM software_cpe_aliases WHERE alias_id = 'ms_ssms'").fetchone()[0])
-            has_coarse_jk = int(rconn.execute("SELECT COUNT(*) FROM cve_advisories WHERE cve_id = 'CVE-2024-23897' AND min_ver = '0.0.0' AND max_ver = '2.442'").fetchone()[0])
+            has_coarse_jk = int(
+                rconn.execute(
+                    "SELECT COUNT(*) FROM cve_advisories WHERE cve_id = 'CVE-2024-23897' AND min_ver = '0.0.0' AND max_ver = '2.442'"
+                ).fetchone()[0]
+            )
             suse_cnt = int(rconn.execute("SELECT COUNT(*) FROM distro_lsc_advisories WHERE distro_ecosystem LIKE 'SUSE:%'").fetchone()[0])
-            if sw_cnt >= 120 and suse_cnt >= 10 and has_ssms_fp == 0 and has_coarse_jk == 0:
+            nacos_upd = int(
+                rconn.execute(
+                    "SELECT COUNT(*) FROM tech_fingerprints WHERE cpe23 LIKE 'cpe:2.3:a:alibaba:nacos:%' AND pattern LIKE '%(?is)%version%'"
+                ).fetchone()[0]
+            )
+            nacos_2x_cves = int(
+                rconn.execute(
+                    "SELECT COUNT(*) FROM cve_advisories WHERE vendor = 'alibaba' AND product = 'nacos' AND cve_id = 'CVE-2023-29921'"
+                ).fetchone()[0]
+            )
+            has_noisy_auto = int(
+                rconn.execute(
+                    "SELECT COUNT(*) FROM software_cpe_aliases "
+                    "WHERE alias_id IN ('nvd_docker_docker','nvd_github_github','nvd_microsoft_python') "
+                    "OR (cpe_vendor = 'jenkins' AND cpe_product != 'jenkins')"
+                ).fetchone()[0]
+            )
+            has_dup_pan3400 = int(
+                rconn.execute(
+                    "SELECT COUNT(*) FROM cve_advisories WHERE cve_id = 'CVE-2024-3400' AND max_ver = '11.0.6'"
+                ).fetchone()[0]
+            )
+            if (
+                sw_cnt >= 2200
+                and suse_cnt >= 10
+                and has_ssms_fp == 0
+                and has_coarse_jk == 0
+                and nacos_upd >= 1
+                and nacos_2x_cves >= 1
+                and has_noisy_auto == 0
+                and has_dup_pan3400 == 0
+            ):
                 return
     except Exception:
         pass
@@ -2098,14 +2396,42 @@ def _refresh_12os_and_software_aliases_if_empty() -> None:
         conn = sqlite3.connect(str(INTEL_DB_PATH))
         try:
             _init_intel_schema(conn)
+            conn.execute("DELETE FROM tech_fingerprints")
+            conn.executemany(
+                "INSERT OR REPLACE INTO tech_fingerprints VALUES (?,?,?,?,?)",
+                [(t["name"], t["category"], t["source"], t["pattern"], t["cpe23"]) for t in CLEANROOM_TECH_SIGNATURES],
+            )
             sw_tot, _ = _seed_12os_and_software_aliases_tables(conn)
             d_tot = int(conn.execute("SELECT COUNT(*) FROM distro_lsc_advisories").fetchone()[0])
+            tf_tot = int(conn.execute("SELECT COUNT(*) FROM tech_fingerprints").fetchone()[0])
             bts = int(time.time())
             conn.executemany(
                 "INSERT OR REPLACE INTO dataset_manifest VALUES (?,?,?,?,?,?)",
                 [
-                    ("software_cpe_aliases", "DEADHAND-Clean-Room", "Dual Vendor+Product 3rd-Party Installed Software -> CPE 2.3 Alias Registry", sw_tot, hashlib.sha256(str(sw_tot).encode()).hexdigest(), bts),
-                    ("distro_lsc_advisories", "CC-BY-4.0", "12-OS Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/RHEL/SUSE/Oracle/Amazon/Wolfi/FreeBSD/macOS)", max(1, d_tot), hashlib.sha256(str(d_tot).encode()).hexdigest(), bts),
+                    (
+                        "software_cpe_aliases",
+                        "DEADHAND-Clean-Room",
+                        "Dual Vendor+Product 3rd-Party Installed Software -> CPE 2.3 Alias Registry",
+                        sw_tot,
+                        hashlib.sha256(str(sw_tot).encode()).hexdigest(),
+                        bts,
+                    ),
+                    (
+                        "distro_lsc_advisories",
+                        "CC-BY-4.0",
+                        "12-OS Multi-Distro Notus LSC B-Tree (Debian/Ubuntu/Alpine/Alma/Rocky/RHEL/SUSE/Oracle/Amazon/Wolfi/FreeBSD/macOS)",
+                        max(1, d_tot),
+                        hashlib.sha256(str(d_tot).encode()).hexdigest(),
+                        bts,
+                    ),
+                    (
+                        "tech_fingerprints",
+                        "DEADHAND-Clean-Room",
+                        "DEADHAND Clean-Room HTTP/DOM CPE 2.3 Signatures",
+                        tf_tot,
+                        hashlib.sha256(str(tf_tot).encode()).hexdigest(),
+                        bts,
+                    ),
                 ],
             )
             _finalize_intel_db_delete_mode(conn)
@@ -2235,6 +2561,15 @@ def _seed_protocol_cpe_extractors_table(conn: sqlite3.Connection) -> int:
         _add_ext("lsc-software", "display_name", tok_s, "a", cv, cp, "DEADHAND-Clean-Room")
 
     with contextlib.suppress(Exception):
+        for cv_db, cp_db, spdx_db in conn.execute("SELECT cpe_vendor, cpe_product, spdx_license FROM software_cpe_aliases"):
+            cv_s, cp_s = str(cv_db or ""), str(cp_db or "")
+            tok_s = cp_s.replace("_", " ").strip() if cv_s == cp_s else f"{cv_s} {cp_s}".replace("_", " ").strip()
+            sp_s = str(spdx_db or "US-Gov-Public-Domain")
+            if sp_s not in APPROVED_SPDX_LICENSES:
+                sp_s = "US-Gov-Public-Domain"
+            _add_ext("lsc-software", "display_name", tok_s, "a", cv_s, cp_s, sp_s)
+
+    with contextlib.suppress(Exception):
         for vnd, os_fam in conn.execute("SELECT DISTINCT vendor, os_family FROM netos_psirt_lsc"):
             _add_ext("netos", "banner", f"{vnd} {os_fam}".replace("_", " "), "o", str(vnd), str(os_fam), "US-Gov-Public-Domain")
 
@@ -2277,7 +2612,7 @@ def _seed_protocol_cpe_extractors_table(conn: sqlite3.Connection) -> int:
             if spdx_clean not in APPROVED_SPDX_LICENSES:
                 spdx_clean = "US-Gov-Public-Domain"
             _add_ext("service-banner", "versioned_banner", mtok, pt_c, cv_c, cp_c, spdx_clean)
-            if len(rows) >= 5600:
+            if len(rows) >= 6400:
                 break
 
     if rows:
@@ -2301,7 +2636,7 @@ def _refresh_protocol_cpe_extractors_if_empty() -> None:
                     "WHERE protocol = 'service-banner' AND match_token IN ('actions','connect','express','account','request','session')"
                 ).fetchone()[0]
             )
-            if cnt >= 5000 and stale_generic == 0:
+            if cnt >= 6000 and stale_generic == 0:
                 return
     except Exception:
         pass
@@ -3555,13 +3890,145 @@ def query_defensive_mit_nvts_for_kb(
     return rules
 
 
+_SW_ALIAS_CACHE_LOCK = threading.Lock()
+_SW_ALIAS_MEM_CACHE: tuple[tuple[str, int, int, int], list[dict[str, Any]]] | None = None
+
+_SW_MULTI_VENDOR_ALIAS_GROUPS_PY: tuple[tuple[tuple[str, str], ...], ...] = (
+    (("foxit", "pdf_reader"), ("foxit", "pdf_editor"), ("foxit", "reader"), ("foxitsoftware", "foxit_reader"), ("foxitsoftware", "pdf_reader"), ("foxitsoftware", "reader"), ("foxitsoftware", "phantompdf")),
+    (("adobe", "acrobat_reader_dc"), ("adobe", "acrobat_dc"), ("adobe", "acrobat_reader"), ("adobe", "acrobat"), ("adobe", "acrobat_and_reader")),
+    (("vmware", "rabbitmq"), ("pivotal_software", "rabbitmq"), ("pivotal", "rabbitmq"), ("rabbitmq", "rabbitmq"), ("rabbitmq", "rabbitmq-server")),
+    (("f5", "nginx"), ("nginx", "nginx"), ("igor_sysoev", "nginx")),
+    (("atlassian", "confluence_data_center"), ("atlassian", "confluence_server"), ("atlassian", "confluence"), ("atlassian", "confluence_data_center_and_server"), ("atlassian", "confluence_server_and_data_center")),
+    (("atlassian", "jira_server"), ("atlassian", "jira_data_center"), ("atlassian", "jira"), ("atlassian", "jira_software_data_center")),
+    (("paloaltonetworks", "pan-os"), ("palo_alto_networks", "pan-os"), ("palo alto networks", "pan-os")),
+    (("redhat", "keycloak"), ("keycloak", "keycloak"), ("jboss", "keycloak")),
+    (("linuxfoundation", "harbor"), ("vmware", "harbor"), ("goharbor", "harbor")),
+    (("gitlab", "gitlab"), ("gitlab", "gitlab_enterprise"), ("gitlab", "gitlab_community_edition"), ("gitlab", "gitlab_enterprise_edition")),
+    (("ivanti", "connect_secure"), ("ivanti", "pulse_connect_secure"), ("pulsesecure", "pulse_connect_secure")),
+    (("citrix", "application_delivery_controller"), ("citrix", "netscaler"), ("citrix", "netscaler_adc"), ("citrix", "netscaler_gateway")),
+    (("alibaba", "nacos"), ("nacos", "nacos")),
+    (("7-zip", "7-zip"), ("igor_pavlov", "7-zip")),
+    (("rarlab", "winrar"), ("win.rar", "winrar")),
+    (("videolan", "vlc_media_player"), ("videolan", "vlc")),
+    (("vmware", "esxi"), ("broadcom", "esxi")),
+    (("vmware", "vcenter_server"), ("broadcom", "vcenter_server")),
+    (("vmware", "workstation"), ("broadcom", "vmware_workstation")),
+    (("sonatype", "nexus_repository_manager"), ("sonatype", "nexus")),
+    (("elastic", "elasticsearch"), ("elasticsearch", "elasticsearch")),
+    (("elastic", "kibana"), ("elasticsearch", "kibana")),
+    (("elastic", "logstash"), ("elasticsearch", "logstash")),
+    (("grafana", "grafana"), ("grafana", "grafana_enterprise")),
+    (("hashicorp", "vault"), ("hashicorp", "vault_enterprise")),
+    (("hashicorp", "consul"), ("hashicorp", "consul_enterprise")),
+    (("redis", "redis"), ("redislabs", "redis")),
+    (("mariadb", "mariadb"), ("mariadb", "mariadb_server")),
+    (("oracle", "mysql"), ("mysql", "mysql")),
+)
+
+_BITNAMI_UPSTREAM_MAP_PY: dict[tuple[str, str], tuple[str, ...]] = {
+    ("vmware", "rabbitmq"): ("rabbitmq",),
+    ("f5", "nginx"): ("nginx",),
+    ("apache", "http_server"): ("apache",),
+    ("apache", "tomcat"): ("tomcat",),
+    ("apache", "activemq"): ("activemq",),
+    ("apache", "kafka"): ("kafka",),
+    ("redhat", "keycloak"): ("keycloak",),
+    ("linuxfoundation", "harbor"): ("harbor",),
+    ("grafana", "grafana"): ("grafana",),
+    ("prometheus", "prometheus"): ("prometheus",),
+    ("gitlab", "gitlab"): ("gitlab",),
+    ("jenkins", "jenkins"): ("jenkins",),
+    ("hashicorp", "vault"): ("vault",),
+    ("hashicorp", "consul"): ("consul",),
+    ("redis", "redis"): ("redis",),
+    ("postgresql", "postgresql"): ("postgresql",),
+    ("mariadb", "mariadb"): ("mariadb",),
+    ("oracle", "mysql"): ("mysql",),
+    ("mongodb", "mongodb"): ("mongodb",),
+    ("elastic", "elasticsearch"): ("elasticsearch",),
+    ("elastic", "kibana"): ("kibana",),
+    ("elastic", "logstash"): ("logstash",),
+    ("sonatype", "nexus_repository_manager"): ("sonatype-nexus",),
+    ("sonarsource", "sonarqube"): ("sonarqube",),
+}
+
+
+def _load_cached_software_cpe_aliases(db_pf: Path) -> list[dict[str, Any]]:
+    global _SW_ALIAS_MEM_CACHE
+    try:
+        st = db_pf.stat()
+    except OSError:
+        return []
+    key = (str(db_pf), int(st.st_mtime_ns), int(st.st_size), int(_INTEL_DB_GEN))
+    with _SW_ALIAS_CACHE_LOCK:
+        if _SW_ALIAS_MEM_CACHE is not None and _SW_ALIAS_MEM_CACHE[0] == key:
+            return _SW_ALIAS_MEM_CACHE[1]
+    loaded: list[dict[str, Any]] = []
+    with contextlib.suppress(Exception):
+        with _ro_intel_db_conn(db_pf) as conn:
+            al_rows = conn.execute(
+                "SELECT vendor_tokens, product_tokens, exclude_tokens, bundle_prefixes, cpe_vendor, cpe_product "
+                "FROM software_cpe_aliases"
+            ).fetchall()
+            for vt, pt, ext, bpf, cv, cp in al_rows:
+                loaded.append({
+                    "vendor_tokens": str(vt),
+                    "product_tokens": str(pt),
+                    "exclude_tokens": str(ext),
+                    "bundle_prefixes": str(bpf),
+                    "cpe_vendor": str(cv),
+                    "cpe_product": str(cp),
+                })
+    if loaded:
+        with _SW_ALIAS_CACHE_LOCK:
+            _SW_ALIAS_MEM_CACHE = (key, loaded)
+    return loaded
+
+
+def _expand_software_cpe_vp_aliases_py(cv: str, cp: str) -> tuple[list[tuple[str, str]], list[str]]:
+    cv_l, cp_l = cv.strip().lower(), cp.strip().lower()
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add(v_s: str, p_s: str) -> None:
+        vl, pl = v_s.strip().lower(), p_s.strip().lower()
+        if vl and pl and (vl, pl) not in seen:
+            seen.add((vl, pl))
+            pairs.append((vl, pl))
+
+    _add(cv_l, cp_l)
+    _add(cv_l.replace("_", " "), cp_l)
+    for grp in _SW_MULTI_VENDOR_ALIAS_GROUPS_PY:
+        if any(gv.replace(" ", "_") == cv_l.replace(" ", "_") and gp == cp_l for gv, gp in grp):
+            for gv, gp in grp:
+                _add(gv, gp)
+                _add(gv.replace("_", " "), gp)
+    cpes: list[str] = []
+    seen_cpes: set[str] = set()
+    for v_i, p_i in pairs:
+        v_slug = _clean_cpe_slug(v_i.replace(" ", "_"))
+        p_slug = _clean_cpe_slug(p_i.replace(" ", "_"))
+        if v_slug and p_slug:
+            for pt_c in ("a", "o"):
+                tpl = f"cpe:2.3:{pt_c}:{v_slug}:{p_slug}:*:*:*:*:*:*:*:*"
+                if tpl not in seen_cpes:
+                    seen_cpes.add(tpl)
+                    cpes.append(tpl)
+    for bp_slug in _BITNAMI_UPSTREAM_MAP_PY.get((cv_l, cp_l), ()):
+        _add("Bitnami", bp_slug)
+    if cv_l == cp_l and cv_l not in ("npm", "pypi", "go", "maven", "linux"):
+        _add("Bitnami", cp_l)
+        _add("Bitnami", cp_l.replace("_", "-"))
+    return pairs, cpes
+
+
 def query_offline_installed_software_advisories(
     installed_apps: list[dict[str, Any]] | tuple[dict[str, Any], ...],
     *,
     os_type: str = "windows",
     db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Resolves 3rd-party installed software against `software_cpe_aliases` + `cve_advisories` via Rust FFI."""
+    """Resolves 3rd-party installed software against 2,600+ `software_cpe_aliases` + 527k `cve_advisories` B-Tree via 2-Pass Rust FFI."""
     from core.native_bridge import fast_rust_evaluate_installed_software_cpe
 
     apps_clean = [dict(a) for a in (installed_apps or []) if isinstance(a, dict) and a.get("display_name") and a.get("display_version")]
@@ -3569,49 +4036,92 @@ def query_offline_installed_software_advisories(
         return {"abi": 1000, "resolved_count": 0, "finding_count": 0, "resolved_cpe_inventory": [], "findings": []}
 
     target_db = db_path or ensure_offline_intel_pack()
-    dyn_aliases: list[dict[str, Any]] = []
+    db_pf = Path(target_db) if target_db else None
+    dyn_aliases: list[dict[str, Any]] = _load_cached_software_cpe_aliases(db_pf) if (db_pf and db_pf.is_file()) else []
+
+    # Pass 1: Fast Rust FFI #55 alias resolution (<0.5 ms) across all 2,600+ software_cpe_aliases
+    pass1 = fast_rust_evaluate_installed_software_cpe({
+        "os_type": str(os_type or "windows"),
+        "installed_apps": apps_clean,
+        "aliases": dyn_aliases,
+        "advisories": [],
+    })
+    resolved_inv = pass1.get("resolved_cpe_inventory") or []
+    if not resolved_inv or db_pf is None or not db_pf.is_file():
+        return pass1
+
+    resolved_vps: set[tuple[str, str]] = set()
+    for inv in resolved_inv:
+        if isinstance(inv, dict):
+            rv = str(inv.get("cpe_vendor") or "").strip().lower()
+            rp = str(inv.get("cpe_product") or "").strip().lower()
+            if rv and rp:
+                resolved_vps.add((rv, rp))
+
     dyn_advs: list[dict[str, Any]] = []
-    if target_db and Path(target_db).is_file():
-        with contextlib.suppress(Exception):
-            with _ro_intel_db_conn(Path(target_db)) as conn:
-                al_rows = conn.execute(
-                    "SELECT vendor_tokens, product_tokens, exclude_tokens, bundle_prefixes, cpe_vendor, cpe_product "
-                    "FROM software_cpe_aliases LIMIT 512"
-                ).fetchall()
-                vp_pairs: set[tuple[str, str]] = set()
-                for vt, pt, ext, bpf, cv, cp in al_rows:
-                    dyn_aliases.append({
-                        "vendor_tokens": str(vt),
-                        "product_tokens": str(pt),
-                        "exclude_tokens": str(ext),
-                        "bundle_prefixes": str(bpf),
-                        "cpe_vendor": str(cv),
-                        "cpe_product": str(cp),
-                    })
-                    vp_pairs.add((str(cv), str(cp)))
-                sql_adv = (
-                    "SELECT cve_id, vendor, product, min_ver, max_ver, cvss, cwe, is_kev, summary "
-                    "FROM cve_advisories WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE "
-                    "AND max_ver != '*' ORDER BY is_kev DESC, cvss DESC LIMIT 40"
-                )
-                for cv, cp in sorted(vp_pairs):
-                    for cid, vnd, prd, mn_v, mx_v, cv_s, cw_s, kv_i, sm_s in conn.execute(sql_adv, (cv, cp)):
+    sql_by_vp = (
+        "SELECT cve_id, min_ver, max_ver, cvss, cwe, is_kev, summary "
+        "FROM cve_advisories WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE "
+        "AND max_ver != '*' LIMIT 4096"
+    )
+    sql_by_cpe = (
+        "SELECT cve_id, min_ver, max_ver, cvss, cwe, is_kev, summary "
+        "FROM cve_advisories WHERE cpe23 = ? AND max_ver != '*' LIMIT 4096"
+    )
+    with contextlib.suppress(Exception):
+        with _ro_intel_db_conn(db_pf) as conn:
+            for cv, cp in sorted(resolved_vps):
+                vp_cands, cpe_cands = _expand_software_cpe_vp_aliases_py(cv, cp)
+                seen_row_k: set[tuple[str, str, str]] = set()
+                for tpl in cpe_cands:
+                    for cid, mn_v, mx_v, cv_s, cw_s, kv_i, sm_s in conn.execute(sql_by_cpe, (tpl,)):
+                        cid_u = str(cid or "").strip().upper()
+                        if not cid_u.startswith("CVE-"):
+                            continue
+                        rk = (cid_u, str(mn_v or "*"), str(mx_v))
+                        if rk in seen_row_k:
+                            continue
+                        seen_row_k.add(rk)
                         dyn_advs.append({
-                            "cve_id": str(cid),
-                            "vendor": str(vnd).lower(),
-                            "product": str(prd).lower(),
+                            "cve_id": cid_u,
+                            "vendor": cv,
+                            "product": cp,
                             "min_ver": str(mn_v or "*"),
                             "fixed_ver": str(mx_v),
                             "cvss": str(cv_s),
                             "cwe": str(cw_s or "CWE-1104"),
                             "is_kev": bool(kv_i),
-                            "summary": str(sm_s or cid),
+                            "summary": re.sub(r"(?i)\s*\(Bitnami\)", "", str(sm_s or cid_u)).strip(),
+                        })
+                for qv, qp in vp_cands:
+                    for cid, mn_v, mx_v, cv_s, cw_s, kv_i, sm_s in conn.execute(sql_by_vp, (qv, qp)):
+                        cid_u = str(cid or "").strip().upper()
+                        if not cid_u.startswith("CVE-"):
+                            continue
+                        rk = (cid_u, str(mn_v or "*"), str(mx_v))
+                        if rk in seen_row_k:
+                            continue
+                        seen_row_k.add(rk)
+                        dyn_advs.append({
+                            "cve_id": cid_u,
+                            "vendor": cv,
+                            "product": cp,
+                            "min_ver": str(mn_v or "*"),
+                            "fixed_ver": str(mx_v),
+                            "cvss": str(cv_s),
+                            "cwe": str(cw_s or "CWE-1104"),
+                            "is_kev": bool(kv_i),
+                            "summary": re.sub(r"(?i)\s*\(Bitnami\)", "", str(sm_s or cid_u)).strip(),
                         })
 
+    matched_aliases = [
+        a for a in dyn_aliases
+        if (str(a.get("cpe_vendor") or "").lower(), str(a.get("cpe_product") or "").lower()) in resolved_vps
+    ]
     return fast_rust_evaluate_installed_software_cpe({
         "os_type": str(os_type or "windows"),
         "installed_apps": apps_clean,
-        "aliases": dyn_aliases,
+        "aliases": matched_aliases,
         "advisories": dyn_advs,
     })
 
