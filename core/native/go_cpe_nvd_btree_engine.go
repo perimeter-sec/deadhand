@@ -972,7 +972,8 @@ func loadCachedSurfaceIntelGo(rd *sqliteBTreeReaderGo, dbPath string) *compiledS
 	}
 	const neutralDecoyHtml = `<!doctype html><html><head><meta charset="utf-8"><link href="/themes/app.css" rel="stylesheet"></head>` +
 		`<body><script>const app={"status":"ok","version":"1.2.3","version2": "1.2.3","password":"redacted","protocol":"https","name":"portal"};</script></body></html>`
-	const neutralDecoyHeaders = "Content-Type: text/plain; charset=utf-8\nAccept: text/xml\nLink: </themes/main.css>"
+	const neutralDecoyHeaders = "Content-Type: text/plain; charset=utf-8\nAccept: text/xml\nLink: </themes/main.css>\n" +
+		"Set-Cookie: PHPSESSID=0123456789abcdef; JSESSIONID=0123456789ABCDEF; ASP.NET_SessionId=abcdef012345; path=/; HttpOnly; Secure"
 	const neutralDecoyCookies = "PHPSESSID=; sessionid=;"
 
 	if tRoot, ok := rd.roots["tech_fingerprints"]; ok {

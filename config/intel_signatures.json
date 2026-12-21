@@ -9168,9 +9168,9 @@
     },
     {
       "name": "Chartify  WordPress Chart Plugin  2.9.6 - Local File Inclusion",
-      "category": "DevSecOps / Cloud / Container",
-      "source": "header",
-      "pattern": "(?i)PHPSESSID",
+      "category": "Enterprise CMS / ERP / Collaboration",
+      "source": "html",
+      "pattern": "(?i)/wp\\-content/plugins/chart\\-builder/",
       "cpe23": "cpe:2.3:a:ays-pro:chartify:*:*:*:*:*:*:*:*"
     },
     {

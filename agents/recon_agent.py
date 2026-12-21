@@ -2749,6 +2749,14 @@ class DeadHandReconEngine:
         run_plugin_safely(self.db, project_id, "r1_single_oauth_redirects", origin_and_spa.trace_redirect_chains_and_oauth_flows, self.db, self.session, project_id, scope, log_fn, self._record_discovered_url, target_host, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
         run_plugin_safely(self.db, project_id, "r1_single_cloud_vuln_cli", cli_orchestrator.run_deep_cloud_osint_and_vuln_tools, self, project_id, apex_domain, target_host, active_ids, log_fn, log_fn=log_fn, phase=ScanPhase.ACT_VERIFY)
         _prog(1.0, f"Deep Scan Completed: {target_host}")
+        try:
+            from core.models import release_runtime_memory
+            sm_dict = getattr(self, "_rust_sourcemaps_by_proj", None)
+            if isinstance(sm_dict, dict):
+                sm_dict.pop(project_id, None)
+            release_runtime_memory(self.db)
+        except Exception:
+            pass
         log_fn(f"--- [SINGLE-HOST DEEP RECON YAKUNLANDI] {target_host} ---")
 
 

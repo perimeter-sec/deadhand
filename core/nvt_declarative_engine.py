@@ -467,17 +467,33 @@ def _is_calibrated_hit(resp: Any, rule: dict[str, Any], cal: tuple[int, int, str
 
 def build_host_kb_facts(
     svc: dict[str, Any],
-    open_ports: set[int] | None = None,
+    open_ports: Any = None,
     domain_waf: str = "",
 ) -> dict[str, Any]:
     """Builds a per-origin Host Posture Knowledge Base (KB) dictionary for NVT pre-flight gating."""
     raw_url = str(svc.get("url") or "").rstrip("/")
     parsed = urllib.parse.urlparse(raw_url)
     scheme = (parsed.scheme or "http").lower()
+    target_host = (parsed.hostname or "").strip("[]").lower()
     inferred_port = parsed.port or (443 if scheme == "https" else 80)
     ports_set: set[int] = {int(inferred_port)}
     if open_ports:
-        ports_set.update(int(p) for p in open_ports if int(p) > 0)
+        for p in open_ports:
+            p_raw = p
+            if isinstance(p, dict):
+                if str(p.get("protocol") or "tcp").lower() != "tcp":
+                    continue
+                p_host = str(p.get("host") or "").strip("[]").lower()
+                p_ip = str(p.get("ip") or "").strip("[]").lower()
+                if target_host and (p_host or p_ip) and target_host not in (p_host, p_ip):
+                    continue
+                p_raw = p.get("port")
+            try:
+                p_int = int(p_raw)
+                if 0 < p_int <= 65535:
+                    ports_set.add(p_int)
+            except (TypeError, ValueError):
+                continue
 
     raw_tech = svc.get("tech_stack") or ""
     tech_str = raw_tech

@@ -963,7 +963,7 @@ func (st *webBfsState) extractHTMLSurface(pageURL string, htmlBytes []byte) []st
 
 	for _, cm := range reWebHtmlCommentGo.FindAllSubmatch(win, 40) {
 		cTxt := strings.TrimSpace(string(cm[1]))
-		if len(cTxt) > 6 && !strings.Contains(strings.ToLower(cTxt), "social") && reWebCommentKwGo.MatchString(cTxt) {
+		if isActionableHtmlDevCommentGo(cTxt) {
 			if len(cTxt) > 140 {
 				cTxt = truncateValidUTF8Go(cTxt, 140)
 			}
@@ -975,6 +975,49 @@ func (st *webBfsState) extractHTMLSurface(pageURL string, htmlBytes []byte) []st
 		}
 	}
 	return sameOriginLinks
+}
+
+func isActionableHtmlDevCommentGo(rawComment string) bool {
+	trimmed := strings.TrimSpace(rawComment)
+	if len(trimmed) <= 6 {
+		return false
+	}
+	low := strings.ToLower(trimmed)
+	if strings.Contains(low, "social") || strings.HasPrefix(low, "[if ") || strings.HasPrefix(low, "[endif") {
+		return false
+	}
+	words := strings.FieldsFunc(low, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9') && r != '_'
+	})
+	hasWorkflow := false
+	for _, w := range words {
+		if w == "todo" || w == "fixme" || w == "hack" || w == "xxx" {
+			hasWorkflow = true
+			break
+		}
+	}
+	if (hasWorkflow || strings.Contains(low, "bug:")) && (len(strings.Fields(trimmed)) >= 3 || strings.Contains(trimmed, ":")) {
+		return true
+	}
+	if !reWebCommentKwGo.MatchString(trimmed) {
+		return false
+	}
+	if strings.Contains(trimmed, "=") {
+		return true
+	}
+	if col := strings.IndexByte(trimmed, ':'); col >= 0 && strings.TrimSpace(trimmed[col+1:]) != "" {
+		return true
+	}
+	for _, ind := range []string{
+		"http://", "https://", "/api/", "/v1/", "/v2/", "/admin", "/internal",
+		".php", ".jsp", ".aspx", ".env", ".git", ".sql", ".bak", ".yml", ".yaml", ".json",
+		".local", ".internal", ".corp", "select ", "exception", "stacktrace",
+	} {
+		if strings.Contains(low, ind) {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveOpenAPISchemaPropsDepthGo(root map[string]interface{}, schemaMap map[string]interface{}, depth int) []string {

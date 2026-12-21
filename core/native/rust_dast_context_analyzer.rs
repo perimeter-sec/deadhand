@@ -166,6 +166,185 @@ fn has_post_quote_residue(after_quote: &[u8]) -> bool {
     true
 }
 
+fn decode_html_attr_entities_rs(raw: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < raw.len() {
+        if raw[i] == b'&' {
+            let rem = &raw[i..];
+            if rem.len() >= 6 && eq_ascii_ci(&rem[..6], b"&quot;") {
+                out.push(b'"');
+                i += 6;
+                continue;
+            }
+            if rem.len() >= 6 && eq_ascii_ci(&rem[..6], b"&apos;") {
+                out.push(b'\'');
+                i += 6;
+                continue;
+            }
+            if rem.len() >= 5 && (eq_ascii_ci(&rem[..5], b"&#39;") || eq_ascii_ci(&rem[..5], b"&#34;")) {
+                out.push(if rem[3] == b'9' { b'\'' } else { b'"' });
+                i += 5;
+                continue;
+            }
+            if rem.len() >= 6 && (eq_ascii_ci(&rem[..6], b"&#x27;") || eq_ascii_ci(&rem[..6], b"&#x22;") || eq_ascii_ci(&rem[..6], b"&#x60;")) {
+                let ch = match rem[4].to_ascii_lowercase() {
+                    b'7' => b'\'',
+                    b'2' => b'"',
+                    _ => b'`',
+                };
+                out.push(ch);
+                i += 6;
+                continue;
+            }
+            if rem.len() >= 5 && eq_ascii_ci(&rem[..5], b"&#96;") {
+                out.push(b'`');
+                i += 5;
+                continue;
+            }
+            if rem.len() >= 4 && eq_ascii_ci(&rem[..4], b"&lt;") {
+                out.push(b'<');
+                i += 4;
+                continue;
+            }
+            if rem.len() >= 4 && eq_ascii_ci(&rem[..4], b"&gt;") {
+                out.push(b'>');
+                i += 4;
+                continue;
+            }
+            if rem.len() >= 5 && eq_ascii_ci(&rem[..5], b"&amp;") {
+                out.push(b'&');
+                i += 5;
+                continue;
+            }
+        }
+        out.push(raw[i]);
+        i += 1;
+    }
+    out
+}
+
+fn lex_js_attr_quote_state(src: &[u8]) -> (Option<u8>, bool) {
+    let mut active_q: Option<u8> = None;
+    let mut escaped = false;
+    let mut i = 0usize;
+    while i < src.len() {
+        let b = src[i];
+        if let Some(q) = active_q {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
+                active_q = None;
+            }
+            i += 1;
+            continue;
+        }
+        if i + 1 < src.len() && b == b'/' && src[i + 1] == b'/' {
+            while i < src.len() && src[i] != b'\n' && src[i] != b'\r' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < src.len() && b == b'/' && src[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < src.len() && !(src[i] == b'*' && src[i + 1] == b'/') {
+                i += 1;
+            }
+            if i + 1 >= src.len() {
+                return (Some(b'/'), false);
+            }
+            i += 2;
+            continue;
+        }
+        if b == b'\'' || b == b'"' || b == b'`' {
+            active_q = Some(b);
+            escaped = false;
+        }
+        i += 1;
+    }
+    (active_q, escaped)
+}
+
+fn verify_event_handler_js_breakout(val_slice: &[u8], m_rel: usize, m_end: usize) -> bool {
+    let raw_rem = &val_slice[m_end..];
+    if raw_rem.is_empty() {
+        return false;
+    }
+    if raw_rem.len() >= 3 && raw_rem[0] == b'%' && raw_rem[1].is_ascii_hexdigit() && raw_rem[2].is_ascii_hexdigit() {
+        return false;
+    }
+    let before_dec = decode_html_attr_entities_rs(&val_slice[..m_rel]);
+    let after_dec = decode_html_attr_entities_rs(raw_rem);
+    if after_dec.is_empty() {
+        return false;
+    }
+    let (pre_state, trailing_bs) = lex_js_attr_quote_state(&before_dec);
+    if pre_state == Some(b'/') {
+        return false;
+    }
+    let mut tail_end = 0usize;
+    while tail_end < after_dec.len() && tail_end < 16 {
+        let c = after_dec[tail_end];
+        if matches!(c, b'"' | b'\'' | b'`' | b'<' | b'>' | b'/' | b'\\' | b';' | b'(' | b')') {
+            tail_end += 1;
+        } else {
+            break;
+        }
+    }
+    let probe_tail = &after_dec[..tail_end];
+    if probe_tail.is_empty() {
+        return false;
+    }
+
+    match pre_state {
+        None => {
+            let boundary_ok = before_dec.is_empty() || {
+                let prev = before_dec[before_dec.len() - 1];
+                !(prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'$')
+            };
+            boundary_ok
+                && probe_tail
+                    .iter()
+                    .any(|&c| matches!(c, b'\'' | b'"' | b'`' | b';' | b'(' | b')' | b'<'))
+        }
+        Some(js_q) => {
+            let mut esc = trailing_bs && m_rel == m_end;
+            let mut broke_at: Option<usize> = None;
+            for (idx, &c) in probe_tail.iter().enumerate() {
+                if esc {
+                    esc = false;
+                    continue;
+                }
+                if c == b'\\' {
+                    esc = true;
+                    continue;
+                }
+                if c == js_q || (js_q == b'`' && c == b'$' && after_dec.get(idx + 1) == Some(&b'{')) {
+                    broke_at = Some(idx);
+                    break;
+                }
+            }
+            let Some(b_idx) = broke_at else {
+                return false;
+            };
+            let rest_probe = &probe_tail[b_idx + 1..];
+            let has_extra_probe_canary = rest_probe
+                .iter()
+                .any(|&c| matches!(c, b'"' | b'\'' | b'`' | b'<' | b'>'));
+            if has_extra_probe_canary {
+                return true;
+            }
+            let mut full_dec = before_dec;
+            full_dec.extend_from_slice(&val_slice[m_rel..m_end]);
+            full_dec.extend_from_slice(&after_dec);
+            let (end_state, _) = lex_js_attr_quote_state(&full_dec);
+            end_state.is_some()
+        }
+    }
+}
+
 fn eval_quoted_attr_hit(
     attr_name: &[u8],
     val_slice: &[u8],
@@ -217,9 +396,7 @@ fn eval_quoted_attr_hit(
             }
         }
     }
-    if is_event_handler_attr(attr_name)
-        && rem_in_val.iter().any(|&c| c == b'\'' || c == b'"' || c == b'`' || c == b';')
-    {
+    if is_event_handler_attr(attr_name) && verify_event_handler_js_breakout(val_slice, m_rel, m_end) {
         return Some(ReflectionVerdict {
             executable: true,
             severity: "High",

@@ -959,6 +959,11 @@ class DeadHandNativeWindow(Gtk.Window):
             finally:
                 self.is_running_job = False
                 self._last_data_sig = None
+                try:
+                    from core.models import release_runtime_memory
+                    release_runtime_memory(self.db)
+                except Exception:
+                    pass
                 GLib.idle_add(lambda: self.refresh_projects() or False)
                 GLib.idle_add(lambda: self.load_bundle() or False)
 
@@ -1489,6 +1494,11 @@ class DeadHandNativeWindow(Gtk.Window):
             finally:
                 self.is_running_job = False
                 self._last_data_sig = None
+                try:
+                    from core.models import release_runtime_memory
+                    release_runtime_memory(self.db)
+                except Exception:
+                    pass
                 GLib.idle_add(lambda: self.refresh_projects() or False)
                 GLib.idle_add(lambda: self.load_bundle() or False)
 

@@ -1050,6 +1050,97 @@ fn extract_first_ipv4_rs(raw: &str) -> Option<String> {
     None
 }
 
+pub fn is_deletion_or_empty_cookie_rs(raw_cookie: &str) -> bool {
+    let mut trimmed = raw_cookie.trim();
+    for pfx in ["cookie:", "set-cookie:"] {
+        if trimmed
+            .get(..pfx.len())
+            .map(|h| h.eq_ignore_ascii_case(pfx))
+            .unwrap_or(false)
+        {
+            if let Some(rest) = trimmed.get(pfx.len()..) {
+                trimmed = rest.trim();
+            }
+            break;
+        }
+    }
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut segs = trimmed.split(';');
+    let first_nv = segs.next().unwrap_or("").trim();
+    if let Some((_, raw_val)) = first_nv.split_once('=') {
+        let v_clean = raw_val.trim().trim_matches('"').trim_matches('\'').trim();
+        if v_clean.is_empty() || v_clean.eq_ignore_ascii_case("deleted") || v_clean.eq_ignore_ascii_case("null") {
+            return true;
+        }
+    }
+    for attr in segs {
+        let al = attr.trim().to_ascii_lowercase();
+        if let Some(ma) = al.strip_prefix("max-age=") {
+            let ma_t = ma.trim().trim_matches('"');
+            if ma_t == "0" || ma_t.starts_with('-') || ma_t.parse::<i64>().map(|n| n <= 0).unwrap_or(false) {
+                return true;
+            }
+        } else if let Some(ex) = al.strip_prefix("expires=") {
+            if ex.contains("1970") || ex.contains("1969") || ex.contains(" 0001 ") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn is_actionable_html_dev_comment_rs(raw_comment: &str) -> bool {
+    let trimmed = raw_comment.trim();
+    if trimmed.chars().count() <= 6 {
+        return false;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.contains("social") || low.starts_with("[if ") || low.starts_with("[endif") {
+        return false;
+    }
+    let has_workflow_kw = ["todo", "fixme", "hack", "xxx", "bug:"].iter().any(|kw| {
+        low.split(|c: char| !c.is_ascii_alphanumeric() && c != ':')
+            .any(|w| w == *kw || (kw.ends_with(':') && low.contains(kw)))
+    });
+    if has_workflow_kw && (trimmed.split_whitespace().count() >= 3 || trimmed.contains(':')) {
+        return true;
+    }
+    let has_sec_kw = [
+        "api_key", "apikey", "secret", "token", "password", "passwd",
+        "debug", "staging", "internal", "legacy", "admin", "graphql",
+    ]
+    .iter()
+    .any(|kw| low.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|w| w == *kw));
+    if !has_sec_kw {
+        return false;
+    }
+    let has_kv_assign = trimmed.contains('=')
+        || trimmed
+            .split_once(':')
+            .map(|(_, rhs)| !rhs.trim().is_empty())
+            .unwrap_or(false);
+    let has_url_or_path = low.contains("http://")
+        || low.contains("https://")
+        || low.contains("/api/")
+        || low.contains("/v1/")
+        || low.contains("/v2/")
+        || low.contains("/admin")
+        || low.contains("/internal")
+        || [".php", ".jsp", ".aspx", ".env", ".git", ".sql", ".bak", ".yml", ".yaml", ".json"]
+            .iter()
+            .any(|ext| low.contains(ext));
+    let has_private_ip_or_sql = extract_first_ipv4_rs(trimmed).is_some()
+        || low.contains(".local")
+        || low.contains(".internal")
+        || low.contains(".corp")
+        || low.contains("select ")
+        || low.contains("exception")
+        || low.contains("stacktrace");
+    has_kv_assign || has_url_or_path || has_private_ip_or_sql
+}
+
 pub fn derive_rule_id_and_host_rs(title_l: &str, cwe: &str, asset: &str) -> (String, String) {
     let a_key = asset
         .trim()
@@ -1229,14 +1320,57 @@ pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {
     if tl.starts_with("exposed web interface on non-standard port (") && ev_l.contains("http 403") && ev_l.contains("title: '403 forbidden'") {
         return "{\"verdict\":\"DROP\",\"reason\":\"PORT_403_STUB_FP\"}".to_string();
     }
+    let asset_norm_slash = asset.replace('\\', "/");
+    if let Some((_, after_sm)) = asset_norm_slash.split_once("/workspaces/sourcemaps/") {
+        let rel_sm = after_sm
+            .split_once('/')
+            .map(|(_, r)| r)
+            .unwrap_or(after_sm)
+            .split(':')
+            .next()
+            .unwrap_or("");
+        if !rel_sm.is_empty() && is_vendor_js_asset(rel_sm) {
+            return "{\"verdict\":\"DROP\",\"reason\":\"VENDOR_SOURCEMAP_SAST_FP\"}".to_string();
+        }
+    }
+    if let Some((map_u, frag)) = asset_norm_slash.split_once('#') {
+        let frag_path = frag.split(':').next().unwrap_or(frag);
+        if (map_u.ends_with(".map") || is_vendor_js_asset(map_u))
+            && (is_vendor_js_asset(map_u) || is_vendor_js_asset(frag_path))
+        {
+            return "{\"verdict\":\"DROP\",\"reason\":\"VENDOR_SOURCEMAP_SAST_FP\"}".to_string();
+        }
+    }
+    if (ev_l.contains("event_handler_attr_breakout") || ev_l.contains("html_event_attr"))
+        && (asset.contains("%22") || asset.contains("%27") || ev_l.contains("%22") || ev_l.contains("%27") || ev_l.contains("%2522"))
+        && !ev_l.contains("sp7x\"'")
+        && !ev_l.contains("sp7x'\"")
+    {
+        return "{\"verdict\":\"DROP\",\"reason\":\"URL_ENCODED_EVENT_ATTR_FP\"}".to_string();
+    }
+    if tl.starts_with("developer comments / hints in html source") || (cwe.eq_ignore_ascii_case("CWE-615") && ev_l.starts_with("comments:")) {
+        let raw_body = evid
+            .split_once(':')
+            .map(|(_, r)| r)
+            .unwrap_or(&evid);
+        let kept_c: Vec<&str> = raw_body
+            .split('|')
+            .map(|s| s.trim())
+            .filter(|s| is_actionable_html_dev_comment_rs(s))
+            .collect();
+        if kept_c.is_empty() {
+            return "{\"verdict\":\"DROP\",\"reason\":\"BENIGN_UI_HTML_COMMENT_FP\"}".to_string();
+        }
+        evid = format!("Comments: {}", kept_c.join(" | "));
+    }
     if tl.starts_with("insecure cookie flags (") {
         let ck_sub = title
             .split_once('(')
             .and_then(|(_, r)| r.split_once(')'))
             .map(|(c, _)| c)
             .unwrap_or("");
-        if is_exempt_cookie_name_rs(ck_sub) {
-            return "{\"verdict\":\"DROP\",\"reason\":\"EXEMPT_COOKIE_LAW8\"}".to_string();
+        if is_exempt_cookie_name_rs(ck_sub) || is_deletion_or_empty_cookie_rs(&evid) {
+            return "{\"verdict\":\"DROP\",\"reason\":\"EXEMPT_OR_DELETED_COOKIE_FP\"}".to_string();
         }
         if ev_l.split(';').skip(1).any(|seg| {
             let st = seg.trim_start();
@@ -1304,6 +1438,17 @@ pub fn canonicalize_finding_tsv_json(tsv_in: &str) -> String {
     }
     let norm_agent = normalize_agent_tag_rs(raw_agent, category, asset);
     let (mut rule_id, mut canonical_host) = derive_rule_id_and_host_rs(&title.to_ascii_lowercase(), &eff_cwe, asset);
+    if let Some(after_nvt) = evid.strip_prefix("NVT ") {
+        let nvt_id = after_nvt
+            .split(|c: char| c.is_ascii_whitespace() || c == '|')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if nvt_id.starts_with("NVT-") || nvt_id.starts_with("YAML-NVT-") {
+            rule_id = format!("SEM_NVT_{}", nvt_id.to_ascii_uppercase());
+            canonical_host = "project_nvt_cluster".to_string();
+        }
+    }
     if !aiza_canon_host.is_empty() {
         rule_id = "SEM_GOOGLE_BROWSER_API_KEY".to_string();
         canonical_host = aiza_canon_host;

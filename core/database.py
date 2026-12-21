@@ -982,7 +982,7 @@ class DatabaseManager:
             return "Manual-Review (QoD: 60%)"
         return c
 
-    def upsert_finding(self, project_id: int, agent: str, title: str, category: str, severity: str, cvss_score: float, cvss_vector: str, cwe: str, owasp: str, asset: str, evidence: str, root_cause: str, remediation: str, confidence: str = "High", triage_status: str = "Verified"):
+    def upsert_finding(self, project_id: int, agent: str, title: str, category: str, severity: str, cvss_score: float, cvss_vector: str, cwe: str, owasp: str, asset: str, evidence: str, root_cause: str, remediation: str, confidence: str = "High", triage_status: str = "Verified", rule_id: str = ""):
         from core.native_bridge import fast_rust_canonicalize_finding
         can = fast_rust_canonicalize_finding(
             agent, title, category, severity, float(cvss_score or 0.0), cwe, asset, evidence, root_cause, confidence
@@ -999,7 +999,8 @@ class DatabaseManager:
         evidence = str(can.get("evidence") if can.get("evidence") is not None else (evidence or ""))
         root_cause = str(can.get("root_cause") if can.get("root_cause") is not None else (root_cause or ""))
         confidence = str(can.get("confidence") or self.normalize_confidence_label(confidence))
-        rule_id = str(can.get("rule_id") or "")
+        can_rule_id = str(can.get("rule_id") or "")
+        rule_id = can_rule_id if (can_rule_id.startswith("SEM_") or not rule_id) else str(rule_id)
         qod_score = int(can.get("qod_score") or 90)
         canonical_host = str(can.get("canonical_host") or "")
         with self._lock, self._get_conn() as conn:
@@ -1030,7 +1031,8 @@ class DatabaseManager:
                     ex_qod = int(ex_sem["qod_score"] or 0)
                     should_upgrade = (
                         ("[confirmed]" in in_t and "[confirmed]" not in ex_t)
-                        or ("across " in in_t and "across " not in ex_t)
+                        or (("across " in in_t or " hosts)" in in_t) and ("across " not in ex_t and " hosts)" not in ex_t))
+                        or (("(" in in_t and ")" in in_t) and ("(" not in ex_t))
                         or (qod_score > ex_qod and ("[confirmed]" in in_t or "[confirmed]" not in ex_t))
                         or (cvss_val > ex_cv and qod_score >= ex_qod and ("[confirmed]" in in_t or "[confirmed]" not in ex_t))
                     )
@@ -1336,7 +1338,15 @@ class DatabaseManager:
                 for pr in pt_rows_db
                 if str(pr["source"] or "").lower() != "shodan_internetdb"
             }
-            from core.native_bridge import fast_rust_canonicalize_finding
+            smap_urls_db = [
+                str(sr["asset"] or "").strip()
+                for sr in conn.execute(
+                    "SELECT asset FROM findings WHERE project_id = ? AND lower(title) LIKE '%exposed javascript sourcemap%'",
+                    (project_id,),
+                ).fetchall()
+                if str(sr["asset"] or "").strip().startswith(("http://", "https://"))
+            ]
+            from core.native_bridge import fast_rust_canonicalize_finding, is_vendor_js_or_map_py
             f_rows = conn.execute(
                 "SELECT id, agent, title, category, severity, cwe, asset, evidence, root_cause, cvss_score, confidence FROM findings WHERE project_id = ?",
                 (project_id,),
@@ -1359,6 +1369,32 @@ class DatabaseManager:
                 sev_cur = str(r["severity"] or "")
                 cvss_cur = float(r["cvss_score"] or 0.0)
                 conf_cur = str(r["confidence"] or "")
+                asset_norm_sl = asset.replace("\\", "/")
+                if "/workspaces/sourcemaps/" in asset_norm_sl:
+                    after_sm = asset_norm_sl.split("/workspaces/sourcemaps/", 1)[1]
+                    rel_sm_full = after_sm.split("/", 1)[1] if "/" in after_sm else after_sm
+                    rel_sm_file = rel_sm_full.split(":", 1)[0]
+                    if is_vendor_js_or_map_py(rel_sm_file):
+                        conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
+                        removed_findings += 1
+                        continue
+                    non_vend_maps = [mu for mu in smap_urls_db if not is_vendor_js_or_map_py(mu)]
+                    base_sm_u = non_vend_maps[0] if non_vend_maps else (f"https://{pt_dom}/sourcemaps" if pt_dom else "sourcemap://reconstructed")
+                    mapped_sm = f"{base_sm_u}#{rel_sm_full}"
+                    bname_sm = rel_sm_file.rsplit("/", 1)[-1]
+                    if bname_sm and bname_sm not in title:
+                        title = f"{title} [{bname_sm}]"
+                        tl = title.lower()
+                    dup_sm = conn.execute(
+                        "SELECT id FROM findings WHERE project_id = ? AND title = ? AND asset = ? AND id != ?",
+                        (project_id, title, mapped_sm, fid),
+                    ).fetchone()
+                    if dup_sm:
+                        conn.execute("DELETE FROM findings WHERE id = ?", (fid,))
+                        removed_findings += 1
+                        continue
+                    conn.execute("UPDATE findings SET title = ?, asset = ? WHERE id = ?", (title, mapped_sm, fid))
+                    asset = mapped_sm
                 if not asset.endswith(".cache") and (re.match(r"^u_[0-9a-f]{16,}\.", asset) or re.match(r"^[0-9a-f]{10}_", asset) or "deadhand_js_cache" in asset):
                     base_a = asset.rsplit("/", 1)[-1]
                     mapped_a = cache_u_map.get(base_a) or cache_u_map.get(base_a[:10]) or (f"https://{pt_dom}" if pt_dom else asset)
@@ -1426,12 +1462,14 @@ class DatabaseManager:
                     (new_ag, new_t, new_sev, new_cvss, new_cwe, new_ev, new_rc, new_conf, rule_id, qod_sc, can_host, fid),
                 )
                 if rule_id.startswith("SEM_") and can_host:
-                    conf_b = 1 if "[confirmed]" in new_t.lower() else 0
-                    sem_groups.setdefault((can_host, rule_id), []).append((conf_b, qod_sc, new_cvss, fid))
+                    new_t_low = new_t.lower()
+                    conf_b = 1 if "[confirmed]" in new_t_low else 0
+                    clus_b = 2 if (" hosts)" in new_t_low or "across " in new_t_low) else (1 if ("(" in new_t_low and ")" in new_t_low) else 0)
+                    sem_groups.setdefault((can_host, rule_id), []).append((conf_b, clus_b, qod_sc, new_cvss, fid))
             for grp_items in sem_groups.values():
                 if len(grp_items) > 1:
-                    grp_items.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3]))
-                    for _, _, _, dup_fid in grp_items[1:]:
+                    grp_items.sort(key=lambda x: (-x[0], -x[1], -x[2], -x[3], x[4]))
+                    for _, _, _, _, dup_fid in grp_items[1:]:
                         conn.execute("DELETE FROM findings WHERE id = ?", (dup_fid,))
                         removed_findings += 1
             prim_own_ips: set[str] = set()

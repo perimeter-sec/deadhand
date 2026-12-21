@@ -23,7 +23,7 @@ from core.cms_enterprise_nvts import (
 from core.database import DatabaseManager
 from core.feed_updater import enrich_project_findings_with_kev
 from core.http_engine import RateLimitedHttpEngine
-from core.models import resolve_writable_runtime_dir, walk_safe_repo_files
+from core.models import release_runtime_memory, resolve_writable_runtime_dir, walk_safe_repo_files
 from core.native_bridge import (
     fast_go_diff_git_workspace, fast_go_run_active_dast, fast_go_run_nvt_batch, fast_go_run_stateful_authz,
     fast_go_run_web_posture_batch, fast_go_run_yaml_plugins,
@@ -793,13 +793,64 @@ class DeadHandVulnAuditor:
                 return (1, rel_l)
             return (2, rel_l)
 
+        is_sourcemap_root = root.name.startswith("project_") and root.parent.name == "sourcemaps"
+        sm_lineage: dict[str, str] = {}
+        sm_fallback_base = ""
+        if is_sourcemap_root:
+            lin_pf = root / "_sourcemap_lineage.json"
+            if lin_pf.is_file() and not lin_pf.is_symlink():
+                try:
+                    raw_lm = json.loads(lin_pf.read_text(encoding="utf-8", errors="ignore"))
+                    if isinstance(raw_lm, dict):
+                        sm_lineage = {str(k).replace("\\", "/").lstrip("./"): str(v) for k, v in raw_lm.items() if k and v}
+                except Exception:
+                    pass
+            proj_meta = (self.db.get_project(project_id) if hasattr(self.db, "get_project") else None) or {}
+            pt_first = str(proj_meta.get("primary_target") or "").splitlines()[0].strip() if proj_meta.get("primary_target") else ""
+            if pt_first:
+                sm_fallback_base = pt_first.rstrip("/") if pt_first.startswith(("http://", "https://")) else f"https://{pt_first.rstrip('/')}"
+
+        def _format_sast_asset_ref(fpath_obj: Path, line_no: int) -> str:
+            if not is_sourcemap_root:
+                return f"{fpath_obj}:{line_no}"
+            try:
+                rel_p = str(fpath_obj.relative_to(root)).replace("\\", "/").lstrip("./")
+            except ValueError:
+                rel_p = fpath_obj.name
+            map_origin_u = sm_lineage.get(rel_p)
+            if not map_origin_u and sm_lineage:
+                for lk, lv in sm_lineage.items():
+                    if lk.endswith("/" + rel_p) or rel_p.endswith("/" + lk):
+                        map_origin_u = lv
+                        break
+            if map_origin_u:
+                return f"{map_origin_u}#{rel_p}:{line_no}"
+            if sm_fallback_base:
+                return f"{sm_fallback_base}/sourcemaps#{rel_p}:{line_no}"
+            return f"sourcemap://{rel_p}:{line_no}"
+
+        def _qualify_sast_title(raw_t: str, fpath_obj: Path) -> str:
+            if not is_sourcemap_root:
+                return raw_t
+            bname = fpath_obj.name
+            if bname and bname not in raw_t:
+                return f"{raw_t} [{bname}]"
+            return raw_t
+
         cand_files = walk_safe_repo_files(
             root,
             max_files=1400,
             match_fn=lambda p: (
                 p.suffix.lower() in exts
+                and p.name != "_sourcemap_lineage.json"
                 and not p.name.endswith((".spec.js", ".test.js", ".spec.ts", ".test.ts", ".min.js", ".pack.js"))
-                and not (p.suffix.lower() in (".js", ".mjs", ".cjs") and _is_vendor_js_or_map(str(p.relative_to(root))))
+                and not (
+                    (is_sourcemap_root or p.suffix.lower() in (".js", ".mjs", ".cjs"))
+                    and (
+                        _is_vendor_js_or_map(str(p.relative_to(root)))
+                        or (is_sourcemap_root and _is_vendor_js_or_map(sm_lineage.get(str(p.relative_to(root)).replace("\\", "/"), "")))
+                    )
+                )
             ),
         )
         cand_files.sort(key=_sast_file_priority)
@@ -910,6 +961,11 @@ class DeadHandVulnAuditor:
                     rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
                     xf_verified_keys.add((sink_abs_path, sink_ln, cwe_s))
                     reported_lines_by_path.setdefault(sink_abs_path, set()).add(sink_ln)
+                    ent_rel_xf = self._clean_rel_repo_path(xh.get("entry_file") or "")
+                    ent_ln_xf = int(xh.get("entry_line") or 0)
+                    ent_rec_xf = by_rel.get(ent_rel_xf)
+                    if ent_rec_xf is not None and ent_ln_xf > 0:
+                        reported_lines_by_path.setdefault(str(ent_rec_xf[0]), set()).add(ent_ln_xf)
                     hop_n = int(xh.get("hop_count") or 1)
                     ev_txt = f"Call Chain ({hop_n}-hop): {call_chain} | Line {sink_ln}: {sink_lines[sink_ln - 1].strip()[:140]}"
                     rc_txt = (
@@ -918,9 +974,9 @@ class DeadHandVulnAuditor:
                         f"{sink_rel}:{sink_ln} xavfli chaqiruvigacha ({hop_n}-hop) tozalanmagan oqimni tasdiqladi."
                     )
                     self.db.upsert_finding(
-                        project_id, "DEADHAND-SAST", r_title,
+                        project_id, "DEADHAND-SAST", _qualify_sast_title(r_title, sink_fpath),
                         xh["category"], xh["severity"], float(xh["cvss"]), xh["vector"],
-                        cwe_s, xh["owasp"], f"{sink_abs_path}:{sink_ln}",
+                        cwe_s, xh["owasp"], _format_sast_asset_ref(sink_fpath, sink_ln),
                         ev_txt, rc_txt, xh["remediation"],
                         confidence=QoD.SAST_TAINT,
                     )
@@ -965,9 +1021,9 @@ class DeadHandVulnAuditor:
                     rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
                     ast_reported_lines.add(a_ln)
                     self.db.upsert_finding(
-                        project_id, "DEADHAND-SAST", r_title,
+                        project_id, "DEADHAND-SAST", _qualify_sast_title(r_title, fpath),
                         af["category"], af["severity"], af["cvss"], af["vector"],
-                        af["cwe"], af["owasp"], f"{fpath}:{a_ln}",
+                        af["cwe"], af["owasp"], _format_sast_asset_ref(fpath, a_ln),
                         f"Line {a_ln}: {lines[a_ln - 1].strip()[:160]}",
                         f"AST ma'lumotlar oqimi (taint-flow) tahlili {a_ln}-qatordagi xavfli chaqiruvga tashqi o'zgaruvchi yetib kelganini tasdiqladi.",
                         af["remediation"],
@@ -991,9 +1047,9 @@ class DeadHandVulnAuditor:
                         continue
                     rule_counts[r_title] = rule_counts.get(r_title, 0) + 1
                     self.db.upsert_finding(
-                        project_id, "DEADHAND-SAST", r_title,
+                        project_id, "DEADHAND-SAST", _qualify_sast_title(r_title, fpath),
                         bh["category"], bh["severity"], float(bh["cvss"]), bh["vector"],
-                        bh["cwe"], bh["owasp"], f"{fpath}:{b_ln}",
+                        bh["cwe"], bh["owasp"], _format_sast_asset_ref(fpath, b_ln),
                         f"Line {b_ln}: {lines[b_ln - 1].strip()[:160]}",
                         f"Kodning {b_ln}-qatorida dinamik o'zgaruvchi qatnashgan xavfli konstruksiya aniqlandi.",
                         bh["remediation"],
@@ -1039,14 +1095,14 @@ class DeadHandVulnAuditor:
                     self.db.upsert_finding(
                         project_id,
                         "DEADHAND-SAST",
-                        d_title,
+                        _qualify_sast_title(d_title, d_fpath),
                         str(dh.get("category") or "Injection / Data-Flow (SAST)"),
                         str(dh.get("severity") or "High"),
                         float(dh.get("cvss") or 8.0),
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
                         d_cwe,
                         str(dh.get("owasp") or "A03:2021"),
-                        f"{d_fpath}:{d_ln}",
+                        _format_sast_asset_ref(d_fpath, d_ln),
                         f"Rule: {dh.get('rule_id')} | Line {d_ln}: {d_lines[d_ln - 1].strip()[:160]}",
                         f"Declarative tree-sitter CST/CFG/SSA rule ({dh.get('rule_id')}) confirmed unsanitized data flow into '{dh.get('callee')}' at line {d_ln}.",
                         str(dh.get("remediation") or "Parameterize or sanitize untrusted inputs before sink invocation."),
@@ -1056,6 +1112,10 @@ class DeadHandVulnAuditor:
                     hits += 1
         except Exception:
             pass
+        raw_files_data.clear()
+        files_batch.clear()
+        by_rel.clear()
+        release_runtime_memory(self.db)
         log_fn(f"  [+] SAST yakunlandi: {len(files)} ta fayl tekshirildi, {hits} ta xavfli qator topildi.")
 
     def _extract_fail_closed_proxy_url(self) -> str:
@@ -1602,23 +1662,37 @@ class DeadHandVulnAuditor:
                     )
                     findings_nb.extend(list((rep_nb or {}).get("findings") or []))
                     yaml_hits = sum(1 for f in findings_nb if isinstance(f, dict) and str(f.get("plugin_id") or "") not in rule_by_id)
+                grouped_nb: dict[str, list[dict]] = {}
                 for gf in findings_nb:
                     if not isinstance(gf, dict):
                         continue
                     pid_r = str(gf.get("plugin_id") or "NVT-POSTURE")
-                    rl_m = rule_by_id.get(pid_r) or gf
-                    t_title = str(rl_m.get("title") or gf.get("title") or pid_r).strip()
-                    n_sev = str(rl_m.get("severity") or gf.get("severity") or "Medium").capitalize()
-                    matched_at = str(gf.get("asset") or live_nvt_targets[0]["url"])
+                    grouped_nb.setdefault(pid_r, []).append(gf)
+                for pid_r, g_items in grouped_nb.items():
+                    gf0 = g_items[0]
+                    rl_m = rule_by_id.get(pid_r) or gf0
+                    t_title = str(rl_m.get("title") or gf0.get("title") or pid_r).strip()
+                    n_sev = str(rl_m.get("severity") or gf0.get("severity") or "Medium").capitalize()
+                    seen_u_nb: list[str] = []
+                    for gi in g_items:
+                        ma_i = str(gi.get("asset") or live_nvt_targets[0]["url"])
+                        if ma_i not in seen_u_nb:
+                            seen_u_nb.append(ma_i)
+                    matched_at = seen_u_nb[0]
+                    host0_nb = urllib.parse.urlparse(matched_at).netloc or matched_at
+                    suffix_nb = f"({len(seen_u_nb)} Hosts)" if len(seen_u_nb) > 1 else f"({host0_nb})"
+                    ev_urls_nb = ", ".join(seen_u_nb[:5])
+                    ev_first = str(gf0.get("evidence") or matched_at)
+                    ev_full_nb = f"NVT {pid_r} | {ev_first} | Verified: {ev_urls_nb}" if len(seen_u_nb) > 1 else f"NVT {pid_r} | {ev_first}"
                     cvss_v = float(rl_m.get("cvss") or {"Critical": 9.3, "High": 8.1, "Medium": 6.1, "Low": 3.7}.get(n_sev, 5.3))
-                    cwe_v = str(rl_m.get("cwe") or gf.get("cwe") or "CWE-200")
-                    conf_lbl = str(gf.get("qod") or "").strip() or QoD.ACTIVE_VERIFIED
+                    cwe_v = str(rl_m.get("cwe") or gf0.get("cwe") or "CWE-200")
+                    conf_lbl = str(gf0.get("qod") or "").strip() or QoD.ACTIVE_VERIFIED
                     self.db.upsert_finding(
-                        project_id, "DEADHAND-Web", f"[CONFIRMED] {t_title}",
+                        project_id, "DEADHAND-Web", f"[CONFIRMED] {t_title} {suffix_nb}",
                         str(rl_m.get("category") or "Security Misconfiguration"), n_sev, cvss_v,
                         "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", cwe_v,
                         str(rl_m.get("owasp") or "A05:2021 - Security Misconfiguration"), matched_at,
-                        f"NVT {pid_r} | {gf.get('evidence') or matched_at}",
+                        ev_full_nb,
                         str(rl_m.get("description") or f"Kalibratsiyalangan NVT '{pid_r}' tekshiruvi orqali holat tasdiqlandi."),
                         str(rl_m.get("remediation") or "Ushbu resursga tashqi tarmoqdan kirishni cheklang."),
                         confidence=conf_lbl,
@@ -1848,6 +1922,23 @@ class DeadHandVulnAuditor:
         run_declarative_nvt_catalog(self.db, self.http_engine, project_id, svcs_cur, log_fn)
         if svcs_cur and is_native_eligible_engine(self.http_engine) and get_go_indexer_bin() is not None:
             ports_cur = b_cur.get("ports", [])
+            dom_ip_v3 = {
+                str(d.get("domain") or "").strip().lower(): str(d.get("ip") or "").split(",")[0].strip().lower()
+                for d in b_cur.get("domains", [])
+                if isinstance(d, dict) and d.get("domain")
+            }
+            host_ports_v3: dict[str, set[int]] = {}
+            for pr_v3 in ports_cur:
+                if not isinstance(pr_v3, dict) or str(pr_v3.get("protocol") or "tcp").lower() != "tcp":
+                    continue
+                try:
+                    p_num_v3 = int(pr_v3.get("port") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if 0 < p_num_v3 <= 65535:
+                    for hk_v3 in (str(pr_v3.get("host") or "").strip("[]").lower(), str(pr_v3.get("ip") or "").strip("[]").lower()):
+                        if hk_v3:
+                            host_ports_v3.setdefault(hk_v3, set()).add(p_num_v3)
             has_lsc_verified = any(
                 "lsc" in str(f.get("category") or "").lower()
                 or "package" in str(f.get("confidence") or "").lower()
@@ -1869,7 +1960,11 @@ class DeadHandVulnAuditor:
                 if orig_v3 in seen_v3_orig:
                     continue
                 seen_v3_orig.add(orig_v3)
-                raw_kb = build_host_kb_facts(svc_v3, open_ports=ports_cur)
+                hn_v3 = (pu_v3.hostname or "").strip("[]").lower()
+                scoped_pts_v3 = set(host_ports_v3.get(hn_v3, set()))
+                if hn_v3 in dom_ip_v3 and dom_ip_v3[hn_v3]:
+                    scoped_pts_v3.update(host_ports_v3.get(dom_ip_v3[hn_v3], set()))
+                raw_kb = build_host_kb_facts(svc_v3, open_ports=scoped_pts_v3)
                 init_kb: dict[str, list[str]] = {
                     str(k): [str(x) for x in (v if isinstance(v, (list, set, tuple)) else [v]) if str(x)]
                     for k, v in raw_kb.items()
@@ -2157,6 +2252,13 @@ class DeadHandVulnAuditor:
         cpe_cnt = len(kb.get_facts("CPE/inventory"))
         log_fn(f"  [KB-GATEKEEPER] Executed: {kb.executed_plugins} | Skipped (0 ms): {kb.skipped_plugins} | CPE 2.3 Inventory: {cpe_cnt}")
         self.db.update_project_status(project_id, "VULN_AUDIT_COMPLETED")
+        try:
+            from agents.active_web_auditor import _DEDUP_LOCK, _SEEN_SOURCEMAPS_BY_PROJ
+            with _DEDUP_LOCK:
+                _SEEN_SOURCEMAPS_BY_PROJ.pop(project_id, None)
+        except Exception:
+            pass
+        release_runtime_memory(self.db)
         log_fn("--- [PHASE 2] ZAIFLIKLAR VA AVTORIZATSIYA TAHLILI YAKUNLANDI ---")
 
 

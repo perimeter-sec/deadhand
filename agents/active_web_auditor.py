@@ -632,6 +632,15 @@ def unpack_js_sourcemaps(
     all_extracted_routes: set[str] = set()
     discovered_pnpm_pkgs: set[tuple[str, str]] = set()
     total_saved_files = 0
+    lineage_file = out_root / "_sourcemap_lineage.json"
+    sm_lineage_map: dict[str, str] = {}
+    if lineage_file.is_file() and not lineage_file.is_symlink():
+        try:
+            loaded_lm = json.loads(lineage_file.read_text(encoding="utf-8", errors="ignore"))
+            if isinstance(loaded_lm, dict):
+                sm_lineage_map.update({str(k): str(v) for k, v in loaded_lm.items() if k and v})
+        except Exception:
+            pass
 
     for map_u, rm_content, rm_text in fetched_maps:
         try:
@@ -693,10 +702,13 @@ def unpack_js_sourcemaps(
             for idx_s, src_code in enumerate(contents[:60]):
                 if not src_code or not isinstance(src_code, str):
                     continue
+                raw_src_entry = sources[idx_s] if idx_s < len(sources) else ""
+                if raw_src_entry and _is_vendor_js_or_map(raw_src_entry):
+                    continue
                 if idx_s < len(rust_safe_paths) and rust_safe_paths[idx_s]:
                     parts = [p for p in rust_safe_paths[idx_s].split("/") if p and p not in (".", "..")]
                 else:
-                    raw_name = sources[idx_s] if idx_s < len(sources) else f"module_{idx_s}.ts"
+                    raw_name = raw_src_entry or f"module_{idx_s}.ts"
                     raw_clean = raw_name.replace("webpack://", "").replace("\\", "/")
                     parts = [
                         re.sub(r"[^a-zA-Z0-9_\-.]", "_", seg).strip(".")
@@ -706,6 +718,9 @@ def unpack_js_sourcemaps(
                     parts = [p for p in parts if p and p not in (".", "..")]
                 if not parts:
                     parts = [f"unpacked_{idx_s}.ts"]
+                rel_joined = "/".join(parts)
+                if _is_vendor_js_or_map(rel_joined):
+                    continue
                 cur_anc = out_root
                 has_sym_anc = out_root.is_symlink()
                 for seg_chk in parts:
@@ -720,7 +735,13 @@ def unpack_js_sourcemaps(
                     continue
                 try:
                     if _write_nofollow_0600_text(dest_f, src_code[:400000]):
+                        sm_lineage_map[rel_joined] = map_u
                         saved_files += 1
+                except Exception:
+                    pass
+            if sm_lineage_map and out_root.is_dir() and not out_root.is_symlink():
+                try:
+                    _write_nofollow_0600_text(lineage_file, json.dumps(sm_lineage_map, ensure_ascii=False))
                 except Exception:
                     pass
                 if rust_sm is None and (fast_js_token_mask(src_code) & JS_TOK_ROUTE):

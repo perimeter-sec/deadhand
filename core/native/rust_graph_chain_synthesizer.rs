@@ -1836,31 +1836,55 @@ pub fn correlate_and_build_chains_json(json_input: &str) -> String {
         })
         .collect();
 
+    let extract_origin_strict = |raw_u: &str| -> String {
+        let low = raw_u.trim().to_ascii_lowercase();
+        if let Some((sch, rest)) = low.split_once("://") {
+            let auth = rest.split('/').next().unwrap_or(rest).split('?').next().unwrap_or(rest).split('#').next().unwrap_or(rest);
+            if !auth.is_empty() {
+                if auth.contains(':') || auth.ends_with(']') {
+                    return format!("{}://{}", sch, auth);
+                }
+                let def_p = if sch == "http" { "80" } else { "443" };
+                return format!("{}://{}:{}", sch, auth, def_p);
+            }
+        }
+        String::new()
+    };
+
     if !all_api_eps.is_empty() {
-        if let Some((sf0, _)) = active_findings.iter().find(|(f, _)| {
-            !is_low_qod_or_passive_unverified(f)
-                && f.title.to_ascii_lowercase().contains("exposed javascript sourcemap")
-                && !is_vendor_js_asset(&f.asset)
-        }) {
-            push_chain(
-                &mut chains,
-                &mut seen_titles,
-                format!(
-                    "[SourceMap->API] {} + Reconstructed API Surface -> White-Box Assisted Exposure",
-                    sf0.title
-                ),
-                "High",
-                8.5,
-                vec![
-                    format!("SourceMap: {}", sf0.asset),
-                    "Reconstructed TypeScript/JSX Source".to_string(),
-                    format!("API Target: {}", all_api_eps[0]),
-                ],
-                "Production serverda ochiq qolgan SourceMap (.js.map) orqali tiklangan asl manba kodi ichki API marshrutlari va parametrlarini to'liq ochib bermoqda.".to_string(),
-                "Yashirin biznes-mantiq va API endpointlarning tahlil qilinishi.",
-                "Build jarayonida `productionSourceMap: false` o'rnating va `*.map` fayllariga tashqi kirishni yoping.".to_string(),
-                String::new(),
-            );
+        for (sf0, _) in &active_findings {
+            if is_low_qod_or_passive_unverified(sf0)
+                || !sf0.title.to_ascii_lowercase().contains("exposed javascript sourcemap")
+                || is_vendor_js_asset(&sf0.asset)
+            {
+                continue;
+            }
+            let sf_orig = extract_origin_strict(&sf0.asset);
+            if sf_orig.is_empty() {
+                continue;
+            }
+            if let Some(same_orig_ep) = all_api_eps.iter().find(|ep| extract_origin_strict(ep) == sf_orig) {
+                push_chain(
+                    &mut chains,
+                    &mut seen_titles,
+                    format!(
+                        "[SourceMap->API] {} + Reconstructed API Surface -> White-Box Assisted Exposure",
+                        sf0.title
+                    ),
+                    "High",
+                    8.5,
+                    vec![
+                        format!("SourceMap: {}", sf0.asset),
+                        "Reconstructed TypeScript/JSX Source".to_string(),
+                        format!("API Target: {}", same_orig_ep),
+                    ],
+                    "Production serverda ochiq qolgan SourceMap (.js.map) orqali tiklangan asl manba kodi shu origin'dagi ichki API marshrutlari va parametrlarini to'liq ochib bermoqda.".to_string(),
+                    "Yashirin biznes-mantiq va API endpointlarning tahlil qilinishi.",
+                    "Build jarayonida `productionSourceMap: false` o'rnating va `*.map` fayllariga tashqi kirishni yoping.".to_string(),
+                    String::new(),
+                );
+                break;
+            }
         }
     }
 

@@ -794,4 +794,30 @@ def safe_yaml_load_all_fallback(raw_text: str) -> list:
     return [d for d in docs if d is not None]
 
 
+def release_runtime_memory(db: object = None) -> None:
+    """Releases transient scan caches, shrinks SQLite page buffers, and returns freed glibc arenas to OS (<150MB RSS)."""
+    import contextlib
+    import ctypes
+    import gc
+    import sys
+
+    if db is not None:
+        with contextlib.suppress(Exception):
+            bcache = getattr(db, "_bundle_cache", None)
+            if isinstance(bcache, dict):
+                bcache.clear()
+        with contextlib.suppress(Exception):
+            lock_obj = getattr(db, "_lock", None)
+            conn_obj = getattr(db, "_conn", None)
+            if lock_obj is not None and conn_obj is not None:
+                with lock_obj:
+                    conn_obj.execute("PRAGMA shrink_memory;")
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        with contextlib.suppress(Exception):
+            libc = ctypes.CDLL("libc.so.6")
+            libc.malloc_trim(0)
+
+
+
 

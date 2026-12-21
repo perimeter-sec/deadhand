@@ -618,7 +618,7 @@ pub fn audit_http_and_tls_posture_tsv_json(tsv: &str) -> String {
                         ));
                     }
                 }
-                if is_exempt_cookie_name_rs(&ck_name) {
+                if is_exempt_cookie_name_rs(&ck_name) || crate::rust_attack_graph_scorer::is_deletion_or_empty_cookie_rs(&ck_raw) {
                     continue;
                 }
                 let ck_raw_low = ck_raw.to_ascii_lowercase();

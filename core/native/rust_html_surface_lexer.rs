@@ -732,9 +732,8 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
             if comments.len() < 6 {
                 let raw_c = std::str::from_utf8(&bytes[c_start..c_end]).unwrap_or("");
                 let trimmed = raw_c.trim();
-                if trimmed.chars().count() > 6
-                    && !contains_ascii_ci(trimmed.as_bytes(), b"social")
-                    && has_comment_keyword(trimmed.as_bytes())
+                if has_comment_keyword(trimmed.as_bytes())
+                    && crate::rust_attack_graph_scorer::is_actionable_html_dev_comment_rs(trimmed)
                 {
                     comments.push(trimmed.chars().take(140).collect::<String>());
                 }

@@ -117,6 +117,8 @@ pub fn is_vendor_js_asset(js_url: &str) -> bool {
     const VENDOR_PATH_SEGS: &[&str] = &[
         "/vendor/", "/vendors/", "/node_modules/", "/.pnpm/", "/wp-includes/",
         "/wp-admin/js/", "/libs/", "/bower_components/", "/.s/src/", "/livewire/",
+        "/javascript/jsw/", "/jsw/", "/adminlte/", "/roundcube/", "/program/js/",
+        "/tinymce/", "/ckeditor/",
     ];
     for seg in VENDOR_PATH_SEGS {
         let bare = seg.trim_start_matches('/');
@@ -161,6 +163,10 @@ pub fn is_vendor_js_asset(js_url: &str) -> bool {
         "tinymce", "ckeditor", "ckeditor5", "polyfill", "polyfills", "htmx",
         "modernizr", "videojs", "playerjs", "jwplayer", "plyr", "shaka-player",
         "clappr", "dplayer", "fontawesome", "fancybox", "gsap",
+        "adminlte", "jsw", "require", "requirejs", "prototype", "mootools",
+        "underscore", "backbone", "handlebars", "mustache", "zepto", "knockout",
+        "ext-all", "plupload", "jstree", "fullcalendar", "codemirror", "ace",
+        "monaco", "prism", "highlight",
     ];
     for tok in VENDOR_STEMS {
         if has_vendor_stem_token(fname, tok) {

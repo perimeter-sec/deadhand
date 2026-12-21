@@ -4118,6 +4118,8 @@ def fast_rust_parse_lockfiles(filename: str, content: str) -> dict[str, Any]:
 _VENDOR_JS_PATH_SEGS: tuple[str, ...] = (
     "/vendor/", "/vendors/", "/node_modules/", "/.pnpm/", "/wp-includes/",
     "/wp-admin/js/", "/lib/", "/libs/", "/bower_components/", "/.s/src/", "/livewire/",
+    "/javascript/jsw/", "/jsw/", "/adminlte/", "/roundcube/", "/program/js/",
+    "/tinymce/", "/ckeditor/",
 )
 _VENDOR_JS_STEM_RE = None
 
@@ -4132,7 +4134,10 @@ def is_vendor_js_or_map_py(url_or_path: str) -> bool:
             r"react-dom|axios|popper|popperjs|swiper|chart|chartjs|lodash|moment|"
             r"sweetalert|sweetalert2|select2|datatables|tinymce|ckeditor|ckeditor5|"
             r"polyfill|polyfills|htmx|modernizr|videojs|playerjs|jwplayer|plyr|"
-            r"shaka-player|clappr|dplayer|fontawesome|fancybox|gsap|highlight|fullcalendar)(?:$|[\-._])"
+            r"shaka-player|clappr|dplayer|fontawesome|fancybox|gsap|highlight|fullcalendar|"
+            r"adminlte|jsw|require|requirejs|prototype|mootools|underscore|backbone|"
+            r"handlebars|mustache|zepto|knockout|ext-all|plupload|jstree|codemirror|"
+            r"ace|monaco|prism)(?:$|[\-._])"
         )
     norm = str(url_or_path or "").strip().replace("\\", "/").lower()
     if not norm:

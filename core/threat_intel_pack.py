@@ -2580,6 +2580,11 @@ def _refresh_12os_and_software_aliases_if_empty() -> None:
                     "SELECT COUNT(*) FROM cve_advisories WHERE cve_id = 'CVE-2024-3400' AND max_ver = '11.0.6'"
                 ).fetchone()[0]
             )
+            has_phpsessid_sig = int(
+                rconn.execute(
+                    "SELECT COUNT(*) FROM tech_fingerprints WHERE pattern = '(?i)PHPSESSID'"
+                ).fetchone()[0]
+            )
             if (
                 sw_cnt >= 2200
                 and suse_cnt >= 10
@@ -2589,6 +2594,7 @@ def _refresh_12os_and_software_aliases_if_empty() -> None:
                 and nacos_2x_cves >= 1
                 and has_noisy_auto == 0
                 and has_dup_pan3400 == 0
+                and has_phpsessid_sig == 0
             ):
                 return
     except Exception:
