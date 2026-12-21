@@ -47,6 +47,9 @@ type WindowsPostureCollectReportGo struct {
 	UseTLS           bool                      `json:"use_tls"`
 	AuthProtocolUsed string                    `json:"auth_protocol_used,omitempty"`
 	ProductName      string                    `json:"product_name,omitempty"`
+	BuildBranch      string                    `json:"build_branch,omitempty"`
+	BuildLabEx       string                    `json:"build_lab_ex,omitempty"`
+	RebootPending    bool                      `json:"reboot_pending,omitempty"`
 	BuildMajor       int                       `json:"build_major"`
 	UBR              int                       `json:"ubr"`
 	InstalledKBs     []string                  `json:"installed_kbs,omitempty"`
@@ -112,8 +115,11 @@ var canonicalWinCisRegKeysGo = map[string]string{
 	"uselogoncredential":       "UseLogonCredential",
 	"enablelua":                "EnableLua",
 	"limitblankpassworduse":    "LimitBlankPasswordUse",
-	"requiresecuritysignature": "RequireSecuritySignature",
-	"ldapserverintegrity":      "LDAPServerIntegrity",
+	"requiresecuritysignature":    "RequireSecuritySignature",
+	"ldapserverintegrity":         "LDAPServerIntegrity",
+	"rebootpending":               "RebootPending",
+	"cbsrebootpending":            "CBSRebootPending",
+	"pendingfilerenameoperations": "PendingFileRenameOperations",
 }
 
 func bracketBareIPv6AuthorityGo(rest string) string {
@@ -373,6 +379,28 @@ func parseWsmanSoapPostureXmlGo(xmlBytes []byte, rep *WindowsPostureCollectRepor
 				if n, nErr := strconv.Atoi(val); nErr == nil && n >= 0 {
 					rep.UBR = n
 				}
+			case "buildbranch", "servicingbranch":
+				up := strings.ToUpper(strings.TrimSpace(val))
+				if up == "LDR" || up == "QFE" || up == "HOTPATCH" {
+					rep.BuildBranch = "LDR"
+				} else if up == "GDR" {
+					rep.BuildBranch = "GDR"
+				}
+			case "buildlabex", "buildlab":
+				if rep.BuildLabEx == "" {
+					rep.BuildLabEx = val
+				}
+			case "rebootpending", "cbsrebootpending":
+				if parseWinPendingFlagGo(val) {
+					rep.RebootPending = true
+					rep.Registry["RebootPending"] = "1"
+				}
+			case "pendingfilerenameoperations":
+				vl := strings.ToLower(normalizeWinRegValMsrcGo(val))
+				if vl != "" && vl != "0" {
+					rep.RebootPending = true
+					rep.Registry["PendingFileRenameOperations"] = val
+				}
 			case "version":
 				// e.g. 10.0.20348.2402
 				parts := strings.Split(val, ".")
@@ -412,6 +440,22 @@ func parseWsmanSoapPostureXmlGo(xmlBytes []byte, rep *WindowsPostureCollectRepor
 				}
 			}
 		}
+	}
+	for rk, rv := range rep.Registry {
+		kl := strings.ToLower(strings.TrimSpace(rk))
+		if (kl == "rebootpending" || kl == "cbsrebootpending") && parseWinPendingFlagGo(rv) {
+			rep.RebootPending = true
+		} else if kl == "pendingfilerenameoperations" {
+			vl := strings.ToLower(normalizeWinRegValMsrcGo(rv))
+			if vl != "" && vl != "0" {
+				rep.RebootPending = true
+			}
+		}
+	}
+	if rep.BuildMajor > 0 && rep.BuildBranch == "" {
+		effB := normalizeWinServicingBuildGo(rep.BuildMajor, rep.ProductName)
+		role := detectWinEditionRoleGo(rep.ProductName, effB, rep.UBR)
+		rep.BuildBranch = detectHostServicingBranchGo(effB, rep.UBR, role, "", rep.BuildLabEx)
 	}
 }
 

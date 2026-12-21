@@ -1579,11 +1579,23 @@ def _refresh_kev_nvt_pack_v2_if_stale() -> None:
                 conn.close()
 
 
+_ENSURED_INTEL_PACK_SIG: tuple[str, int, int] | None = None
+
+
 def ensure_offline_intel_pack() -> Path:
     """Ensures `intel/deadhand_intel.db`, CSAF MSRC/PSIRT B-Trees, wordlists, and `intel/cleanroom_kev_nvt_pack.json` exist on disk without overwriting a synced B-Tree DB."""
+    global _ENSURED_INTEL_PACK_SIG
     if not INTEL_DB_PATH.is_file():
+        _ENSURED_INTEL_PACK_SIG = None
         build_offline_intel_pack()
     else:
+        try:
+            st = INTEL_DB_PATH.stat()
+            cur_sig = (str(INTEL_DB_PATH), int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            cur_sig = None
+        if cur_sig is not None and _ENSURED_INTEL_PACK_SIG == cur_sig and INTEL_WORDLISTS_DIR.is_dir():
+            return INTEL_DB_PATH
         if not INTEL_WORDLISTS_DIR.is_dir() or not any(INTEL_WORDLISTS_DIR.glob("*.txt")):
             with contextlib.suppress(Exception):
                 _compile_seclists_wordlists(INTEL_WORDLISTS_DIR)
@@ -1592,6 +1604,9 @@ def ensure_offline_intel_pack() -> Path:
         _refresh_12os_and_software_aliases_if_empty()
         _refresh_protocol_cpe_extractors_if_empty()
         normalize_intel_db_journal_mode(INTEL_DB_PATH)
+        with contextlib.suppress(OSError):
+            st2 = INTEL_DB_PATH.stat()
+            _ENSURED_INTEL_PACK_SIG = (str(INTEL_DB_PATH), int(st2.st_mtime_ns), int(st2.st_size))
     return INTEL_DB_PATH
 
 
@@ -1652,8 +1667,6 @@ def _seed_msrc_and_netos_psirt_tables(conn: sqlite3.Connection) -> tuple[int, in
                 if bmaj_i == 20348 and ubr_i > 2849:
                     continue
                 sup_kb_s = str(w.get("superseded_by_kb") or "").strip().upper()
-                if bmaj_i == 20348 and fix_kb_s != "KB5046616":
-                    sup_kb_s = "KB5046616"
                 msrc_batch.append((
                     cid_s,
                     str(w.get("product_family") or f"Microsoft Windows (Build {bmaj_i})")[:96],
@@ -1699,9 +1712,200 @@ def _seed_msrc_and_netos_psirt_tables(conn: sqlite3.Connection) -> tuple[int, in
                 conn.executemany("INSERT OR IGNORE INTO netos_psirt_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", net_batch)
         except Exception:
             pass
+    _compile_windows_msrc_multihop_kb_dag(conn)
     w_tot = int(conn.execute("SELECT COUNT(*) FROM windows_msrc_lsc").fetchone()[0])
     n_tot = int(conn.execute("SELECT COUNT(*) FROM netos_psirt_lsc").fetchone()[0])
     return w_tot, n_tot
+
+
+_WIN_9600_SECURITY_ONLY_KBS: frozenset[str] = frozenset({
+    "KB5003220", "KB5003681", "KB5004285", "KB5005106", "KB5005627", "KB5006729", "KB5007255", "KB5008285",
+    "KB5009595", "KB5010395", "KB5011564", "KB5012639", "KB5014001", "KB5014746", "KB5015877", "KB5016683",
+    "KB5017365", "KB5018476", "KB5019958", "KB5020010", "KB5021296", "KB5022346", "KB5022894", "KB5023764",
+    "KB5025288", "KB5026409", "KB5027282", "KB5028223", "KB5029304", "KB5030287", "KB5031407",
+})
+_WIN_UTILITY_NON_LCU_KBS: frozenset[str] = frozenset({
+    "KB890830", "KB2267602", "KB915597", "KB4052623", "KB5007651",
+})
+_WIN_DUAL_EDITION_BUILDS: frozenset[int] = frozenset({9600, 14393, 17763, 26100})
+
+
+def _is_subcomponent_win_family_py(pfam_low: str) -> bool:
+    return pfam_low.startswith((
+        "microsoft .net",
+        ".net framework",
+        "internet explorer",
+        "microsoft defender",
+        "microsoft edge",
+    ))
+
+
+def _is_always_non_cumulative_win_kb_py(kb: str, summary_low: str) -> bool:
+    if kb in _WIN_UTILITY_NON_LCU_KBS or kb in _WIN_9600_SECURITY_ONLY_KBS:
+        return True
+    return any(tok in summary_low for tok in ("security only", "security-only"))
+
+
+def _is_utility_only_row_summary_py(summary_low: str) -> bool:
+    return any(
+        tok in summary_low
+        for tok in (
+            "servicing stack",
+            "malicious software removal",
+            "security intelligence update",
+            "defender antivirus",
+        )
+    )
+
+
+def _classify_win_msrc_branch_py(build_major: int, ubr: int, role: str = "") -> str:
+    _ = role
+    if ubr <= 0:
+        return "KB_ONLY"
+    if (build_major >= 10240 and 20000 <= ubr < 30000) or (0 < build_major < 10240 and 30000 <= ubr < 40000):
+        return "LDR"
+    return "GDR"
+
+
+def _compile_windows_msrc_multihop_kb_dag(conn: sqlite3.Connection) -> int:
+    """Transforms flat 1-hop star supersedence pointers into a chronological multi-hop (build, role, branch) KB DAG."""
+    rows = conn.execute(
+        "SELECT rowid, product_family, build_major, min_fixed_ubr, fixing_kb, superseded_by_kb, summary "
+        "FROM windows_msrc_lsc WHERE fixing_kb != ''"
+    ).fetchall()
+    if not rows:
+        return 0
+    builds_role_counts: dict[int, dict[str, int]] = {}
+    kb_roles_by_build: dict[int, dict[str, set[str]]] = {}
+    kb_has_os_row_by_build: dict[int, set[str]] = {}
+    non_lcu_kbs_all: set[str] = set()
+
+    for _rid, pfam, bmaj_raw, _ubr, fkb_raw, _skb, sum_raw in rows:
+        bmaj = int(bmaj_raw or 0)
+        fkb = str(fkb_raw or "").strip().upper()
+        if bmaj <= 0 or not fkb:
+            continue
+        pf_low = str(pfam or "").strip().lower()
+        sum_low = str(sum_raw or "").strip().lower()
+        if pf_low and pf_low != "microsoft defender":
+            role = "server" if "server" in pf_low else "client"
+            rc_map = builds_role_counts.setdefault(bmaj, {})
+            rc_map[role] = rc_map.get(role, 0) + 1
+            kb_roles_by_build.setdefault(bmaj, {}).setdefault(fkb, set()).add(role)
+        if _is_always_non_cumulative_win_kb_py(fkb, sum_low):
+            non_lcu_kbs_all.add(fkb)
+        elif not _is_subcomponent_win_family_py(pf_low) and not _is_utility_only_row_summary_py(sum_low):
+            kb_has_os_row_by_build.setdefault(bmaj, set()).add(fkb)
+
+    track_kb_ubr_counts: dict[tuple[int, str, str], dict[int, dict[str, int]]] = {}
+    track_kb_max_ubr: dict[tuple[int, str, str], dict[str, int]] = {}
+    row_tracks: list[tuple[int, list[tuple[int, str, str]], int, str, str]] = []
+
+    for rid, pfam, bmaj_raw, ubr_raw, fkb_raw, skb_raw, _sum_raw in rows:
+        bmaj = int(bmaj_raw or 0)
+        ubr = int(ubr_raw or 0)
+        fkb = str(fkb_raw or "").strip().upper()
+        skb = str(skb_raw or "").strip().upper()
+        if bmaj <= 0 or not fkb:
+            continue
+        pf_low = str(pfam or "").strip().lower()
+        rc_map = builds_role_counts.get(bmaj, {})
+        is_dual = (
+            bmaj in _WIN_DUAL_EDITION_BUILDS
+            and rc_map.get("server", 0) >= 8
+            and rc_map.get("client", 0) >= 8
+        )
+        kb_roles = sorted(kb_roles_by_build.get(bmaj, {}).get(fkb, set()))
+        if not is_dual:
+            eff_roles = ["unified"]
+        elif kb_roles:
+            eff_roles = kb_roles
+        else:
+            eff_roles = ["server" if "server" in pf_low else "client"]
+        is_eligible_lcu = (
+            fkb not in non_lcu_kbs_all
+            and fkb in kb_has_os_row_by_build.get(bmaj, set())
+        )
+        tkeys_for_row: list[tuple[int, str, str]] = []
+        for eff_role in eff_roles:
+            br = _classify_win_msrc_branch_py(bmaj, ubr, eff_role)
+            if br == "KB_ONLY":
+                br = "GDR"
+            tkey = (bmaj, eff_role, br)
+            tkeys_for_row.append(tkey)
+            if ubr > 0:
+                prev_mx = track_kb_max_ubr.setdefault(tkey, {}).get(fkb, 0)
+                if ubr > prev_mx:
+                    track_kb_max_ubr[tkey][fkb] = ubr
+                if is_eligible_lcu:
+                    ubr_map = track_kb_ubr_counts.setdefault(tkey, {}).setdefault(ubr, {})
+                    ubr_map[fkb] = ubr_map.get(fkb, 0) + 1
+        row_tracks.append((int(rid), tkeys_for_row, ubr, fkb, skb))
+
+    # For each servicing track, order UBR milestones u_1 < u_2 < ... < u_M and pick the primary cumulative rollup at each u_k
+    next_hop_by_track_kb: dict[tuple[tuple[int, str, str], str], str] = {}
+    top_star_by_track: dict[tuple[int, str, str], str] = {}
+    for tkey, by_ubr in track_kb_ubr_counts.items():
+        sorted_ubrs = sorted(by_ubr.keys())
+        if not sorted_ubrs:
+            continue
+        primary_rollup_at_ubr: dict[int, str] = {}
+        for u_val in sorted_ubrs:
+            kb_cnts = by_ubr[u_val]
+            # Primary cumulative rollup at milestone u_val is the KB covering the largest CVE set at that UBR
+            primary_rollup_at_ubr[u_val] = max(kb_cnts.keys(), key=lambda k: (kb_cnts[k], k))
+        top_star_by_track[tkey] = primary_rollup_at_ubr[sorted_ubrs[-1]]
+        kb_mx_map = track_kb_max_ubr.get(tkey, {})
+        for kb_cand, kb_mx in kb_mx_map.items():
+            nxt_u = next((u for u in sorted_ubrs if u > kb_mx), 0)
+            if nxt_u > 0:
+                nxt_rollup = primary_rollup_at_ubr[nxt_u]
+                if nxt_rollup and nxt_rollup != kb_cand:
+                    next_hop_by_track_kb[(tkey, kb_cand)] = nxt_rollup
+            else:
+                same_prim = primary_rollup_at_ubr.get(kb_mx, "")
+                if same_prim and same_prim != kb_cand:
+                    next_hop_by_track_kb[(tkey, kb_cand)] = same_prim
+
+    updates: list[tuple[str, int]] = []
+    for rid, tkeys, ubr, fkb, skb in row_tracks:
+        merged_edges: list[str] = []
+        os_kbs_for_build = kb_has_os_row_by_build.get(tkeys[0][0], set())
+        any_in_kb_map = False
+        any_top_star = False
+        for tkey in tkeys:
+            seq_next = next_hop_by_track_kb.get((tkey, fkb), "")
+            top_star = top_star_by_track.get(tkey, "")
+            kb_mx_map = track_kb_max_ubr.get(tkey, {})
+            if fkb == top_star:
+                any_top_star = True
+            if skb and skb in kb_mx_map:
+                any_in_kb_map = True
+            if seq_next and seq_next not in merged_edges:
+                merged_edges.append(seq_next)
+            if skb:
+                for tok in re.split(r"[,;\s]+", skb):
+                    t_up = tok.strip().upper()
+                    if not t_up or t_up == fkb or t_up == seq_next:
+                        continue
+                    if t_up == top_star and seq_next:
+                        continue
+                    if t_up in non_lcu_kbs_all or t_up not in os_kbs_for_build:
+                        continue
+                    tgt_ubr = kb_mx_map.get(t_up, 0)
+                    if tgt_ubr > max(ubr, kb_mx_map.get(fkb, ubr)) and t_up not in merged_edges:
+                        merged_edges.append(t_up)
+        new_sup = ",".join(merged_edges)
+        if not new_sup and skb and not any_top_star and not any_in_kb_map:
+            if skb not in non_lcu_kbs_all:
+                # Keep external out-of-DB supersedence token (e.g. Gate 39 delta KB5049983 -> KB5051979)
+                new_sup = skb
+        if new_sup != skb:
+            updates.append((new_sup, rid))
+
+    if updates:
+        conn.executemany("UPDATE windows_msrc_lsc SET superseded_by_kb = ? WHERE rowid = ?", updates)
+    return len(updates)
 
 
 def _seed_defensive_mit_nvts_table(conn: sqlite3.Connection) -> int:
@@ -2674,7 +2878,31 @@ def _refresh_csaf_msrc_psirt_if_empty() -> None:
         with _ro_intel_db_conn(INTEL_DB_PATH) as rconn:
             w_cnt = int(rconn.execute("SELECT COUNT(*) FROM windows_msrc_lsc").fetchone()[0])
             n_cnt = int(rconn.execute("SELECT COUNT(*) FROM netos_psirt_lsc").fetchone()[0])
-            if w_cnt >= 450 and n_cnt >= 250:
+            hop_17763 = int(
+                rconn.execute(
+                    "SELECT COUNT(DISTINCT superseded_by_kb) FROM windows_msrc_lsc "
+                    "WHERE build_major = 17763 AND superseded_by_kb != ''"
+                ).fetchone()[0]
+            )
+            stale_nonlcu_sup = int(
+                rconn.execute(
+                    "SELECT COUNT(*) FROM windows_msrc_lsc "
+                    "WHERE superseded_by_kb IN ('KB5003165','KB5003681','KB5005106','KB5004285')"
+                ).fetchone()[0]
+            )
+            broken_wdac_lcu = int(
+                rconn.execute(
+                    "SELECT COUNT(*) FROM windows_msrc_lsc "
+                    "WHERE build_major = 9600 AND fixing_kb = 'KB5022352' AND superseded_by_kb = 'KB5034819'"
+                ).fetchone()[0]
+            )
+            if (
+                w_cnt >= 450
+                and n_cnt >= 250
+                and stale_nonlcu_sup == 0
+                and broken_wdac_lcu == 0
+                and (w_cnt < 5000 or hop_17763 >= 25)
+            ):
                 return
     except Exception:
         pass
@@ -2778,6 +3006,7 @@ def get_offline_intel_status(
             "netos_psirt_lsc",
             "defensive_mit_nvts",
             "protocol_cpe_extractors",
+            "software_cpe_aliases",
         ):
             try:
                 counts[tbl] = int(conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
@@ -3722,6 +3951,7 @@ def apply_verified_intel_delta(
                 conn.executemany("INSERT OR REPLACE INTO favicon_mmh3 VALUES (?,?)", fav_tuples)
             if win_tuples:
                 conn.executemany("INSERT OR REPLACE INTO windows_msrc_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?)", win_tuples)
+                _compile_windows_msrc_multihop_kb_dag(conn)
             if netos_tuples:
                 conn.executemany("INSERT OR REPLACE INTO netos_psirt_lsc VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", netos_tuples)
             _finalize_intel_db_delete_mode(conn)
@@ -3749,17 +3979,35 @@ def apply_verified_intel_delta(
     }
 
 
+def normalize_windows_servicing_build(build_major: int, product_name: str = "") -> int:
+    bm = int(build_major or 0)
+    p_low = str(product_name or "").strip().lower()
+    if bm in (19041, 19042, 19043):
+        return 19044 if "21h2" in p_low else 19045
+    if bm == 22621 and "23h2" in p_low:
+        return 22631
+    return bm
+
+
 def query_offline_windows_msrc_advisories(
     build_major: int,
     db_path: Path | None = None,
+    *,
+    product_name: str = "",
 ) -> list[dict[str, Any]]:
-    bmaj = int(build_major or 0)
-    if bmaj <= 0:
+    raw_bmaj = int(build_major or 0)
+    if raw_bmaj <= 0:
         return []
+    query_bmaj = normalize_windows_servicing_build(raw_bmaj, product_name)
     target_db = Path(db_path) if db_path is not None else Path(ensure_offline_intel_pack())
     if not target_db.is_file() or target_db.is_symlink():
         return []
-    out: list[dict[str, Any]] = []
+    p_low = str(product_name or "").strip().lower()
+    want_server = "server" in p_low
+    want_client = (not want_server) and any(
+        tok in p_low for tok in ("windows 10", "windows 11", "windows 8", "windows rt", "enterprise", "professional", "education", "home")
+    )
+    raw_out: list[dict[str, Any]] = []
     try:
         with _ro_intel_db_conn(target_db) as conn:
             tbl = conn.execute(
@@ -3770,13 +4018,13 @@ def query_offline_windows_msrc_advisories(
             rows = conn.execute(
                 "SELECT cve_id, product_family, build_major, min_fixed_ubr, fixing_kb, superseded_by_kb, "
                 "cvss, cwe, is_kev, summary FROM windows_msrc_lsc WHERE build_major = ?",
-                (bmaj,),
+                (query_bmaj,),
             ).fetchall()
             for r in rows:
-                out.append({
+                raw_out.append({
                     "cve_id": str(r[0]),
                     "product_family": str(r[1]),
-                    "build_major": int(r[2]),
+                    "build_major": raw_bmaj,
                     "min_fixed_ubr": int(r[3]),
                     "fixing_kb": str(r[4]),
                     "superseded_by_kb": str(r[5]),
@@ -3787,7 +4035,43 @@ def query_offline_windows_msrc_advisories(
                 })
     except Exception:
         return []
-    return out
+    if query_bmaj in _WIN_DUAL_EDITION_BUILDS and (want_server or want_client) and raw_out:
+        kb_has_srv: set[str] = set()
+        kb_has_cli: set[str] = set()
+        srv_cnt = 0
+        cli_cnt = 0
+        for it in raw_out:
+            pf_l = it["product_family"].strip().lower()
+            fk_u = it["fixing_kb"].strip().upper()
+            if not pf_l or pf_l == "microsoft defender":
+                continue
+            if "server" in pf_l:
+                srv_cnt += 1
+                if fk_u:
+                    kb_has_srv.add(fk_u)
+            else:
+                cli_cnt += 1
+                if fk_u:
+                    kb_has_cli.add(fk_u)
+        if srv_cnt >= 8 and cli_cnt >= 8:
+            target_kb_set = kb_has_srv if want_server else kb_has_cli
+            filtered: list[dict[str, Any]] = []
+            for it in raw_out:
+                pf_l = it["product_family"].strip().lower()
+                fk_u = it["fixing_kb"].strip().upper()
+                if want_server and ("windows rt" in pf_l or "on windows 8.1" in pf_l):
+                    continue
+                if fk_u and (fk_u in kb_has_srv or fk_u in kb_has_cli):
+                    if fk_u in target_kb_set:
+                        filtered.append(it)
+                elif pf_l and pf_l != "microsoft defender":
+                    if ("server" in pf_l) == want_server:
+                        filtered.append(it)
+                else:
+                    filtered.append(it)
+            if filtered:
+                return filtered
+    return raw_out
 
 
 def query_offline_netos_psirt_advisories(

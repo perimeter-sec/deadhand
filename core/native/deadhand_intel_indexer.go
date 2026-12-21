@@ -187,6 +187,7 @@ func main() {
 	auditK8sLive := flag.String("audit-k8s-live", "", "JSON input path (or '-') for Read-Only Live Kubernetes API posture verifier")
 	auditLdapPosture := flag.String("audit-ldap-posture", "", "JSON input path (or '-') for Read-Only Authenticated AD/LDAP Directory Posture Verifier")
 	collectWindowsPosture := flag.String("collect-windows-posture", "", "JSON input path (or '-') for Read-Only Windows WS-Management (WinRM) LSC Collector")
+	evalWindowsMsrcLsc := flag.String("eval-windows-msrc-lsc", "", "JSON input path (or '-') for Pure-Go Windows MSRC Multi-Hop KB DAG & GDR/LDR B-Tree Evaluator")
 	collectNetosPosture := flag.String("collect-netos-posture", "", "JSON input path (or '-') for Read-Only Enterprise Network OS (PAN-OS/FortiOS/RESTCONF/SSH) Collector")
 	collectSshPosture := flag.String("collect-ssh-posture", "", "JSON input path (or '-') for Pure-Go RFC 4253/8731 SSHv2 Read-Only LSC & NetOS Collector")
 	collectSmbPosture := flag.String("collect-smb-posture", "", "JSON input path (or '-') for Read-Only Authenticated SMB2/3 PE & Winreg Collector")
@@ -302,6 +303,20 @@ func main() {
 			os.Exit(1)
 		}
 		res := EvaluateScanWindowAndZoneShardsGo(req)
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *evalWindowsMsrcLsc != "" {
+		dbDef := strings.TrimSpace(*mcpDbPath)
+		if dbDef == "" {
+			dbDef = strings.TrimSpace(*mcpTsvPath)
+		}
+		res, err := EvaluateWindowsMsrcLscFromFileGo(*evalWindowsMsrcLsc, dbDef)
+		if err != nil {
+			os.Exit(1)
+		}
 		b, _ := json.Marshal(res)
 		fmt.Println(string(b))
 		return

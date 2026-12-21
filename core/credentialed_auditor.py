@@ -815,9 +815,13 @@ def run_windows_posture_lsc_audit(
         "product_name": prod_s,
         "build_major": bmaj,
         "ubr": ubr_i,
+        "build_branch": str(rep.get("build_branch") or ""),
+        "build_lab_ex": str(rep.get("build_lab_ex") or ""),
+        "file_version": str(rep.get("file_version") or ""),
+        "reboot_pending": bool(rep.get("reboot_pending")),
         "installed_kbs": list(rep.get("installed_kbs") or []),
         "registry": dict(rep.get("registry") or {}),
-        "extra_advisories": query_offline_windows_msrc_advisories(bmaj),
+        "extra_advisories": query_offline_windows_msrc_advisories(bmaj, product_name=prod_s),
     })
     written = 0
     for m_it in eval_res.get("missing_patches") or []:
@@ -1039,9 +1043,12 @@ def _evaluate_fleet_inventory_record(
             "product_name": prod_s,
             "build_major": bmaj,
             "ubr": ubr_i,
+            "build_branch": str(inv.get("build_branch") or ""),
+            "build_lab_ex": str(inv.get("build_lab_ex") or ""),
+            "reboot_pending": bool(inv.get("reboot_pending")),
             "installed_kbs": list(inv.get("installed_kbs") or []),
             "registry": dict(inv.get("registry") or {}),
-            "extra_advisories": query_offline_windows_msrc_advisories(bmaj, db_path=intel_db_path),
+            "extra_advisories": query_offline_windows_msrc_advisories(bmaj, db_path=intel_db_path, product_name=prod_s),
         })
         for m_it in eval_w.get("missing_patches") or []:
             if not isinstance(m_it, dict) or not m_it.get("title"):
@@ -1264,9 +1271,13 @@ def run_smb_posture_lsc_audit(
         "product_name": prod_s,
         "build_major": bmaj,
         "ubr": ubr_i,
+        "build_branch": str(rep.get("build_branch") or ""),
+        "build_lab_ex": str(rep.get("build_lab_ex") or ""),
+        "file_version": str(rep.get("file_version") or ""),
+        "reboot_pending": bool(rep.get("reboot_pending")),
         "installed_kbs": list(rep.get("installed_kbs") or []),
         "registry": dict(rep.get("registry") or {}),
-        "extra_advisories": query_offline_windows_msrc_advisories(bmaj),
+        "extra_advisories": query_offline_windows_msrc_advisories(bmaj, product_name=prod_s),
     })
     written = 0
     for m_it in eval_res.get("missing_patches") or []:

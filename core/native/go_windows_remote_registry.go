@@ -452,10 +452,15 @@ func collectSmb2WinregInventoryOverSessionGo(
 	}
 	defer cli.closeKey(hklm)
 
-	// 1. OS CurrentVersion & UBR
+	// 1. OS CurrentVersion, BuildLabEx & UBR
 	if cvH, err := cli.openSubKey(hklm, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`, winregKeyRead|winregWow6464Key); err == nil {
 		if pn, ok := cli.queryValueStringOrDword(cvH, "ProductName"); ok && pn != "" {
 			rep.ProductName = pn
+		}
+		if dv, ok := cli.queryValueStringOrDword(cvH, "DisplayVersion"); ok && dv != "" && rep.ProductName != "" {
+			if !strings.Contains(strings.ToLower(rep.ProductName), strings.ToLower(dv)) {
+				rep.ProductName = rep.ProductName + " " + dv
+			}
 		}
 		if cb, ok := cli.queryValueStringOrDword(cvH, "CurrentBuildNumber"); ok {
 			if n, nErr := strconv.Atoi(cb); nErr == nil && n > 0 {
@@ -467,7 +472,28 @@ func collectSmb2WinregInventoryOverSessionGo(
 				rep.UBR = u
 			}
 		}
+		if bl, ok := cli.queryValueStringOrDword(cvH, "BuildLabEx"); ok && bl != "" {
+			rep.BuildLabEx = bl
+		} else if bl2, ok2 := cli.queryValueStringOrDword(cvH, "BuildLab"); ok2 && bl2 != "" {
+			rep.BuildLabEx = bl2
+		}
 		cli.closeKey(cvH)
+	}
+	if rep.BuildMajor > 0 {
+		effB := normalizeWinServicingBuildGo(rep.BuildMajor, rep.ProductName)
+		role := detectWinEditionRoleGo(rep.ProductName, effB, rep.UBR)
+		rep.BuildBranch = detectHostServicingBranchGo(effB, rep.UBR, role, "", rep.BuildLabEx)
+	}
+	// Check CBS / Windows Update pending reboot markers so staged KBs never mask live unpatched kernel UBR
+	for _, rbSub := range []string{
+		`SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending`,
+		`SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired`,
+	} {
+		if rbH, rbErr := cli.openSubKey(hklm, rbSub, winregKeyRead|winregWow6464Key); rbErr == nil {
+			rep.RebootPending = true
+			cli.closeKey(rbH)
+			break
+		}
 	}
 
 	// 2. CIS Registry keys
@@ -484,6 +510,9 @@ func collectSmb2WinregInventoryOverSessionGo(
 	}
 	if rep.Registry == nil {
 		rep.Registry = make(map[string]string)
+	}
+	if rep.RebootPending {
+		rep.Registry["RebootPending"] = "1"
 	}
 	for _, cs := range cisSpecs {
 		if kh, err := cli.openSubKey(hklm, cs.sub, winregKeyRead|winregWow6464Key); err == nil {

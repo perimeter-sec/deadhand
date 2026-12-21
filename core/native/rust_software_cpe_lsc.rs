@@ -223,6 +223,11 @@ fn strip_sw_range_operator(raw: &str) -> (&str, bool) {
 }
 
 fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
+    parse_sw_ver_parts_for_product("", raw)
+}
+
+fn parse_sw_ver_parts_for_product(product: &str, raw: &str) -> Option<([u64; 5], i8)> {
+    let is_openssh = product.trim().eq_ignore_ascii_case("openssh");
     let mut out = [0u64; 5];
     let (mut s, _) = strip_sw_range_operator(raw);
     if s.is_empty() || s == "*" || is_iso_date_or_git_sha_sw(s) {
@@ -242,6 +247,7 @@ fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
     let mut cur_num = 0u64;
     let mut in_digits = false;
     let mut pre_rank = 0i8;
+    let mut openssh_two_seg_portable = false;
     let bytes = s.as_bytes();
     for (idx, &b) in bytes.iter().enumerate() {
         if b.is_ascii_digit() {
@@ -250,12 +256,26 @@ fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
         } else {
             if in_digits {
                 if count < 5 {
-                    out[count] = cur_num;
+                    let val = if openssh_two_seg_portable {
+                        openssh_two_seg_portable = false;
+                        cur_num.saturating_sub(1)
+                    } else {
+                        cur_num
+                    };
+                    out[count] = val;
                     count += 1;
                 }
                 cur_num = 0;
                 in_digits = false;
                 let rem = s.get(idx..).unwrap_or("");
+                if matches!(b, b'p' | b'P' | b'h' | b'H')
+                    && rem.as_bytes().get(1).is_some_and(|c| c.is_ascii_digit())
+                {
+                    if is_openssh && matches!(b, b'p' | b'P') && count == 2 {
+                        openssh_two_seg_portable = true;
+                    }
+                    continue;
+                }
                 if b.is_ascii_alphabetic() {
                     pre_rank = detect_sw_prerelease_rank(rem);
                     if pre_rank == 0 && count < 5 {
@@ -288,6 +308,9 @@ fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
                         && matches!(rb[1], b'h' | b'H' | b'p' | b'P')
                         && rb[2].is_ascii_digit()
                     {
+                        if is_openssh && matches!(rb[1], b'p' | b'P') && count == 2 {
+                            openssh_two_seg_portable = true;
+                        }
                         continue;
                     }
                 }
@@ -312,7 +335,12 @@ fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
         }
     }
     if in_digits && count < 5 {
-        out[count] = cur_num;
+        let val = if openssh_two_seg_portable {
+            cur_num.saturating_sub(1)
+        } else {
+            cur_num
+        };
+        out[count] = val;
         count += 1;
     }
     if count == 0 {
@@ -322,16 +350,17 @@ fn parse_sw_ver_parts(raw: &str) -> Option<([u64; 5], i8)> {
     }
 }
 
-fn evaluate_sw_semver_range(
+fn evaluate_sw_semver_range_for_product(
+    product: &str,
     inst_raw: &str,
     min_raw: &str,
     fixed_raw: &str,
 ) -> (bool, String, bool, bool) {
-    let Some(inst) = parse_sw_ver_parts(inst_raw) else {
+    let Some(inst) = parse_sw_ver_parts_for_product(product, inst_raw) else {
         return (false, String::new(), false, false);
     };
     let (fixed_clean, max_inc) = strip_sw_range_operator(fixed_raw);
-    let Some(fixed) = parse_sw_ver_parts(fixed_clean) else {
+    let Some(fixed) = parse_sw_ver_parts_for_product(product, fixed_clean) else {
         return (false, String::new(), false, false);
     };
     let min_trim = min_raw.trim();
@@ -343,7 +372,7 @@ fn evaluate_sw_semver_range(
     let low_ok = if unbounded_min {
         true
     } else {
-        let Some(min_v) = parse_sw_ver_parts(min_clean) else {
+        let Some(min_v) = parse_sw_ver_parts_for_product(product, min_clean) else {
             return (false, String::new(), false, false);
         };
         if (max_inc && min_v > fixed) || (!max_inc && min_v >= fixed) {
@@ -558,8 +587,9 @@ pub fn evaluate_installed_software_cpe_json(input_json: &str) -> String {
                 let mut has_same_train_patched: HashSet<String> = HashSet::new();
                 let mut has_same_train_vuln: HashSet<String> = HashSet::new();
                 for rl in rules {
-                    let (ok_pre, _, same_minor_pre, patched_pre) =
-                        evaluate_sw_semver_range(d_ver, &rl.min_ver, &rl.fixed_ver);
+                    let (ok_pre, _, same_minor_pre, patched_pre) = evaluate_sw_semver_range_for_product(
+                        &al.cpe_product, d_ver, &rl.min_ver, &rl.fixed_ver,
+                    );
                     if ok_pre && same_minor_pre {
                         has_same_train_vuln.insert(rl.cve_id.clone());
                     }
@@ -576,8 +606,9 @@ pub fn evaluate_installed_software_cpe_json(input_json: &str) -> String {
                 let mut any_kev = false;
 
                 for rl in rules {
-                    let (matched_b, disp_fix, same_minor_max, _) =
-                        evaluate_sw_semver_range(d_ver, &rl.min_ver, &rl.fixed_ver);
+                    let (matched_b, disp_fix, same_minor_max, _) = evaluate_sw_semver_range_for_product(
+                        &al.cpe_product, d_ver, &rl.min_ver, &rl.fixed_ver,
+                    );
                     if !matched_b {
                         continue;
                     }

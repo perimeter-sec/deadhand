@@ -257,6 +257,167 @@ fn windows_cpe23_for_build(build_major: u32, ubr: u32) -> String {
     format!("cpe:2.3:o:microsoft:{}:10.0.{}.{}:*:*:*:*:*:*:*", prod, build_major, ubr)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WinServicingBranch {
+    Gdr,
+    Ldr,
+    Unknown,
+}
+
+impl WinServicingBranch {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Gdr => "GDR",
+            Self::Ldr => "LDR",
+            Self::Unknown => "UNKNOWN",
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WinEditionRole {
+    Server,
+    Client,
+    Any,
+}
+
+fn normalize_win_servicing_build_rs(build_major: u32, product_name: &str) -> u32 {
+    let p_low = product_name.to_ascii_lowercase();
+    match build_major {
+        19041..=19043 => {
+            if p_low.contains("21h2") {
+                19044
+            } else {
+                19045
+            }
+        }
+        22621 if p_low.contains("23h2") => 22631,
+        _ => build_major,
+    }
+}
+
+fn detect_win_edition_role_rs(product_name: &str, eff_build: u32, raw_ubr: u32) -> WinEditionRole {
+    let p_low = product_name.trim().to_ascii_lowercase();
+    if p_low.contains("server") {
+        WinEditionRole::Server
+    } else if p_low.contains("windows 10")
+        || p_low.contains("windows 11")
+        || p_low.contains("windows 8")
+        || p_low.contains("windows rt")
+        || p_low.contains("enterprise")
+        || p_low.contains("professional")
+        || p_low.contains("education")
+        || p_low.contains("home")
+    {
+        WinEditionRole::Client
+    } else if eff_build == 26100 && raw_ubr >= 32000 {
+        WinEditionRole::Server
+    } else if eff_build == 26100 && (8800..20000).contains(&raw_ubr) {
+        WinEditionRole::Client
+    } else {
+        WinEditionRole::Any
+    }
+}
+
+fn classify_win_ubr_branch_rs(
+    eff_build: u32,
+    ubr: u32,
+    _role: WinEditionRole,
+) -> WinServicingBranch {
+    if ubr == 0 {
+        return WinServicingBranch::Unknown;
+    }
+    if (eff_build >= 10240 && (20000..30000).contains(&ubr))
+        || (eff_build > 0 && eff_build < 10240 && (30000..40000).contains(&ubr))
+    {
+        WinServicingBranch::Ldr
+    } else {
+        WinServicingBranch::Gdr
+    }
+}
+
+fn detect_host_servicing_branch_rs(
+    eff_build: u32,
+    raw_ubr: u32,
+    role: WinEditionRole,
+    branch_hint: &str,
+    build_lab_ex: &str,
+) -> WinServicingBranch {
+    let b_low = branch_hint.trim().to_ascii_lowercase();
+    if matches!(b_low.as_str(), "ldr" | "qfe" | "hotpatch" | "limited") {
+        return WinServicingBranch::Ldr;
+    }
+    if matches!(b_low.as_str(), "gdr" | "general") {
+        return WinServicingBranch::Gdr;
+    }
+    let lab_low = build_lab_ex.trim().to_ascii_lowercase();
+    if lab_low.contains("_ldr")
+        || lab_low.contains("_qfe")
+        || lab_low.contains(".ldr.")
+        || lab_low.contains(".qfe.")
+        || lab_low.contains("svc_hotpatch")
+        || lab_low.contains("hotpatch")
+    {
+        return WinServicingBranch::Ldr;
+    }
+    if lab_low.contains("_gdr") || lab_low.contains(".gdr.") {
+        return WinServicingBranch::Gdr;
+    }
+    classify_win_ubr_branch_rs(eff_build, raw_ubr, role)
+}
+
+fn is_subcomponent_product_family_rs(pf_low: &str) -> bool {
+    pf_low.starts_with("microsoft .net")
+        || pf_low.starts_with(".net framework")
+        || pf_low.starts_with("internet explorer")
+        || pf_low.starts_with("microsoft defender")
+        || pf_low.starts_with("microsoft edge")
+}
+
+const WIN_9600_SECURITY_ONLY_KBS: &[&str] = &[
+    "KB5003220", "KB5003681", "KB5004285", "KB5005106", "KB5005627", "KB5006729", "KB5007255",
+    "KB5008285", "KB5009595", "KB5010395", "KB5011564", "KB5012639", "KB5014001", "KB5014746",
+    "KB5015877", "KB5016683", "KB5017365", "KB5018476", "KB5019958", "KB5020010", "KB5021296",
+    "KB5022346", "KB5022894", "KB5023764", "KB5025288", "KB5026409", "KB5027282", "KB5028223",
+    "KB5029304", "KB5030287", "KB5031407",
+];
+
+fn parse_win_pending_flag_rs(raw: &str) -> bool {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    if let Some(hex_s) = low.strip_prefix("0x") {
+        if let Ok(hv) = u64::from_str_radix(hex_s, 16) {
+            return hv != 0;
+        }
+    }
+    if low.chars().all(|c| c.is_ascii_digit()) {
+        return low.parse::<u64>().is_ok_and(|n| n != 0);
+    }
+    matches!(low.as_str(), "true" | "yes")
+}
+fn is_dual_edition_win_build_rs(eff_build: u32) -> bool {
+    matches!(eff_build, 9600 | 14393 | 17763 | 26100)
+}
+
+fn is_always_non_cumulative_kb_rs(kb: &str, summary_low: &str) -> bool {
+    if matches!(kb, "KB890830" | "KB2267602" | "KB915597" | "KB4052623" | "KB5007651") {
+        return true;
+    }
+    if WIN_9600_SECURITY_ONLY_KBS.contains(&kb) {
+        return true;
+    }
+    summary_low.contains("security only") || summary_low.contains("security-only")
+}
+
+fn is_utility_row_summary_rs(summary_low: &str) -> bool {
+    summary_low.contains("servicing stack")
+        || summary_low.contains("malicious software removal")
+        || summary_low.contains("security intelligence update")
+        || summary_low.contains("defender antivirus")
+}
+
 fn is_kb_satisfied_by_dag(
     fixing_kb: &str,
     installed_kbs: &HashSet<String>,
@@ -273,7 +434,7 @@ fn is_kb_satisfied_by_dag(
     visited.insert(fixing_kb.to_string());
     q.push_back((fixing_kb.to_string(), 0));
     while let Some((cur, depth)) = q.pop_front() {
-        if depth >= 16 {
+        if depth >= 256 {
             continue;
         }
         if let Some(next_list) = sup_graph.get(&cur) {
@@ -301,167 +462,16 @@ pub fn evaluate_windows_lsc_json(raw_json: &str) -> String {
     let host = ast.get("host").and_then(|v| v.as_str()).unwrap_or("windows-host").trim();
     let asset_uri = ast.get("asset_uri").and_then(|v| v.as_str()).unwrap_or(host).trim();
     let product_name = ast.get("product_name").and_then(|v| v.as_str()).unwrap_or("Microsoft Windows").trim();
-    let build_major = parse_u32_json(ast.get("build_major"));
+    let raw_build_major = parse_u32_json(ast.get("build_major"));
+    let eff_build = normalize_win_servicing_build_rs(raw_build_major, product_name);
     let raw_ubr = parse_u32_json(ast.get("ubr"));
-
-    let mut installed_kbs: HashSet<String> = HashSet::new();
-    if let Some(arr) = ast.get("installed_kbs").and_then(|v| v.as_arr()) {
-        for item in arr {
-            if let Some(ks) = item.as_str() {
-                let nk = normalize_kb_token(ks);
-                if !nk.is_empty() {
-                    installed_kbs.insert(nk);
-                }
-            }
-        }
-    }
-
-    let mut kb_ubr_map: HashMap<String, u32> = HashMap::new();
-    for &(bm, kb, ubr_v) in WIN_KNOWN_KB_UBR {
-        if bm == build_major {
-            kb_ubr_map.insert(kb.to_string(), ubr_v);
-        }
-    }
-
-    struct EvalAdv {
-        cve: String,
-        min_fixed_ubr: u32,
-        fixing_kb: String,
-        cvss: f64,
-        cwe: String,
-        is_kev: bool,
-        title: String,
-    }
-
-    let mut sup_graph: HashMap<String, Vec<String>> = HashMap::new();
-    let mut rules_for_build: Vec<EvalAdv> = Vec::new();
-    let mut seen_cves: HashSet<String> = HashSet::new();
-
-    for r in WINDOWS_MSRC_BASELINE {
-        if r.build_major == build_major {
-            seen_cves.insert(r.cve.to_string());
-            rules_for_build.push(EvalAdv {
-                cve: r.cve.to_string(),
-                min_fixed_ubr: r.min_fixed_ubr,
-                fixing_kb: r.fixing_kb.to_string(),
-                cvss: r.cvss,
-                cwe: r.cwe.to_string(),
-                is_kev: r.is_kev,
-                title: r.title.to_string(),
-            });
-        }
-    }
-
-    if let Some(extra_arr) = ast.get("extra_advisories").and_then(|v| v.as_arr()) {
-        for ex in extra_arr {
-            let ex_bm = parse_u32_json(ex.get("build_major"));
-            if ex_bm != 0 && ex_bm != build_major {
-                continue;
-            }
-            let cve_s = ex.get("cve_id").or_else(|| ex.get("cve")).and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_uppercase();
-            if cve_s.is_empty() {
-                continue;
-            }
-            let min_ubr = parse_u32_json(ex.get("min_fixed_ubr"));
-            let fix_kb = normalize_kb_token(ex.get("fixing_kb").and_then(|v| v.as_str()).unwrap_or(""));
-            if ex_bm == build_major && !fix_kb.is_empty() && min_ubr > 0 {
-                let prev = kb_ubr_map.get(&fix_kb).copied().unwrap_or(0);
-                if min_ubr > prev {
-                    kb_ubr_map.insert(fix_kb.clone(), min_ubr);
-                }
-            }
-            if let Some(sup_raw) = ex.get("superseded_by_kb").and_then(|v| v.as_str()) {
-                for tok in sup_raw.split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace()) {
-                    let sup_kb = normalize_kb_token(tok);
-                    if !fix_kb.is_empty() && !sup_kb.is_empty() {
-                        sup_graph.entry(fix_kb.clone()).or_default().push(sup_kb);
-                    }
-                }
-            } else if let Some(sup_arr) = ex.get("superseded_by_kb").and_then(|v| v.as_arr()) {
-                for item in sup_arr {
-                    if let Some(tok) = item.as_str() {
-                        let sup_kb = normalize_kb_token(tok);
-                        if !fix_kb.is_empty() && !sup_kb.is_empty() {
-                            sup_graph.entry(fix_kb.clone()).or_default().push(sup_kb);
-                        }
-                    }
-                }
-            }
-            if seen_cves.insert(cve_s.clone()) {
-                let cvss_v = parse_f64_json(ex.get("cvss"), 7.8);
-                let cwe_s = ex.get("cwe").and_then(|v| v.as_str()).unwrap_or("CWE-1104").trim().to_string();
-                let kev_b = ex.get("is_kev").and_then(|v| v.as_bool()).unwrap_or(false)
-                    || parse_u32_json(ex.get("is_kev")) == 1;
-                let sum_s = ex.get("summary").or_else(|| ex.get("title")).and_then(|v| v.as_str()).unwrap_or("Windows MSRC Cumulative Security Update Missing").trim().to_string();
-                rules_for_build.push(EvalAdv {
-                    cve: cve_s,
-                    min_fixed_ubr: min_ubr,
-                    fixing_kb: fix_kb,
-                    cvss: cvss_v,
-                    cwe: cwe_s,
-                    is_kev: kev_b,
-                    title: sum_s,
-                });
-            }
-        }
-    }
-
-    let mut effective_ubr = raw_ubr;
-    for ikb in &installed_kbs {
-        if let Some(&k_ubr) = kb_ubr_map.get(ikb) {
-            if k_ubr > effective_ubr {
-                effective_ubr = k_ubr;
-            }
-        }
-    }
-
-    let cpe23 = windows_cpe23_for_build(build_major, effective_ubr);
-    let mut missing_json: Vec<String> = Vec::new();
-    if build_major > 0 {
-        for adv in &rules_for_build {
-            if adv.min_fixed_ubr == 0 && adv.fixing_kb.trim().is_empty() {
-                continue;
-            }
-            let patched_by_ubr = adv.min_fixed_ubr > 0 && effective_ubr >= adv.min_fixed_ubr;
-            let patched_by_dag = is_kb_satisfied_by_dag(&adv.fixing_kb, &installed_kbs, &sup_graph);
-            if patched_by_ubr || patched_by_dag {
-                continue;
-            }
-            let sev = sev_from_cvss(adv.cvss);
-            let kev_lbl = if adv.is_kev { " [CISA-KEV]" } else { "" };
-            let ev = format!(
-                "OS: {} (Build {}.{}) < Fixed {}.{} ({}) | {}",
-                product_name, build_major, effective_ubr, build_major, adv.min_fixed_ubr, adv.fixing_kb, cpe23
-            );
-            let rem = format!(
-                "Microsoft Windows Update yig'ma yangilanishini ({} yoki Build >={}.{}) o'rnating va serverni qayta yuklang.",
-                if adv.fixing_kb.is_empty() { "latest MSRC rollup" } else { &adv.fixing_kb },
-                build_major,
-                adv.min_fixed_ubr
-            );
-            missing_json.push(format!(
-                concat!(
-                    "{{\"cve\":\"{}\",\"title\":\"[CONFIRMED] {} ({}) [{}]{}\",\"severity\":\"{}\",",
-                    "\"cvss\":{:.1},\"cwe\":\"{}\",\"fixing_kb\":\"{}\",\"min_fixed_ubr\":{},\"is_kev\":{},",
-                    "\"asset\":\"{}\",\"evidence\":\"{}\",\"remediation\":\"{}\",\"qod\":99}}"
-                ),
-                j_esc(&adv.cve),
-                j_esc(&adv.title),
-                j_esc(host),
-                j_esc(&adv.cve),
-                kev_lbl,
-                sev,
-                adv.cvss,
-                j_esc(&adv.cwe),
-                j_esc(&adv.fixing_kb),
-                adv.min_fixed_ubr,
-                if adv.is_kev { "true" } else { "false" },
-                j_esc(asset_uri),
-                j_esc(&ev),
-                j_esc(&rem),
-            ));
-        }
-    }
+    let branch_hint = ast.get("build_branch").and_then(|v| v.as_str()).unwrap_or("");
+    let build_lab_ex = ast
+        .get("build_lab_ex")
+        .or_else(|| ast.get("file_version"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let host_role = detect_win_edition_role_rs(product_name, eff_build, raw_ubr);
 
     let mut reg_map: HashMap<String, String> = HashMap::new();
     if let Some(reg_obj) = ast.get("registry").and_then(|v| v.as_obj()) {
@@ -481,6 +491,513 @@ pub fn evaluate_windows_lsc_json(raw_json: &str) -> String {
             if !val_s.is_empty() {
                 reg_map.insert(rk.trim().to_ascii_lowercase(), val_s);
             }
+        }
+    }
+
+    let reboot_pending = ast
+        .get("reboot_pending")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || parse_u32_json(ast.get("reboot_pending")) != 0
+        || ast
+            .get("reboot_pending")
+            .and_then(|v| v.as_str())
+            .is_some_and(parse_win_pending_flag_rs)
+        || reg_map
+            .get("rebootpending")
+            .is_some_and(|s| parse_win_pending_flag_rs(s))
+        || reg_map
+            .get("cbsrebootpending")
+            .is_some_and(|s| parse_win_pending_flag_rs(s))
+        || reg_map
+            .get("pendingfilerenameoperations")
+            .is_some_and(|s| !s.is_empty() && s != "0");
+
+    let mut installed_kbs: HashSet<String> = HashSet::new();
+    if let Some(arr) = ast.get("installed_kbs").and_then(|v| v.as_arr()) {
+        for item in arr {
+            if let Some(ks) = item.as_str() {
+                let nk = normalize_kb_token(ks);
+                if !nk.is_empty() {
+                    installed_kbs.insert(nk);
+                }
+            }
+        }
+    }
+
+    let mut known_rollup_kbs: HashSet<String> = HashSet::new();
+    let mut kb_gdr_ubr_map: HashMap<String, u32> = HashMap::new();
+    let mut kb_ldr_ubr_map: HashMap<String, u32> = HashMap::new();
+    let mut sup_graph: HashMap<String, Vec<String>> = HashMap::new();
+    let mut has_incoming_sup: HashSet<String> = HashSet::new();
+
+    let mut add_sup_edge = |from_kb: &str, to_kb: &str| {
+        if !from_kb.is_empty() && !to_kb.is_empty() && from_kb != to_kb {
+            let list = sup_graph.entry(from_kb.to_string()).or_default();
+            if !list.iter().any(|x| x == to_kb) {
+                list.push(to_kb.to_string());
+            }
+            has_incoming_sup.insert(to_kb.to_string());
+        }
+    };
+
+    let mut prev_builtin_kb: Option<String> = None;
+    for &(bm, kb, ubr_v) in WIN_KNOWN_KB_UBR {
+        if bm == eff_build || (eff_build == 19044 && bm == 19045) {
+            known_rollup_kbs.insert(kb.to_string());
+            kb_gdr_ubr_map.insert(kb.to_string(), ubr_v);
+            if let Some(ref prev_k) = prev_builtin_kb {
+                add_sup_edge(prev_k, kb);
+            }
+            prev_builtin_kb = Some(kb.to_string());
+        }
+    }
+
+    struct EvalAdv {
+        cve: String,
+        gdr_min_ubr: u32,
+        ldr_min_ubr: u32,
+        gdr_kb: String,
+        ldr_kb: String,
+        fixing_kbs: Vec<String>,
+        is_os_adv: bool,
+        cvss: f64,
+        cwe: String,
+        is_kev: bool,
+        title: String,
+    }
+
+    let mut rules_for_build: Vec<EvalAdv> = Vec::new();
+    let mut cve_idx_map: HashMap<String, usize> = HashMap::new();
+
+    let mut upsert_eval_adv = |cve_s: String,
+                               min_ubr: u32,
+                               fix_kb: String,
+                               is_os_row: bool,
+                               cvss_v: f64,
+                               cwe_s: String,
+                               kev_b: bool,
+                               title_s: String| {
+        let br = classify_win_ubr_branch_rs(eff_build, min_ubr, host_role);
+        if let Some(&idx) = cve_idx_map.get(&cve_s) {
+            let ent = &mut rules_for_build[idx];
+            if br == WinServicingBranch::Ldr {
+                if min_ubr > 0 && (ent.ldr_min_ubr == 0 || min_ubr < ent.ldr_min_ubr) {
+                    ent.ldr_min_ubr = min_ubr;
+                    if !fix_kb.is_empty() {
+                        ent.ldr_kb = fix_kb.clone();
+                    }
+                }
+            } else if min_ubr > 0 && (ent.gdr_min_ubr == 0 || min_ubr < ent.gdr_min_ubr) {
+                ent.gdr_min_ubr = min_ubr;
+                if !fix_kb.is_empty() {
+                    ent.gdr_kb = fix_kb.clone();
+                }
+            }
+            if !fix_kb.is_empty() && !ent.fixing_kbs.contains(&fix_kb) {
+                ent.fixing_kbs.push(fix_kb);
+            }
+            if is_os_row {
+                ent.is_os_adv = true;
+            }
+            if kev_b {
+                ent.is_kev = true;
+            }
+            if cvss_v > ent.cvss {
+                ent.cvss = cvss_v;
+            }
+        } else {
+            let idx = rules_for_build.len();
+            cve_idx_map.insert(cve_s.clone(), idx);
+            let (g_ubr, l_ubr, g_kb, l_kb) = if br == WinServicingBranch::Ldr {
+                (0, min_ubr, String::new(), fix_kb.clone())
+            } else {
+                (min_ubr, 0, fix_kb.clone(), String::new())
+            };
+            let mut fkbs = Vec::new();
+            if !fix_kb.is_empty() {
+                fkbs.push(fix_kb);
+            }
+            rules_for_build.push(EvalAdv {
+                cve: cve_s,
+                gdr_min_ubr: g_ubr,
+                ldr_min_ubr: l_ubr,
+                gdr_kb: g_kb,
+                ldr_kb: l_kb,
+                fixing_kbs: fkbs,
+                is_os_adv: is_os_row,
+                cvss: cvss_v,
+                cwe: cwe_s,
+                is_kev: kev_b,
+                title: title_s,
+            });
+        }
+    };
+
+    for r in WINDOWS_MSRC_BASELINE {
+        if r.build_major == eff_build || (eff_build == 19044 && r.build_major == 19045) {
+            upsert_eval_adv(
+                r.cve.to_string(),
+                r.min_fixed_ubr,
+                r.fixing_kb.to_string(),
+                true,
+                r.cvss,
+                r.cwe.to_string(),
+                r.is_kev,
+                r.title.to_string(),
+            );
+        }
+    }
+
+    let mut non_lcu_kbs: HashSet<String> = HashSet::new();
+    let mut kb_has_os_row: HashSet<String> = known_rollup_kbs.clone();
+    let mut kb_has_subcomp_row: HashSet<String> = HashSet::new();
+    let mut deferred_sup_edges: Vec<(String, String)> = Vec::new();
+
+    if let Some(extra_arr) = ast.get("extra_advisories").and_then(|v| v.as_arr()) {
+        let mut srv_cnt = 0usize;
+        let mut cli_cnt = 0usize;
+        let mut kb_has_srv: HashSet<String> = HashSet::new();
+        let mut kb_has_cli: HashSet<String> = HashSet::new();
+        if is_dual_edition_win_build_rs(eff_build) && host_role != WinEditionRole::Any {
+            for ex in extra_arr {
+                let pf_l = ex
+                    .get("product_family")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase();
+                if pf_l.is_empty() || pf_l == "microsoft defender" {
+                    continue;
+                }
+                let fkb = normalize_kb_token(
+                    ex.get("fixing_kb").and_then(|v| v.as_str()).unwrap_or(""),
+                );
+                if pf_l.contains("server") {
+                    srv_cnt += 1;
+                    if !fkb.is_empty() {
+                        kb_has_srv.insert(fkb);
+                    }
+                } else {
+                    cli_cnt += 1;
+                    if !fkb.is_empty() {
+                        kb_has_cli.insert(fkb);
+                    }
+                }
+            }
+        }
+        let min_role_rows = if extra_arr.len() >= 64 { 8 } else { 1 };
+        let has_role_specific = is_dual_edition_win_build_rs(eff_build)
+            && host_role != WinEditionRole::Any
+            && srv_cnt >= min_role_rows
+            && cli_cnt >= min_role_rows;
+
+        for ex in extra_arr {
+            let ex_bm_raw = parse_u32_json(ex.get("build_major"));
+            let ex_bm = normalize_win_servicing_build_rs(ex_bm_raw, product_name);
+            if ex_bm != 0 && ex_bm != eff_build && ex_bm_raw != raw_build_major {
+                continue;
+            }
+            let pf_raw = ex
+                .get("product_family")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let pf_low = pf_raw.to_ascii_lowercase();
+            let fix_kb = normalize_kb_token(ex.get("fixing_kb").and_then(|v| v.as_str()).unwrap_or(""));
+            if has_role_specific {
+                if host_role == WinEditionRole::Server
+                    && (pf_low.contains("windows rt") || pf_low.contains("on windows 8.1"))
+                {
+                    continue;
+                }
+                if !fix_kb.is_empty()
+                    && (kb_has_srv.contains(&fix_kb) || kb_has_cli.contains(&fix_kb))
+                {
+                    let want_kb = if host_role == WinEditionRole::Server {
+                        kb_has_srv.contains(&fix_kb)
+                    } else {
+                        kb_has_cli.contains(&fix_kb)
+                    };
+                    if !want_kb {
+                        continue;
+                    }
+                } else if !pf_low.is_empty() && pf_low != "microsoft defender" {
+                    let is_srv = pf_low.contains("server");
+                    if (host_role == WinEditionRole::Server) != is_srv {
+                        continue;
+                    }
+                }
+            }
+            let cve_s = ex
+                .get("cve_id")
+                .or_else(|| ex.get("cve"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_uppercase();
+            if cve_s.is_empty() {
+                continue;
+            }
+            let min_ubr = parse_u32_json(ex.get("min_fixed_ubr"));
+            let sum_s = ex
+                .get("summary")
+                .or_else(|| ex.get("title"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Windows MSRC Cumulative Security Update Missing")
+                .trim()
+                .to_string();
+            let sum_low = sum_s.to_ascii_lowercase();
+            let is_subcomp_or_util = (!pf_low.is_empty() && is_subcomponent_product_family_rs(&pf_low))
+                || is_utility_row_summary_rs(&sum_low);
+            let is_always_non_lcu = !fix_kb.is_empty() && is_always_non_cumulative_kb_rs(&fix_kb, &sum_low);
+            if !fix_kb.is_empty() {
+                if is_always_non_lcu {
+                    non_lcu_kbs.insert(fix_kb.clone());
+                } else if is_subcomp_or_util {
+                    kb_has_subcomp_row.insert(fix_kb.clone());
+                } else {
+                    kb_has_os_row.insert(fix_kb.clone());
+                }
+            }
+            if !fix_kb.is_empty() && min_ubr > 0 && !non_lcu_kbs.contains(&fix_kb) {
+                if classify_win_ubr_branch_rs(eff_build, min_ubr, host_role) == WinServicingBranch::Ldr {
+                    let prev = kb_ldr_ubr_map.get(&fix_kb).copied().unwrap_or(0);
+                    if min_ubr > prev {
+                        kb_ldr_ubr_map.insert(fix_kb.clone(), min_ubr);
+                    }
+                } else {
+                    let prev = kb_gdr_ubr_map.get(&fix_kb).copied().unwrap_or(0);
+                    if min_ubr > prev {
+                        kb_gdr_ubr_map.insert(fix_kb.clone(), min_ubr);
+                    }
+                }
+            }
+            if let Some(sup_raw) = ex.get("superseded_by_kb").and_then(|v| v.as_str()) {
+                for tok in sup_raw.split(|c: char| c == ',' || c == ';' || c.is_ascii_whitespace()) {
+                    let sup_kb = normalize_kb_token(tok);
+                    if !fix_kb.is_empty() && !sup_kb.is_empty() {
+                        deferred_sup_edges.push((fix_kb.clone(), sup_kb));
+                    }
+                }
+            } else if let Some(sup_arr) = ex.get("superseded_by_kb").and_then(|v| v.as_arr()) {
+                for item in sup_arr {
+                    if let Some(tok) = item.as_str() {
+                        let sup_kb = normalize_kb_token(tok);
+                        if !fix_kb.is_empty() && !sup_kb.is_empty() {
+                            deferred_sup_edges.push((fix_kb.clone(), sup_kb));
+                        }
+                    }
+                }
+            }
+            let cvss_v = parse_f64_json(ex.get("cvss"), 7.8);
+            let cwe_s = ex
+                .get("cwe")
+                .and_then(|v| v.as_str())
+                .unwrap_or("CWE-1104")
+                .trim()
+                .to_string();
+            let kev_b = ex.get("is_kev").and_then(|v| v.as_bool()).unwrap_or(false)
+                || parse_u32_json(ex.get("is_kev")) == 1;
+            upsert_eval_adv(
+                cve_s,
+                min_ubr,
+                fix_kb,
+                !is_subcomp_or_util,
+                cvss_v,
+                cwe_s,
+                kev_b,
+                sum_s,
+            );
+        }
+    }
+
+    // Subcomponent-only or non-LCU KBs may never supersede OS Cumulative Rollup KBs
+    for (from_kb, to_kb) in deferred_sup_edges {
+        let to_is_subcomp_only = kb_has_subcomp_row.contains(&to_kb) && !kb_has_os_row.contains(&to_kb);
+        let to_is_non_lcu = non_lcu_kbs.contains(&to_kb);
+        if kb_has_os_row.contains(&from_kb) && (to_is_subcomp_only || to_is_non_lcu) {
+            continue;
+        }
+        add_sup_edge(&from_kb, &to_kb);
+    }
+
+    let os_installed_kbs: HashSet<String> = installed_kbs
+        .iter()
+        .filter(|k| {
+            let sub_only = kb_has_subcomp_row.contains(*k) && !kb_has_os_row.contains(*k);
+            !sub_only && !non_lcu_kbs.contains(*k)
+        })
+        .cloned()
+        .collect();
+
+    let mut host_branch = detect_host_servicing_branch_rs(
+        eff_build,
+        raw_ubr,
+        host_role,
+        branch_hint,
+        build_lab_ex,
+    );
+    let mut effective_gdr_ubr = if host_branch == WinServicingBranch::Gdr {
+        raw_ubr
+    } else {
+        0
+    };
+    let mut effective_ldr_ubr = if host_branch == WinServicingBranch::Ldr {
+        raw_ubr
+    } else {
+        0
+    };
+
+    if !reboot_pending {
+        for ikb in &installed_kbs {
+            if non_lcu_kbs.contains(ikb) {
+                continue;
+            }
+            if kb_has_subcomp_row.contains(ikb) && !kb_has_os_row.contains(ikb) {
+                continue;
+            }
+            // On NT 6.3 Build 9600 (Monthly Rollup vs Security-Only split), only cumulative rollups
+            // (which supersede prior rollups) may advance the global OS UBR watermark.
+            let can_advance_ubr = known_rollup_kbs.contains(ikb)
+                || has_incoming_sup.contains(ikb)
+                || eff_build >= 10240;
+            if !can_advance_ubr {
+                continue;
+            }
+            if let Some(&g_ubr) = kb_gdr_ubr_map.get(ikb) {
+                if g_ubr > effective_gdr_ubr {
+                    effective_gdr_ubr = g_ubr;
+                }
+            }
+            if let Some(&l_ubr) = kb_ldr_ubr_map.get(ikb) {
+                if l_ubr > effective_ldr_ubr {
+                    effective_ldr_ubr = l_ubr;
+                }
+            }
+        }
+    }
+    if host_branch == WinServicingBranch::Unknown {
+        if effective_ldr_ubr > 0 && effective_gdr_ubr == 0 {
+            host_branch = WinServicingBranch::Ldr;
+        } else if effective_gdr_ubr > 0 {
+            host_branch = WinServicingBranch::Gdr;
+        }
+    }
+    let effective_ubr = if host_branch == WinServicingBranch::Ldr && effective_ldr_ubr > 0 {
+        effective_ldr_ubr
+    } else if effective_gdr_ubr > 0 {
+        effective_gdr_ubr
+    } else {
+        raw_ubr
+    };
+
+    let disp_build = if raw_build_major > 0 {
+        raw_build_major
+    } else {
+        eff_build
+    };
+    let cpe23 = windows_cpe23_for_build(eff_build, effective_ubr);
+    let mut missing_json: Vec<String> = Vec::new();
+    if eff_build > 0 {
+        for adv in &rules_for_build {
+            if adv.gdr_min_ubr == 0 && adv.ldr_min_ubr == 0 && adv.fixing_kbs.is_empty() {
+                continue;
+            }
+            // LDR/Hotpatch-only advisories (gdr_min_ubr == 0, ldr_min_ubr > 0) do not apply to confirmed GDR hosts
+            if adv.gdr_min_ubr == 0
+                && adv.ldr_min_ubr > 0
+                && host_branch == WinServicingBranch::Gdr
+                && effective_ldr_ubr == 0
+            {
+                continue;
+            }
+            let patched_by_ubr = (adv.gdr_min_ubr > 0 && effective_gdr_ubr >= adv.gdr_min_ubr)
+                || (adv.ldr_min_ubr > 0 && effective_ldr_ubr >= adv.ldr_min_ubr);
+            let patched_by_dag = !reboot_pending
+                && adv.fixing_kbs.iter().any(|fkb| {
+                    if installed_kbs.contains(fkb) {
+                        return true;
+                    }
+                    let eff_set = if adv.is_os_adv {
+                        &os_installed_kbs
+                    } else {
+                        &installed_kbs
+                    };
+                    is_kb_satisfied_by_dag(fkb, eff_set, &sup_graph)
+                });
+            if patched_by_ubr || patched_by_dag {
+                continue;
+            }
+            let (target_ubr, target_kb) = if host_branch == WinServicingBranch::Ldr && adv.ldr_min_ubr > 0 {
+                (
+                    adv.ldr_min_ubr,
+                    if !adv.ldr_kb.is_empty() {
+                        adv.ldr_kb.as_str()
+                    } else {
+                        adv.fixing_kbs.first().map(|s| s.as_str()).unwrap_or("")
+                    },
+                )
+            } else {
+                (
+                    if adv.gdr_min_ubr > 0 {
+                        adv.gdr_min_ubr
+                    } else {
+                        adv.ldr_min_ubr
+                    },
+                    if !adv.gdr_kb.is_empty() {
+                        adv.gdr_kb.as_str()
+                    } else {
+                        adv.fixing_kbs.first().map(|s| s.as_str()).unwrap_or("")
+                    },
+                )
+            };
+            let sev = sev_from_cvss(adv.cvss);
+            let kev_lbl = if adv.is_kev { " [CISA-KEV]" } else { "" };
+            let rb_note = if reboot_pending { " [Reboot Pending]" } else { "" };
+            let ev = format!(
+                "OS: {} (Build {}.{} [{}]{}) < Fixed {}.{} ({}) | {}",
+                product_name,
+                disp_build,
+                effective_ubr,
+                host_branch.as_str(),
+                rb_note,
+                eff_build,
+                target_ubr,
+                target_kb,
+                cpe23
+            );
+            let rem = format!(
+                "Microsoft Windows Update yig'ma yangilanishini ({} yoki Build >={}.{}) o'rnating va serverni qayta yuklang.",
+                if target_kb.is_empty() {
+                    "latest MSRC rollup"
+                } else {
+                    target_kb
+                },
+                eff_build,
+                target_ubr
+            );
+            missing_json.push(format!(
+                concat!(
+                    "{{\"cve\":\"{}\",\"title\":\"[CONFIRMED] {} ({}) [{}]{}\",\"severity\":\"{}\",",
+                    "\"cvss\":{:.1},\"cwe\":\"{}\",\"fixing_kb\":\"{}\",\"min_fixed_ubr\":{},\"is_kev\":{},",
+                    "\"asset\":\"{}\",\"evidence\":\"{}\",\"remediation\":\"{}\",\"qod\":99}}"
+                ),
+                j_esc(&adv.cve),
+                j_esc(&adv.title),
+                j_esc(host),
+                j_esc(&adv.cve),
+                kev_lbl,
+                sev,
+                adv.cvss,
+                j_esc(&adv.cwe),
+                j_esc(target_kb),
+                target_ubr,
+                if adv.is_kev { "true" } else { "false" },
+                j_esc(asset_uri),
+                j_esc(&ev),
+                j_esc(&rem),
+            ));
         }
     }
 
@@ -580,11 +1097,13 @@ pub fn evaluate_windows_lsc_json(raw_json: &str) -> String {
     }
 
     format!(
-        "{{\"abi\":1000,\"ok\":true,\"host\":\"{}\",\"product_name\":\"{}\",\"build_major\":{},\"effective_ubr\":{},\"cpe23\":\"{}\",\"missing_patches\":[{}],\"cis_findings\":[{}]}}",
+        "{{\"abi\":1000,\"ok\":true,\"host\":\"{}\",\"product_name\":\"{}\",\"build_major\":{},\"effective_ubr\":{},\"build_branch\":\"{}\",\"reboot_pending\":{},\"cpe23\":\"{}\",\"missing_patches\":[{}],\"cis_findings\":[{}]}}",
         j_esc(host),
         j_esc(product_name),
-        build_major,
+        disp_build,
         effective_ubr,
+        host_branch.as_str(),
+        if reboot_pending { "true" } else { "false" },
         j_esc(&cpe23),
         missing_json.join(","),
         cis_json.join(",")

@@ -424,6 +424,9 @@ type Smb2PostureCollectReportGo struct {
 	ProductName      string                    `json:"product_name,omitempty"`
 	FileInspected    string                    `json:"file_inspected,omitempty"`
 	FileVersion      string                    `json:"file_version,omitempty"`
+	BuildBranch      string                    `json:"build_branch,omitempty"`
+	BuildLabEx       string                    `json:"build_lab_ex,omitempty"`
+	RebootPending    bool                      `json:"reboot_pending,omitempty"`
 	BuildMajor       int                       `json:"build_major"`
 	UBR              int                       `json:"ubr"`
 	InstalledKBs     []string                  `json:"installed_kbs,omitempty"`
@@ -432,23 +435,122 @@ type Smb2PostureCollectReportGo struct {
 	Error            string                    `json:"error,omitempty"`
 }
 
-func extractPeFixedFileVersionGo(buf []byte) (int, int, int, int, bool) {
+func extractPeVersionAsciiStringsGo(window []byte) []string {
+	var out []string
+	// 1. UTF-16LE printable ASCII runs (VS_VERSION_INFO StringFileInfo on Windows NT)
+	for off := 0; off < 2; off++ {
+		var cur []byte
+		for i := off; i+1 < len(window); i += 2 {
+			b0, b1 := window[i], window[i+1]
+			if b1 == 0 && b0 >= 0x20 && b0 <= 0x7e {
+				cur = append(cur, b0)
+			} else {
+				if len(cur) >= 4 && len(cur) <= 192 {
+					out = append(out, string(cur))
+				}
+				cur = cur[:0]
+			}
+		}
+		if len(cur) >= 4 && len(cur) <= 192 {
+			out = append(out, string(cur))
+		}
+	}
+	// 2. Narrow ASCII printable runs
+	var acur []byte
+	for i := 0; i < len(window); i++ {
+		b := window[i]
+		if b >= 0x20 && b <= 0x7e {
+			acur = append(acur, b)
+		} else {
+			if len(acur) >= 5 && len(acur) <= 192 {
+				out = append(out, string(acur))
+			}
+			acur = acur[:0]
+		}
+	}
+	if len(acur) >= 5 && len(acur) <= 192 {
+		out = append(out, string(acur))
+	}
+	return out
+}
+
+func extractPeFixedFileVersionAndBranchGo(buf []byte) (int, int, int, int, string, string, bool) {
 	// VS_FIXEDFILEINFO magic 0xFEEF04BD (little-endian: bd 04 ef fe) + StrucVersion 0x00010000
 	sig := []byte{0xbd, 0x04, 0xef, 0xfe, 0x00, 0x00, 0x01, 0x00}
 	idx := bytes.Index(buf, sig)
 	if idx < 0 || idx+16 > len(buf) {
-		return 0, 0, 0, 0, false
+		return 0, 0, 0, 0, "", "", false
 	}
 	ms := binary.LittleEndian.Uint32(buf[idx+8 : idx+12])
 	ls := binary.LittleEndian.Uint32(buf[idx+12 : idx+16])
 	maj := int(ms >> 16)
-	min := int(ms & 0xffff)
+	minV := int(ms & 0xffff)
 	bld := int(ls >> 16)
 	ubr := int(ls & 0xffff)
 	if maj <= 0 || bld <= 0 {
-		return 0, 0, 0, 0, false
+		return 0, 0, 0, 0, "", "", false
 	}
-	return maj, min, bld, ubr, true
+	// VS_FIXEDFILEINFO dwFileFlagsMask [24..28] & dwFileFlags [28..32]
+	// VS_FF_PRIVATEBUILD (0x08) | VS_FF_SPECIALBUILD (0x20) = 0x28 marks LDR/QFE private servicing binaries
+	pePrivateOrSpecial := false
+	if idx+32 <= len(buf) {
+		fMask := binary.LittleEndian.Uint32(buf[idx+24 : idx+28])
+		fFlags := binary.LittleEndian.Uint32(buf[idx+28 : idx+32])
+		if ((fFlags & fMask) & 0x00000028) != 0 {
+			pePrivateOrSpecial = true
+		}
+	}
+	wStart := idx - 128
+	if wStart < 0 {
+		wStart = 0
+	}
+	wEnd := idx + 8192
+	if wEnd > len(buf) {
+		wEnd = len(buf)
+	}
+	strs := extractPeVersionAsciiStringsGo(buf[wStart:wEnd])
+	var buildLab string
+	branchHint := ""
+	for _, s := range strs {
+		ts := strings.TrimSpace(s)
+		low := strings.ToLower(ts)
+		if buildLab == "" && (strings.Contains(low, "_ldr") ||
+			strings.Contains(low, "_qfe") ||
+			strings.Contains(low, "_gdr") ||
+			strings.Contains(low, ".ldr.") ||
+			strings.Contains(low, ".qfe.") ||
+			strings.Contains(low, ".gdr.") ||
+			strings.Contains(low, "svc_hotpatch") ||
+			strings.Contains(low, "release_svc") ||
+			strings.Contains(low, "winbuild")) {
+			if len(ts) > 128 {
+				buildLab = ts[:128]
+			} else {
+				buildLab = ts
+			}
+		}
+		if strings.Contains(low, "_ldr") ||
+			strings.Contains(low, "_qfe") ||
+			strings.Contains(low, ".ldr.") ||
+			strings.Contains(low, ".qfe.") ||
+			strings.Contains(low, "svc_hotpatch") {
+			branchHint = "LDR"
+		} else if branchHint == "" && (strings.Contains(low, "_gdr") || strings.Contains(low, ".gdr.")) {
+			branchHint = "GDR"
+		}
+	}
+	if branchHint == "" && pePrivateOrSpecial {
+		branchHint = "LDR"
+	}
+	effBuild := normalizeWinServicingBuildGo(bld, "")
+	role := detectWinEditionRoleGo("", effBuild, ubr)
+	branch := detectHostServicingBranchGo(effBuild, ubr, role, branchHint, buildLab)
+	return maj, minV, bld, ubr, branch, buildLab, true
+}
+
+func extractPeFixedFileVersionGo(buf []byte) (int, int, int, int, bool) {
+	maj, minV, bld, ubr, _, _, ok := extractPeFixedFileVersionAndBranchGo(buf)
+	return maj, minV, bld, ubr, ok
 }
 
 func buildSmb2HeaderGo(cmd uint16, msgID uint64, treeID uint32, sessionID uint64, signKey []byte, body []byte) []byte {
@@ -823,14 +925,25 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 		return rep
 	}
 	fileChunk := rdResp[dataOff : dataOff+dataLen]
-	maj, min, bld, ubr, okPe := extractPeFixedFileVersionGo(fileChunk)
+	maj, min, bld, ubr, peBranch, peLab, okPe := extractPeFixedFileVersionAndBranchGo(fileChunk)
 	if !okPe {
 		var tmpW WindowsPostureCollectReportGo
 		parseWsmanSoapPostureXmlGo(fileChunk, &tmpW)
 		if tmpW.BuildMajor > 0 {
 			rep.BuildMajor = tmpW.BuildMajor
 			rep.UBR = tmpW.UBR
-			rep.ProductName = tmpW.ProductName
+			if rep.ProductName == "" {
+				rep.ProductName = tmpW.ProductName
+			}
+			if rep.BuildBranch == "" {
+				rep.BuildBranch = tmpW.BuildBranch
+			}
+			if rep.BuildLabEx == "" {
+				rep.BuildLabEx = tmpW.BuildLabEx
+			}
+			if tmpW.RebootPending {
+				rep.RebootPending = true
+			}
 			rep.InstalledKBs = tmpW.InstalledKBs
 			if len(tmpW.InstalledApps) > 0 {
 				rep.InstalledApps = append(rep.InstalledApps, tmpW.InstalledApps...)
@@ -844,9 +957,19 @@ func CollectSmb2PostureGo(req Smb2PostureCollectReqGo) Smb2PostureCollectReportG
 		return rep
 	}
 	rep.BuildMajor = bld
-	rep.UBR = ubr
+	if rep.UBR == 0 || (!rep.RebootPending && ubr > rep.UBR) {
+		rep.UBR = ubr
+	}
 	rep.FileVersion = fmt.Sprintf("%d.%d.%d.%d", maj, min, bld, ubr)
-	rep.ProductName = fmt.Sprintf("Microsoft Windows NT Kernel (%s)", rep.FileVersion)
+	if rep.BuildLabEx == "" && peLab != "" {
+		rep.BuildLabEx = peLab
+	}
+	if rep.BuildBranch == "" || peBranch == "LDR" {
+		rep.BuildBranch = peBranch
+	}
+	if rep.ProductName == "" {
+		rep.ProductName = fmt.Sprintf("Microsoft Windows NT Kernel (%s)", rep.FileVersion)
+	}
 	rep.OK = true
 	return rep
 }

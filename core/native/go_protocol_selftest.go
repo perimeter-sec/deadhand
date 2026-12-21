@@ -3378,6 +3378,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"pure_go_postgres_v3_scram_sha256_tls13_and_advisory_lock_wire", runPureGoPostgresV3ScramTls13AndAdvisoryLockWireCheckGo},
 		{"blackout_window_scheduler_four_eyes_rbac_and_zone_cidr_sharding_wire", runBlackoutSchedulerFourEyesRbacAndZoneShardingWireCheckGo},
 		{"dynamic_cpe23_nvd_527k_btree_backport_and_lsc_guard", runDynamicCpe23NvdBtreeAndBackportCheckGo},
+		{"windows_msrc_multihop_dag_and_pe_gdr_ldr", runWindowsMsrcMultihopDagAndPeGdrLdrCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

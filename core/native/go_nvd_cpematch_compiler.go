@@ -222,64 +222,302 @@ func parseMsrcCvrfV3DocumentGo(
 			if kb == "" {
 				continue
 			}
-			pFam := ""
+			var roleFamilies []struct {
+				role string
+				fam  string
+			}
+			var srvFam, cliFam, neutFam string
 			for _, pid := range rem.ProductID {
-				if fp, ok := prodMap[strings.TrimSpace(pid)]; ok && strings.TrimSpace(fp.Value) != "" {
-					pFam = strings.TrimSpace(fp.Value)
-					break
+				fp, ok := prodMap[strings.TrimSpace(pid)]
+				if !ok || strings.TrimSpace(fp.Value) == "" {
+					continue
+				}
+				cand := strings.TrimSpace(fp.Value)
+				if cutIdx := strings.Index(cand, " for "); cutIdx > 8 {
+					cand = strings.TrimSpace(cand[:cutIdx])
+				}
+				cLow := strings.ToLower(cand)
+				if cLow == "microsoft defender" {
+					if neutFam == "" {
+						neutFam = cand
+					}
+				} else if strings.Contains(cLow, "server") {
+					if srvFam == "" {
+						srvFam = cand
+					}
+				} else if cliFam == "" {
+					cliFam = cand
 				}
 			}
-			if pFam == "" {
-				pFam = fmt.Sprintf("Microsoft Windows (Build %d)", bldMaj)
+			if isDualEditionWinBuildGo(bldMaj) {
+				if srvFam != "" {
+					roleFamilies = append(roleFamilies, struct{ role, fam string }{"srv", srvFam})
+				}
+				if cliFam != "" {
+					roleFamilies = append(roleFamilies, struct{ role, fam string }{"cli", cliFam})
+				}
 			}
-			if cutIdx := strings.Index(pFam, " for "); cutIdx > 8 {
-				pFam = strings.TrimSpace(pFam[:cutIdx])
+			if len(roleFamilies) == 0 {
+				chosen := cliFam
+				if chosen == "" {
+					chosen = srvFam
+				}
+				if chosen == "" {
+					chosen = neutFam
+				}
+				if chosen == "" {
+					chosen = fmt.Sprintf("Microsoft Windows (Build %d)", bldMaj)
+				}
+				roleFamilies = append(roleFamilies, struct{ role, fam string }{"uni", chosen})
 			}
-			dedupK := fmt.Sprintf("%s|%d|%s", cve, bldMaj, kb)
-			if _, dup := seenWin[dedupK]; dup {
-				continue
+			supKb := normalizeKbDigitsGo(rem.Supercedence)
+			if supKb == kb {
+				supKb = ""
 			}
-			seenWin[dedupK] = struct{}{}
-			*winOut = append(*winOut, WindowsMsrcCsafRecordGo{
-				CveID:         cve,
-				ProductFamily: cleanTsvFieldGo(pFam, 96),
-				BuildMajor:    bldMaj,
-				MinFixedUBR:   ubrVal,
-				FixingKB:      kb,
-				CVSS:          cvss,
-				CWE:           cwe,
-				IsKEV:         isKev,
-				Summary:       summary,
-				SpdxLicense:   "US-Gov-Public-Domain",
-			})
+			rowSummary := summary
+			if subLow == "security only" && !strings.Contains(strings.ToLower(rowSummary), "security only") {
+				rowSummary = cleanTsvFieldGo(rowSummary+" [Security Only]", 260)
+			}
+			for _, rf := range roleFamilies {
+				dedupK := fmt.Sprintf("%s|%d|%s|%s", cve, bldMaj, kb, rf.role)
+				if _, dup := seenWin[dedupK]; dup {
+					continue
+				}
+				seenWin[dedupK] = struct{}{}
+				*winOut = append(*winOut, WindowsMsrcCsafRecordGo{
+					CveID:          cve,
+					ProductFamily:  cleanTsvFieldGo(rf.fam, 96),
+					BuildMajor:     bldMaj,
+					MinFixedUBR:    ubrVal,
+					FixingKB:       kb,
+					SupersededByKB: supKb,
+					CVSS:           cvss,
+					CWE:            cwe,
+					IsKEV:          isKev,
+					Summary:        rowSummary,
+					SpdxLicense:    "US-Gov-Public-Domain",
+				})
+			}
 		}
 	}
 	return true, nil
 }
 
 func resolveCumulativeMsrcSupersedenceGo(rows []WindowsMsrcCsafRecordGo) {
-	type latestRollup struct {
-		ubr int
-		kb  string
+	if len(rows) == 0 {
+		return
 	}
-	bestByBuild := make(map[int]latestRollup, 12)
+	type msrcTrackKey struct {
+		build  int
+		role   string
+		branch string
+	}
+	buildsRoleCounts := make(map[int]map[string]int, 12)
+	kbRolesByBuild := make(map[int]map[string]map[string]bool, 12)
+	kbHasOsByBuild := make(map[int]map[string]bool, 12)
+	nonLcuAll := make(map[string]bool)
 	for _, r := range rows {
-		if r.BuildMajor <= 0 || r.MinFixedUBR <= 0 || r.FixingKB == "" {
+		if r.BuildMajor <= 0 || r.FixingKB == "" {
 			continue
 		}
-		cur := bestByBuild[r.BuildMajor]
-		if r.MinFixedUBR > cur.ubr {
-			bestByBuild[r.BuildMajor] = latestRollup{ubr: r.MinFixedUBR, kb: r.FixingKB}
+		pfLow := strings.ToLower(strings.TrimSpace(r.ProductFamily))
+		sumLow := strings.ToLower(strings.TrimSpace(r.Summary))
+		if pfLow != "" && pfLow != "microsoft defender" {
+			rl := "client"
+			if strings.Contains(pfLow, "server") {
+				rl = "server"
+			}
+			if buildsRoleCounts[r.BuildMajor] == nil {
+				buildsRoleCounts[r.BuildMajor] = make(map[string]int, 2)
+			}
+			buildsRoleCounts[r.BuildMajor][rl]++
+			if kbRolesByBuild[r.BuildMajor] == nil {
+				kbRolesByBuild[r.BuildMajor] = make(map[string]map[string]bool)
+			}
+			if kbRolesByBuild[r.BuildMajor][r.FixingKB] == nil {
+				kbRolesByBuild[r.BuildMajor][r.FixingKB] = make(map[string]bool, 2)
+			}
+			kbRolesByBuild[r.BuildMajor][r.FixingKB][rl] = true
+		}
+		if isAlwaysNonCumulativeKbGo(r.FixingKB, sumLow) {
+			nonLcuAll[r.FixingKB] = true
+		} else if !isSubcomponentProductFamilyGo(pfLow) && !isUtilityRowSummaryGo(sumLow) {
+			if kbHasOsByBuild[r.BuildMajor] == nil {
+				kbHasOsByBuild[r.BuildMajor] = make(map[string]bool)
+			}
+			kbHasOsByBuild[r.BuildMajor][r.FixingKB] = true
 		}
 	}
-	for i := range rows {
-		top, ok := bestByBuild[rows[i].BuildMajor]
-		if !ok || top.kb == "" {
+
+	trackUbrKbCounts := make(map[msrcTrackKey]map[int]map[string]int, 16)
+	trackKbMaxUbr := make(map[msrcTrackKey]map[string]int, 16)
+	rowTracks := make([][]msrcTrackKey, len(rows))
+
+	for i, r := range rows {
+		if r.BuildMajor <= 0 || r.FixingKB == "" {
 			continue
 		}
-		if rows[i].SupersededByKB == "" && rows[i].FixingKB != top.kb && rows[i].MinFixedUBR <= top.ubr {
-			rows[i].SupersededByKB = top.kb
+		pfLow := strings.ToLower(strings.TrimSpace(r.ProductFamily))
+		rcMap := buildsRoleCounts[r.BuildMajor]
+		minSplit := 1
+		if len(rows) >= 64 {
+			minSplit = 8
 		}
+		isDual := isDualEditionWinBuildGo(r.BuildMajor) && rcMap["server"] >= minSplit && rcMap["client"] >= minSplit
+		var effRoles []string
+		if !isDual {
+			effRoles = []string{"unified"}
+		} else {
+			kr := kbRolesByBuild[r.BuildMajor][r.FixingKB]
+			if kr["client"] {
+				effRoles = append(effRoles, "client")
+			}
+			if kr["server"] {
+				effRoles = append(effRoles, "server")
+			}
+			if len(effRoles) == 0 {
+				if strings.Contains(pfLow, "server") {
+					effRoles = []string{"server"}
+				} else {
+					effRoles = []string{"client"}
+				}
+			}
+		}
+		isEligibleLcu := !nonLcuAll[r.FixingKB] && kbHasOsByBuild[r.BuildMajor][r.FixingKB]
+		for _, effRole := range effRoles {
+			roleEnum := winRoleClientGo
+			if effRole == "server" {
+				roleEnum = winRoleServerGo
+			}
+			br := classifyWinUbrBranchGo(r.BuildMajor, r.MinFixedUBR, roleEnum)
+			if br == "" || br == "UNKNOWN" {
+				br = "GDR"
+			}
+			tk := msrcTrackKey{build: r.BuildMajor, role: effRole, branch: br}
+			rowTracks[i] = append(rowTracks[i], tk)
+			if r.MinFixedUBR > 0 {
+				if trackKbMaxUbr[tk] == nil {
+					trackKbMaxUbr[tk] = make(map[string]int)
+				}
+				if r.MinFixedUBR > trackKbMaxUbr[tk][r.FixingKB] {
+					trackKbMaxUbr[tk][r.FixingKB] = r.MinFixedUBR
+				}
+				if isEligibleLcu {
+					if trackUbrKbCounts[tk] == nil {
+						trackUbrKbCounts[tk] = make(map[int]map[string]int)
+					}
+					if trackUbrKbCounts[tk][r.MinFixedUBR] == nil {
+						trackUbrKbCounts[tk][r.MinFixedUBR] = make(map[string]int)
+					}
+					trackUbrKbCounts[tk][r.MinFixedUBR][r.FixingKB]++
+				}
+			}
+		}
+	}
+
+	type trackKbPair struct {
+		tk msrcTrackKey
+		kb string
+	}
+	nextHop := make(map[trackKbPair]string, 256)
+	topRollup := make(map[msrcTrackKey]string, 16)
+
+	for tk, byUbr := range trackUbrKbCounts {
+		ubrs := make([]int, 0, len(byUbr))
+		for u := range byUbr {
+			ubrs = append(ubrs, u)
+		}
+		sortIntsAscMsrcGo(ubrs)
+		if len(ubrs) == 0 {
+			continue
+		}
+		primaryAtUbr := make(map[int]string, len(ubrs))
+		for _, u := range ubrs {
+			bestKb := ""
+			bestCnt := -1
+			for kb, cnt := range byUbr[u] {
+				if cnt > bestCnt || (cnt == bestCnt && kb > bestKb) {
+					bestCnt = cnt
+					bestKb = kb
+				}
+			}
+			primaryAtUbr[u] = bestKb
+		}
+		topRollup[tk] = primaryAtUbr[ubrs[len(ubrs)-1]]
+		kbMxMap := trackKbMaxUbr[tk]
+		for kb, kbMx := range kbMxMap {
+			nxtU := 0
+			for _, u := range ubrs {
+				if u > kbMx {
+					nxtU = u
+					break
+				}
+			}
+			if nxtU > 0 {
+				cand := primaryAtUbr[nxtU]
+				if cand != "" && cand != kb {
+					nextHop[trackKbPair{tk: tk, kb: kb}] = cand
+				}
+			} else {
+				samePrim := primaryAtUbr[kbMx]
+				if samePrim != "" && samePrim != kb {
+					nextHop[trackKbPair{tk: tk, kb: kb}] = samePrim
+				}
+			}
+		}
+	}
+
+	for i := range rows {
+		r := &rows[i]
+		if r.BuildMajor <= 0 || r.FixingKB == "" || len(rowTracks[i]) == 0 {
+			continue
+		}
+		var merged []string
+		anyTop := false
+		for _, tk := range rowTracks[i] {
+			if r.FixingKB == topRollup[tk] {
+				anyTop = true
+			}
+			if seqNxt, ok := nextHop[trackKbPair{tk: tk, kb: r.FixingKB}]; ok && seqNxt != "" {
+				dup := false
+				for _, m := range merged {
+					if m == seqNxt {
+						dup = true
+						break
+					}
+				}
+				if !dup {
+					merged = append(merged, seqNxt)
+				}
+			}
+		}
+		if len(merged) > 0 {
+			r.SupersededByKB = strings.Join(merged, ",")
+		} else if r.MinFixedUBR <= 0 && !anyTop {
+			tk0 := rowTracks[i][0]
+			if topRollup[tk0] != "" && topRollup[tk0] != r.FixingKB {
+				r.SupersededByKB = topRollup[tk0]
+			}
+		} else if anyTop {
+			r.SupersededByKB = ""
+		} else if r.SupersededByKB != "" {
+			tk0 := rowTracks[i][0]
+			if supU, hasSup := trackKbMaxUbr[tk0][r.SupersededByKB]; hasSup && supU <= r.MinFixedUBR {
+				r.SupersededByKB = ""
+			}
+		}
+	}
+}
+
+func sortIntsAscMsrcGo(a []int) {
+	for i := 1; i < len(a); i++ {
+		v := a[i]
+		j := i - 1
+		for j >= 0 && a[j] > v {
+			a[j+1] = a[j]
+			j--
+		}
+		a[j+1] = v
 	}
 }
 
