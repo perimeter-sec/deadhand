@@ -1183,7 +1183,7 @@ func AuditK8sLivePostureGo(req *K8sLiveAuditReqGo) (*K8sLiveAuditReportGo, error
 		cl, fs := auditSingleK8sLiveTargetGo(t, req.VhostIPMap, px, req.InScope, req.OutOfScope, tms)
 		if cl != nil {
 			if req.InspectRuntimeOci && len(cl.WorkloadLineage) > 0 {
-				ociCache := make(map[string]OciArchiveIndeadhandportGo)
+				ociCache := make(map[string]OciArchiveInspectReportGo)
 				for i := range cl.WorkloadLineage {
 					wl := &cl.WorkloadLineage[i]
 					if wl.OciRegistryRef == "" {
@@ -1191,7 +1191,7 @@ func AuditK8sLivePostureGo(req *K8sLiveAuditReqGo) (*K8sLiveAuditReportGo, error
 					}
 					ociRep, cached := ociCache[wl.OciRegistryRef]
 					if !cached {
-						ociRep = InspectOciRegistryGo(OciRegistryIndeadhandqGo{
+						ociRep = InspectOciRegistryGo(OciRegistryInspectReqGo{
 							ImageRef:     wl.OciRegistryRef,
 							BearerToken:  req.RegistryBearerToken,
 							ProxyURL:     px,

@@ -1050,6 +1050,9 @@ func mapPurlEcoToVendorGo(purl string) (string, string) {
 	case "pypi":
 		return "PyPI", strings.ToLower(rest)
 	case "npm":
+		if strings.HasPrefix(strings.ToLower(rest), "%40") {
+			rest = "@" + rest[3:]
+		}
 		return "npm", rest
 	case "golang":
 		return "Go", rest
@@ -1059,10 +1062,65 @@ func mapPurlEcoToVendorGo(purl string) (string, string) {
 		return "RubyGems", rest
 	case "composer":
 		return "Packagist", rest
+	case "nuget":
+		return "NuGet", rest
 	case "maven":
 		return "Maven", strings.ReplaceAll(rest, "/", ":")
 	}
 	return "", ""
+}
+
+func normalizeScaAdvisoryVerGo(raw string, isMin bool) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimLeft(s, "<>=")
+	s = strings.TrimSpace(s)
+	if isMin {
+		if s == "" || s == "*" || s == "0" || s == "0.0.0-0" {
+			return "0.0.0"
+		}
+		if strings.HasSuffix(s, "-0") && len(s) > 2 {
+			s = strings.TrimSuffix(s, "-0")
+		}
+	}
+	low := strings.ToLower(s)
+	for _, suf := range []string{".final", "-final", ".release", "-release", ".ga", "-ga", "-jre", "-android"} {
+		if strings.HasSuffix(low, suf) && len(s) > len(suf) {
+			s = s[:len(s)-len(suf)]
+			low = strings.ToLower(s)
+			break
+		}
+	}
+	if vIdx := strings.LastIndex(low, ".v20"); vIdx > 0 {
+		allDigits := true
+		for i := vIdx + 2; i < len(low); i++ {
+			if low[i] < '0' || low[i] > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits && len(low)-(vIdx+2) >= 6 {
+			s = s[:vIdx]
+		}
+	}
+	return s
+}
+
+func isGitPseudoSemverGo(s string) bool {
+	low := strings.ToLower(strings.TrimSpace(s))
+	parts := strings.Split(low, "-")
+	if len(parts) >= 3 && len(parts[len(parts)-2]) == 14 && len(parts[len(parts)-1]) >= 7 {
+		allDig := true
+		for i := 0; i < 14; i++ {
+			if parts[len(parts)-2][i] < '0' || parts[len(parts)-2][i] > '9' {
+				allDig = false
+				break
+			}
+		}
+		if allDig {
+			return true
+		}
+	}
+	return false
 }
 
 func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, insecureHTTP bool) (*StandaloneOciAuditReportGo, error) {
@@ -1074,7 +1132,7 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 	}
 	defer rd.Close()
 
-	var cat OciArchiveIndeadhandportGo
+	var cat OciArchiveInspectReportGo
 	trimmed := strings.TrimSpace(target)
 	lowTrim := strings.ToLower(trimmed)
 	isLocalOciTar := false
@@ -1092,15 +1150,16 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 		} else if strings.HasPrefix(lowTrim, "oci-registry://") {
 			ref = "oci://" + ref[15:]
 		}
-		cat = InspectOciRegistryGo(OciRegistryIndeadhandqGo{
-			ImageRef:     ref,
-			ProxyURL:     proxyURL,
-			VerifyTLS:    !insecureHTTP,
-			InsecureHTTP: insecureHTTP,
-			TimeoutMs:    15000,
+		cat = InspectOciRegistryGo(OciRegistryInspectReqGo{
+			ImageRef:      ref,
+			ProxyURL:      proxyURL,
+			VerifyTLS:     !insecureHTTP,
+			InsecureHTTP:  insecureHTTP,
+			TimeoutMs:     15000,
+			MaxLayerBytes: 256 * 1024 * 1024,
 		})
 	} else {
-		cat = InspectOciArchiveGo(OciArchiveIndeadhandqGo{ArchivePath: trimmed})
+		cat = InspectOciArchiveGo(OciArchiveInspectReqGo{ArchivePath: trimmed})
 	}
 	if !cat.OK {
 		return nil, fmt.Errorf("oci_catalog_failed: %s", cat.Error)
@@ -1232,12 +1291,18 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 	}
 
 	for _, dep := range cat.Dependencies {
-		eco, pkg := mapPurlEcoToVendorGo(dep.Purl)
+		eco := strings.TrimSpace(dep.Ecosystem)
+		pkg := strings.TrimSpace(dep.Package)
+		if eco == "" || pkg == "" {
+			eco, pkg = mapPurlEcoToVendorGo(dep.Purl)
+		} else if strings.EqualFold(eco, "PyPI") {
+			pkg = strings.ToLower(pkg)
+		}
 		ver := strings.TrimSpace(dep.Version)
 		if eco == "" || pkg == "" || ver == "" {
 			continue
 		}
-		rows := rd.queryCvesByVendorProdGo(eco, pkg, 80)
+		rows := rd.queryCvesByVendorProdGo(eco, pkg, 2048)
 		var dCves []string
 		seenD := make(map[string]bool)
 		bestFix := ""
@@ -1249,7 +1314,16 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 					seenD[rw.CveID] = true
 					dCves = append(dCves, rw.CveID)
 				}
-				bestFix = rw.MaxVer
+				candFix := normalizeScaAdvisoryVerGo(rw.MaxVer, false)
+				if candFix != "" {
+					if bestFix == "" {
+						bestFix = candFix
+					} else if tCand, ok1 := parseSimpleSemverTupleGo(candFix); ok1 {
+						if tBest, ok2 := parseSimpleSemverTupleGo(bestFix); ok2 && cmpTuple5Go(tCand, tBest) > 0 {
+							bestFix = candFix
+						}
+					}
+				}
 				if rw.CVSS > bestCvss {
 					bestCvss = rw.CVSS
 					if strings.HasPrefix(rw.CWE, "CWE-") {
@@ -1330,28 +1404,46 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 	}, nil
 }
 
-func parseSimpleSemverTupleGo(v string) ([3]int, bool) {
+func parseSimpleSemverTupleGo(v string) ([5]int, bool) {
 	s := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(v)), "v")
-	if idx := strings.IndexAny(s, "-+"); idx >= 0 {
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
 		s = s[:idx]
+	}
+	preRank := 0
+	if idx := strings.IndexByte(s, '-'); idx >= 0 {
+		preTag := s[idx+1:]
+		s = s[:idx]
+		switch {
+		case strings.HasPrefix(preTag, "dev"):
+			preRank = -400
+		case strings.HasPrefix(preTag, "alpha") || strings.HasPrefix(preTag, "a"):
+			preRank = -300
+		case strings.HasPrefix(preTag, "beta") || strings.HasPrefix(preTag, "b"):
+			preRank = -200
+		case strings.HasPrefix(preTag, "pre") || strings.HasPrefix(preTag, "m"):
+			preRank = -150
+		case strings.HasPrefix(preTag, "rc"):
+			preRank = -100
+		}
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) < 2 || len(parts) > 4 {
-		return [3]int{}, false
+		return [5]int{}, false
 	}
-	var out [3]int
-	for i := 0; i < len(parts) && i < 3; i++ {
+	var out [5]int
+	for i := 0; i < len(parts) && i < 4; i++ {
 		n, err := strconv.Atoi(parts[i])
 		if err != nil || n < 0 {
-			return [3]int{}, false
+			return [5]int{}, false
 		}
 		out[i] = n
 	}
+	out[4] = preRank
 	return out, true
 }
 
-func cmpTuple3Go(a, b [3]int) int {
-	for i := 0; i < 3; i++ {
+func cmpTuple5Go(a, b [5]int) int {
+	for i := 0; i < 5; i++ {
 		if a[i] < b[i] {
 			return -1
 		}
@@ -1363,24 +1455,39 @@ func cmpTuple3Go(a, b [3]int) int {
 }
 
 func compareSemverSimpleGo(ver, minV, maxV string) bool {
-	cur, okC := parseSimpleSemverTupleGo(ver)
-	mxClean := strings.TrimLeft(strings.TrimSpace(maxV), "<=")
-	maxInc := strings.HasPrefix(strings.TrimSpace(maxV), "<=")
+	if isGitPseudoSemverGo(maxV) && !isGitPseudoSemverGo(ver) {
+		return false
+	}
+	verNorm := normalizeScaAdvisoryVerGo(ver, false)
+	cur, okC := parseSimpleSemverTupleGo(verNorm)
+	rawMax := strings.TrimSpace(maxV)
+	if rawMax == "" || rawMax == "*" {
+		return false
+	}
+	maxInc := strings.HasPrefix(rawMax, "<=")
+	mxClean := normalizeScaAdvisoryVerGo(rawMax, false)
 	mx, okM := parseSimpleSemverTupleGo(mxClean)
 	if !okC || !okM {
 		return false
 	}
-	mnClean := strings.TrimLeft(strings.TrimSpace(minV), ">=")
-	if mnClean != "" && mnClean != "*" && mnClean != "0" {
+	rawMin := strings.TrimSpace(minV)
+	if (rawMin == "" || rawMin == "*" || rawMin == "0") && mx[4] < 0 && cur[4] == 0 {
+		return false
+	}
+	mnClean := normalizeScaAdvisoryVerGo(rawMin, true)
+	if mnClean != "" && mnClean != "0.0.0" {
+		if isGitPseudoSemverGo(mnClean) && !isGitPseudoSemverGo(ver) {
+			return false
+		}
 		mn, okN := parseSimpleSemverTupleGo(mnClean)
-		if !okN || cmpTuple3Go(cur, mn) < 0 {
+		if !okN || cmpTuple5Go(cur, mn) < 0 {
 			return false
 		}
 	}
 	if maxInc {
-		return cmpTuple3Go(cur, mx) <= 0
+		return cmpTuple5Go(cur, mx) <= 0
 	}
-	return cmpTuple3Go(cur, mx) < 0
+	return cmpTuple5Go(cur, mx) < 0
 }
 
 func printStandaloneHelpGo() {

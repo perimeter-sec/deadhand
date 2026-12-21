@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-type OciRegistryIndeadhandqGo struct {
+type OciRegistryInspectReqGo struct {
 	ImageRef      string            `json:"image_ref"`
 	BearerToken   string            `json:"bearer_token,omitempty"`
 	Username      string            `json:"username,omitempty"`
@@ -117,8 +117,13 @@ func isValidOciTagOrDigestGo(ref string) bool {
 
 func parseOciRegistryReferenceGo(rawRef string, allowInsecureHTTP bool) (*parsedOciRegistryRefGo, error) {
 	s := strings.TrimSpace(rawRef)
-	if strings.HasPrefix(strings.ToLower(s), "oci-registry://") {
+	lowS := strings.ToLower(s)
+	if strings.HasPrefix(lowS, "oci-registry://") {
 		s = strings.TrimSpace(s[len("oci-registry://"):])
+	} else if strings.HasPrefix(lowS, "oci://") {
+		s = strings.TrimSpace(s[len("oci://"):])
+	} else if strings.HasPrefix(lowS, "docker://") {
+		s = strings.TrimSpace(s[len("docker://"):])
 	}
 	scheme := "https"
 	if strings.HasPrefix(strings.ToLower(s), "https://") {
@@ -633,12 +638,12 @@ func applyOciLayerStreamGo(
 	if len(magic4) >= 2 && magic4[0] == 0x1f && magic4[1] == 0x8b {
 		gz, gErr := gzip.NewReader(br)
 		if gErr != nil {
-			return false, gErr
+			return false, verifyLayerStreamDigestOnErrGo(br, countingReader, &bytesRead, maxCompressedBytes, expectedDigest, hasher, gErr)
 		}
 		gzCloser = gz
-		tarSrc = io.LimitReader(gz, 256*1024*1024)
+		tarSrc = io.LimitReader(gz, maxLayerDecompressedTarBytesGo)
 	} else if isZstd {
-		tarSrc = newZstdRawRleStreamReaderGo(br, 128*1024*1024)
+		tarSrc = newZstdRawRleStreamReaderGo(br, 256*1024*1024)
 	}
 	if gzCloser != nil {
 		defer gzCloser.Close()
@@ -673,7 +678,7 @@ func applyOciLayerStreamGo(
 				deletedKeys = nil
 				break
 			}
-			return isZstd, hErr
+			return isZstd, verifyLayerStreamDigestOnErrGo(br, countingReader, &bytesRead, maxCompressedBytes, expectedDigest, hasher, hErr)
 		}
 		tarEntries++
 		if tarEntries > 65536 {
@@ -727,6 +732,44 @@ func applyOciLayerStreamGo(
 				delete(layerVfs, clean)
 			}
 			storeOciTarRegularEntryWithBudgetGo(tr, clean, hdr.Size, layerVfs, &curVfsBytes, maxEntryBytes)
+		} else if hdr.Typeflag == tar.TypeDir {
+			markDeleted(clean)
+			if stagedB, exS := layerVfs[clean]; exS {
+				curVfsBytes -= int64(len(stagedB))
+				delete(layerVfs, clean)
+			}
+		} else if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink ||
+			hdr.Typeflag == tar.TypeChar || hdr.Typeflag == tar.TypeBlock || hdr.Typeflag == tar.TypeFifo {
+			markDeleted(clean)
+			if stagedB, exS := layerVfs[clean]; exS {
+				curVfsBytes -= int64(len(stagedB))
+				delete(layerVfs, clean)
+			}
+			subPrefix := clean + "/"
+			for k := range vfs {
+				if strings.HasPrefix(k, subPrefix) {
+					markDeleted(k)
+				}
+			}
+			for sk := range layerVfs {
+				if strings.HasPrefix(sk, subPrefix) {
+					curVfsBytes -= int64(len(layerVfs[sk]))
+					delete(layerVfs, sk)
+				}
+			}
+			if hdr.Typeflag == tar.TypeLink {
+				if lt := normalizeTarRelPathGo(hdr.Linkname); lt != "" {
+					if targetManifest, okT := layerVfs[lt]; okT {
+						cp := append([]byte(nil), targetManifest...)
+						layerVfs[clean] = cp
+						curVfsBytes += int64(len(cp))
+					} else if lowerManifest, okL := vfs[lt]; okL && !deletedKeys[lt] {
+						cp := append([]byte(nil), lowerManifest...)
+						layerVfs[clean] = cp
+						curVfsBytes += int64(len(cp))
+					}
+				}
+			}
 		}
 	}
 	_, _ = io.Copy(io.Discard, br)
@@ -763,9 +806,9 @@ func (c *countingOciReaderGo) Read(p []byte) (int, error) {
 	return k, err
 }
 
-func InspectOciRegistryGo(req OciRegistryIndeadhandqGo) OciArchiveIndeadhandportGo {
+func InspectOciRegistryGo(req OciRegistryInspectReqGo) OciArchiveInspectReportGo {
 	rawRef := strings.TrimSpace(req.ImageRef)
-	rep := OciArchiveIndeadhandportGo{
+	rep := OciArchiveInspectReportGo{
 		ABI:         1000,
 		OK:          false,
 		ArchivePath: rawRef,
@@ -1140,18 +1183,18 @@ func InspectOciRegistryGo(req OciRegistryIndeadhandqGo) OciArchiveIndeadhandport
 	return rep
 }
 
-func InspectOciRegistryFromJsonBytesGo(raw []byte) (OciArchiveIndeadhandportGo, error) {
-	var req OciRegistryIndeadhandqGo
+func InspectOciRegistryFromJsonBytesGo(raw []byte) (OciArchiveInspectReportGo, error) {
+	var req OciRegistryInspectReqGo
 	if err := json.Unmarshal(raw, &req); err != nil {
-		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, Error: "invalid_json"}, err
+		return OciArchiveInspectReportGo{ABI: 1000, OK: false, Error: "invalid_json"}, err
 	}
 	return InspectOciRegistryGo(req), nil
 }
 
-func InspectOciRegistryFromFileGo(jsonPath string) (OciArchiveIndeadhandportGo, error) {
+func InspectOciRegistryFromFileGo(jsonPath string) (OciArchiveInspectReportGo, error) {
 	raw, err := readJsonFileOrStdinGo(jsonPath)
 	if err != nil {
-		return OciArchiveIndeadhandportGo{ABI: 1000, OK: false, Error: "read_failed"}, err
+		return OciArchiveInspectReportGo{ABI: 1000, OK: false, Error: "read_failed"}, err
 	}
 	return InspectOciRegistryFromJsonBytesGo(raw)
 }

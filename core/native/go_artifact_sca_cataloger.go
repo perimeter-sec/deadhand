@@ -319,17 +319,18 @@ func catalogBinaryFileGo(filePath string) []CatalogedDependencyGo {
 		return nil
 	}
 	defer f.Close()
-	var hdr [4]byte
-	if _, rErr := io.ReadFull(f, hdr[:]); rErr != nil {
+	var hdr [8]byte
+	n, rErr := io.ReadFull(f, hdr[:])
+	if (rErr != nil && !errors.Is(rErr, io.ErrUnexpectedEOF)) || n < 4 {
 		return nil
 	}
-	binKind := isBinaryMagicHeaderGo(hdr[:])
+	binKind := detectExecutableMagicKindGo(hdr[:n])
 	if binKind == "" {
 		return nil
 	}
 	var out []CatalogedDependencyGo
 	out = append(out, catalogGoBuildInfoFileGo(filePath)...)
-	if depSec := extractRustDepV0FromReaderAtGo(f, binKind); len(depSec) > 0 {
+	if depSec := extractRustDepV0AnyMachoGo(f, binKind); len(depSec) > 0 {
 		out = append(out, parseRustAuditableZlibGo(depSec, filePath)...)
 	}
 	return out
@@ -381,13 +382,13 @@ func parseMavenPomPropertiesBytesGo(data []byte, artifactPath string) *Cataloged
 func inspectZipEntriesMavenGo(files []*zip.File, artifactPath string, allowNested bool) []CatalogedDependencyGo {
 	var out []CatalogedDependencyGo
 	var classSymbols []string
-	var mfTitle, mfSymName, mfVer string
+	var manifestDep *CatalogedDependencyGo
 	limit := len(files)
 	if limit > 65536 {
 		limit = 65536
 	}
 	pomOpens := 0
-	nestedBytesBudget := 32 * 1024 * 1024
+	nestedBudget := int64(512 * 1024 * 1024)
 	nestedCount := 0
 	for i := 0; i < limit; i++ {
 		zf := files[i]
@@ -409,33 +410,14 @@ func inspectZipEntriesMavenGo(files []*zip.File, artifactPath string, allowNeste
 			if rc, err := zf.Open(); err == nil {
 				b, rErr := io.ReadAll(io.LimitReader(rc, 65536))
 				_ = rc.Close()
-				if rErr == nil {
-					for _, ln := range strings.Split(string(b), "\n") {
-						lt := strings.TrimSpace(ln)
-						if kv := strings.SplitN(lt, ":", 2); len(kv) == 2 {
-							k := strings.ToLower(strings.TrimSpace(kv[0]))
-							v := strings.TrimSpace(kv[1])
-							switch k {
-							case "bundle-symbolicname":
-								if semi := strings.IndexByte(v, ';'); semi > 0 {
-									v = strings.TrimSpace(v[:semi])
-								}
-								mfSymName = v
-							case "implementation-title":
-								mfTitle = v
-							case "bundle-version", "implementation-version":
-								if mfVer == "" {
-									mfVer = v
-								}
-							}
-						}
-					}
+				if rErr == nil && len(b) > 0 {
+					manifestDep = parseJarManifestBytesGo(b, artifactPath)
 				}
 			}
 			continue
 		}
 		if strings.HasPrefix(norm, "META-INF/maven/") && strings.HasSuffix(norm, "/pom.properties") && strings.Count(norm, "/") >= 4 {
-			if pomOpens >= 512 {
+			if pomOpens >= 1024 {
 				continue
 			}
 			pomOpens++
@@ -452,59 +434,50 @@ func inspectZipEntriesMavenGo(files []*zip.File, artifactPath string, allowNeste
 			}
 			continue
 		}
-		if allowNested && nestedCount < 64 && nestedBytesBudget > 0 &&
-			(strings.HasPrefix(norm, "BOOT-INF/lib/") || strings.HasPrefix(norm, "WEB-INF/lib/")) &&
-			strings.HasSuffix(strings.ToLower(norm), ".jar") &&
-			zf.UncompressedSize64 <= 8*1024*1024 &&
-			int64(zf.UncompressedSize64) <= int64(nestedBytesBudget) {
-			maxRead := 8 * 1024 * 1024
-			if nestedBytesBudget < maxRead {
-				maxRead = nestedBytesBudget
+		if allowNested && nestedCount < 512 && nestedBudget > 0 &&
+			isNestedJavaLibEntryGo(norm) &&
+			zf.UncompressedSize64 <= 128*1024*1024 {
+			if zf.UncompressedSize64 < 22 {
+				nestedBudget = 0
+				break
 			}
 			rc, err := zf.Open()
 			if err != nil {
 				continue
 			}
-			innerBuf, rErr := io.ReadAll(io.LimitReader(rc, int64(maxRead)+1))
-			_ = rc.Close()
-			charged := len(innerBuf)
-			if errors.Is(rErr, zip.ErrFormat) && charged < maxRead {
-				charged = maxRead
-			}
-			nestedBytesBudget -= charged
-			if nestedBytesBudget < 0 {
-				nestedBytesBudget = 0
-			}
 			nestedCount++
-			if rErr != nil || len(innerBuf) == 0 || len(innerBuf) > maxRead || len(innerBuf) > 8*1024*1024 {
-				continue
+			maxInner := int64(128 * 1024 * 1024)
+			if nestedBudget < maxInner {
+				maxInner = nestedBudget
 			}
-			if innerZr, zErr := zip.NewReader(bytes.NewReader(innerBuf), int64(len(innerBuf))); zErr == nil {
-				out = append(out, inspectZipEntriesMavenGo(innerZr.File, artifactPath, false)...)
+			var pk4 [4]byte
+			nPk, pkErr := io.ReadFull(rc, pk4[:])
+			if (pkErr != nil && !errors.Is(pkErr, io.ErrUnexpectedEOF)) || nPk < 4 || pk4[0] != 'P' || pk4[1] != 'K' || uint64(nPk) > zf.UncompressedSize64 {
+				_ = rc.Close()
+				nestedBudget = 0
+				break
 			}
+			chained := io.MultiReader(bytes.NewReader(pk4[:nPk]), rc)
+			cntR := &countingWriterReaderGo{r: io.LimitReader(chained, maxInner)}
+			var subBudget int64 = nestedBudget
+			innerDeps := streamExtractJavaArchiveWithBudgetGo(cntR, maxInner, artifactPath, false, &subBudget)
+			if uint64(cntR.n) <= zf.UncompressedSize64 {
+				remCheck := int64(zf.UncompressedSize64) - cntR.n + 16
+				if remCheck > 0 && remCheck <= 16*1024*1024 {
+					_, _ = io.Copy(io.Discard, io.LimitReader(cntR, remCheck))
+				}
+			}
+			_ = rc.Close()
+			if uint64(cntR.n) > zf.UncompressedSize64 {
+				nestedBudget = 0
+				break
+			}
+			nestedBudget -= cntR.n
+			out = append(out, innerDeps...)
 		}
 	}
-	if len(out) == 0 && mfVer != "" {
-		cleanV := normalizeArtifactVerGo(mfVer)
-		pkgCand := mfSymName
-		if pkgCand == "" && strings.Contains(mfTitle, ".") {
-			pkgCand = mfTitle
-		}
-		if cleanV != "" && pkgCand != "" {
-			if !strings.Contains(pkgCand, ":") && strings.Contains(pkgCand, ".") {
-				lastDot := strings.LastIndexByte(pkgCand, '.')
-				pkgCand = pkgCand[:lastDot] + ":" + pkgCand[lastDot+1:]
-			}
-			out = append(out, CatalogedDependencyGo{
-				Ecosystem:    "Maven",
-				Package:      pkgCand,
-				Version:      cleanV,
-				Purl:         buildArtifactPurlGo("Maven", pkgCand, cleanV),
-				ArtifactPath: artifactPath,
-				ArtifactKind: "jar_manifest",
-				QoD:          90,
-			})
-		}
+	if len(out) == 0 && manifestDep != nil {
+		out = append(out, *manifestDep)
 	}
 	if len(classSymbols) > 0 {
 		for idx := range out {

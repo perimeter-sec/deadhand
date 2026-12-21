@@ -244,17 +244,60 @@ fn sev_from_cvss(cvss: f64) -> &'static str {
     }
 }
 
-fn windows_cpe23_for_build(build_major: u32, ubr: u32) -> String {
+fn windows_cpe23_for_build(build_major: u32, ubr: u32, role: WinEditionRole) -> String {
+    let is_client = role == WinEditionRole::Client;
+    let nt_ver = match build_major {
+        9200 => "6.2",
+        9600 => "6.3",
+        _ => "10.0",
+    };
     let prod = match build_major {
-        14393 => "windows_server_2016",
-        17763 => "windows_server_2019",
+        9200 => {
+            if is_client {
+                "windows_8"
+            } else {
+                "windows_server_2012"
+            }
+        }
+        9600 => {
+            if is_client {
+                "windows_8.1"
+            } else {
+                "windows_server_2012_r2"
+            }
+        }
+        14393 => {
+            if is_client {
+                "windows_10_1607"
+            } else {
+                "windows_server_2016"
+            }
+        }
+        17763 => {
+            if is_client {
+                "windows_10_1809"
+            } else {
+                "windows_server_2019"
+            }
+        }
         20348 => "windows_server_2022",
-        26100 => "windows_server_2025",
-        19041..=19045 => "windows_10_22h2",
-        22621 | 22631 => "windows_11_23h2",
+        26100 => {
+            if is_client {
+                "windows_11_24h2"
+            } else {
+                "windows_server_2025"
+            }
+        }
+        19044 => "windows_10_21h2",
+        19041..=19043 | 19045 => "windows_10_22h2",
+        22621 => "windows_11_22h2",
+        22631 => "windows_11_23h2",
         _ => "windows",
     };
-    format!("cpe:2.3:o:microsoft:{}:10.0.{}.{}:*:*:*:*:*:*:*", prod, build_major, ubr)
+    format!(
+        "cpe:2.3:o:microsoft:{}:{}.{}.{}:*:*:*:*:*:*:*",
+        prod, nt_ver, build_major, ubr
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -897,7 +940,7 @@ pub fn evaluate_windows_lsc_json(raw_json: &str) -> String {
     } else {
         eff_build
     };
-    let cpe23 = windows_cpe23_for_build(eff_build, effective_ubr);
+    let cpe23 = windows_cpe23_for_build(eff_build, effective_ubr, host_role);
     let mut missing_json: Vec<String> = Vec::new();
     if eff_build > 0 {
         for adv in &rules_for_build {

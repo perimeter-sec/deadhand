@@ -211,12 +211,6 @@ func classifyWinUbrBranchGo(effBuild int, ubr int, _ winEditionRoleGo) string {
 	return "GDR"
 }
 
-func classifyWindowsServicingBranchGo(rawBuild int, ubr int, productName string) string {
-	effB := normalizeWinServicingBuildGo(rawBuild, productName)
-	role := detectWinEditionRoleGo(productName, effB, ubr)
-	return classifyWinUbrBranchGo(effB, ubr, role)
-}
-
 func detectHostServicingBranchGo(
 	effBuild int,
 	rawUbr int,
@@ -567,23 +561,55 @@ func (r *sqliteBTreeReaderGo) queryWindowsMsrcRowsByBuildGo(effBuild int, maxRow
 	return out
 }
 
-func windowsCpe23ForBuildGo(effBuild int, ubr int) string {
+func windowsCpe23ForBuildGo(effBuild int, ubr int, role winEditionRoleGo) string {
+	isClient := role == winRoleClientGo
+	ntVer := "10.0"
 	prod := "windows"
 	switch {
+	case effBuild == 9200:
+		ntVer = "6.2"
+		if isClient {
+			prod = "windows_8"
+		} else {
+			prod = "windows_server_2012"
+		}
+	case effBuild == 9600:
+		ntVer = "6.3"
+		if isClient {
+			prod = "windows_8.1"
+		} else {
+			prod = "windows_server_2012_r2"
+		}
 	case effBuild == 14393:
-		prod = "windows_server_2016"
+		if isClient {
+			prod = "windows_10_1607"
+		} else {
+			prod = "windows_server_2016"
+		}
 	case effBuild == 17763:
-		prod = "windows_server_2019"
+		if isClient {
+			prod = "windows_10_1809"
+		} else {
+			prod = "windows_server_2019"
+		}
 	case effBuild == 20348:
 		prod = "windows_server_2022"
 	case effBuild == 26100:
-		prod = "windows_server_2025"
+		if isClient {
+			prod = "windows_11_24h2"
+		} else {
+			prod = "windows_server_2025"
+		}
+	case effBuild == 19044:
+		prod = "windows_10_21h2"
 	case effBuild >= 19041 && effBuild <= 19045:
 		prod = "windows_10_22h2"
-	case effBuild == 22621 || effBuild == 22631:
+	case effBuild == 22621:
+		prod = "windows_11_22h2"
+	case effBuild == 22631:
 		prod = "windows_11_23h2"
 	}
-	return fmt.Sprintf("cpe:2.3:o:microsoft:%s:10.0.%d.%d:*:*:*:*:*:*:*", prod, effBuild, ubr)
+	return fmt.Sprintf("cpe:2.3:o:microsoft:%s:%s.%d.%d:*:*:*:*:*:*:*", prod, ntVer, effBuild, ubr)
 }
 
 func EvaluateWindowsMsrcLscBTreeGo(intelDbPath string, req WindowsMsrcEvalReqGo) WindowsMsrcEvalReportGo {
@@ -932,7 +958,7 @@ func EvaluateWindowsMsrcLscBTreeGo(intelDbPath string, req WindowsMsrcEvalReqGo)
 	if dispBuild <= 0 {
 		dispBuild = effBuild
 	}
-	cpe23 := windowsCpe23ForBuildGo(effBuild, effUbr)
+	cpe23 := windowsCpe23ForBuildGo(effBuild, effUbr, hostRole)
 	missing := make([]WindowsMsrcMissingPatchGo, 0)
 
 	if effBuild > 0 {

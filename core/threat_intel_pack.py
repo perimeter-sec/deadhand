@@ -3041,7 +3041,10 @@ def get_offline_intel_status(
     }
 
 
-_STRICT_SCA_SEMVER_RE = re.compile(r"^v?\d+\.\d+(?:\.\d+)?(?:[-.](?:alpha|beta|rc|pre|dev)[.\-]?\d*)?$", re.I)
+_STRICT_SCA_SEMVER_RE = re.compile(r"^v?\d+\.\d+(?:\.\d+){0,2}(?:[-.](?:alpha|beta|rc|pre|dev)[.\-]?\d*)?$", re.I)
+_MAVEN_QUALIFIER_SUFFIX_RE = re.compile(
+    r"(?i)(?:[.-](?:final|release|ga|jre\d*|android)|\.v20\d{6,12})$"
+)
 _STRICT_CPE_PATCH_VER_RE = re.compile(
     r"^(?:\d+:)?v?\d+\.\d+(?:\.\d+|p\d+)(?:[a-z]{1,2})?(?:[-.~+][a-z0-9._\-]+)?$", re.I
 )
@@ -3231,6 +3234,17 @@ def lookup_cve_offline(cve_id: str, db_path: Path | None = None) -> dict[str, An
     return None
 
 
+def _normalize_sca_semver_token(raw: str, is_min: bool = False) -> str:
+    s = str(raw or "").strip().lstrip("<>=").strip()
+    if is_min:
+        if s in ("*", "0", "", "0.0.0-0"):
+            return "0.0.0"
+        if s.endswith("-0") and len(s) > 2:
+            s = s[:-2]
+    s = _MAVEN_QUALIFIER_SUFFIX_RE.sub("", s)
+    return s
+
+
 def query_offline_sca_advisories(
     deps: list[tuple[str, str, str]],
     db_path: Path | None = None,
@@ -3247,10 +3261,12 @@ def query_offline_sca_advisories(
     with _ro_intel_db_conn(Path(target_db)) as conn:
         sql = (
             "SELECT cve_id, min_ver, max_ver, cvss, severity, is_kev FROM cve_advisories "
-            "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' LIMIT 80"
+            "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' LIMIT 2048"
         )
         for eco, pkg, ver in deps[:1000]:
-            if not _STRICT_SCA_SEMVER_RE.match(ver) or parse_semver(ver) is None:
+            norm_ver = _normalize_sca_semver_token(ver, is_min=False)
+            cur_t = parse_semver(norm_ver)
+            if not _STRICT_SCA_SEMVER_RE.match(norm_ver) or cur_t is None:
                 continue
             cand_pkgs = [pkg]
             if eco == "PyPI":
@@ -3265,15 +3281,21 @@ def query_offline_sca_advisories(
             any_kev = False
             for c_pkg in cand_pkgs:
                 for cid, min_v, max_v, cvss_v, _sev_v, kev_v in conn.execute(sql, (eco, c_pkg)):
-                    eff_min = "0.0.0" if min_v in ("*", "0", "") else min_v
-                    if not _STRICT_SCA_SEMVER_RE.match(eff_min) or not _STRICT_SCA_SEMVER_RE.match(max_v):
+                    raw_max_s = str(max_v or "").strip()
+                    max_inc = raw_max_s.startswith("<=")
+                    eff_min = _normalize_sca_semver_token(str(min_v or ""), is_min=True)
+                    eff_max = _normalize_sca_semver_token(raw_max_s, is_min=False)
+                    if not _STRICT_SCA_SEMVER_RE.match(eff_min) or not _STRICT_SCA_SEMVER_RE.match(eff_max):
                         continue
-                    if min_v in ("*", "0", "") and _PRERELEASE_TAG_RE.search(max_v) and not _PRERELEASE_TAG_RE.search(ver):
+                    if str(min_v or "") in ("*", "0", "") and _PRERELEASE_TAG_RE.search(eff_max) and not _PRERELEASE_TAG_RE.search(norm_ver):
                         continue
-                    min_t, max_t = parse_semver(eff_min), parse_semver(max_v)
-                    if min_t is None or max_t is None or min_t >= max_t:
+                    min_t, max_t = parse_semver(eff_min), parse_semver(eff_max)
+                    if min_t is None or max_t is None:
                         continue
-                    if version_in_range(ver, eff_min, max_v):
+                    if (not max_inc and min_t >= max_t) or (max_inc and min_t > max_t):
+                        continue
+                    in_rng = (min_t <= cur_t <= max_t) if max_inc else version_in_range(norm_ver, eff_min, eff_max)
+                    if in_rng:
                         if cid not in matched_cves:
                             matched_cves.append(str(cid))
                         if float(cvss_v) > top_cvss:
@@ -3283,7 +3305,7 @@ def query_offline_sca_advisories(
             if matched_cves:
                 top_sev = "Critical" if top_cvss >= 9.0 else ("High" if top_cvss >= 7.0 else ("Medium" if top_cvss >= 4.0 else "Low"))
                 hits[(eco, pkg, ver)] = {
-                    "eco": eco, "pkg": pkg, "ver": ver, "cves": matched_cves[:5],
+                    "eco": eco, "pkg": pkg, "ver": ver, "cves": matched_cves[:32],
                     "sev": top_sev, "cvss": top_cvss if top_cvss > 0.0 else 7.5, "kev": any_kev,
                 }
     return hits

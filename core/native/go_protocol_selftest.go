@@ -1969,7 +1969,7 @@ func runOciRegistryV2StreamingLscCheckGo() (bool, string) {
 	defer regSrv.Close()
 	regURL = regSrv.URL
 
-	rep := InspectOciRegistryGo(OciRegistryIndeadhandqGo{
+	rep := InspectOciRegistryGo(OciRegistryInspectReqGo{
 		ImageRef:  "oci-registry://" + regSrv.URL + "/org/api:v1.0",
 		TimeoutMs: 3000,
 	})
@@ -1983,7 +1983,7 @@ func runOciRegistryV2StreamingLscCheckGo() (bool, string) {
 		return false, fmt.Sprintf("OCI v2 registry SBOM mismatch: %+v", rep.Dependencies)
 	}
 
-	repBlocked := InspectOciRegistryGo(OciRegistryIndeadhandqGo{
+	repBlocked := InspectOciRegistryGo(OciRegistryInspectReqGo{
 		ImageRef:  "oci-registry://" + regSrv.URL + "/org/api:v1.0",
 		ProxyURL:  "socks5h://127.0.0.1:1",
 		TimeoutMs: 1200,
@@ -2501,7 +2501,7 @@ func runOciReferrersCosignAndZstdLayerCheckGo() (bool, string) {
 	}))
 	defer srv.Close()
 
-	rep := InspectOciRegistryGo(OciRegistryIndeadhandqGo{
+	rep := InspectOciRegistryGo(OciRegistryInspectReqGo{
 		ImageRef:  "oci-registry://" + srv.URL + "/sec/app:v2.0",
 		TimeoutMs: 3000,
 	})
@@ -2512,7 +2512,7 @@ func runOciReferrersCosignAndZstdLayerCheckGo() (bool, string) {
 		return false, fmt.Sprintf("OCI zstd unpacked inventory mismatch: %+v", rep)
 	}
 
-	repUnsigned := InspectOciRegistryGo(OciRegistryIndeadhandqGo{
+	repUnsigned := InspectOciRegistryGo(OciRegistryInspectReqGo{
 		ImageRef:  "oci-registry://" + srv.URL + "/sec/app:unsigned",
 		TimeoutMs: 3000,
 	})
@@ -3379,6 +3379,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"blackout_window_scheduler_four_eyes_rbac_and_zone_cidr_sharding_wire", runBlackoutSchedulerFourEyesRbacAndZoneShardingWireCheckGo},
 		{"dynamic_cpe23_nvd_527k_btree_backport_and_lsc_guard", runDynamicCpe23NvdBtreeAndBackportCheckGo},
 		{"windows_msrc_multihop_dag_and_pe_gdr_ldr", runWindowsMsrcMultihopDagAndPeGdrLdrCheckGo},
+		{"oci_streaming_40mb_go_rust_fatjar_whiteout_vfs", runOciStreaming40mbGoRustFatJarWhiteoutCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()
