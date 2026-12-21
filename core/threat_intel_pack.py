@@ -3112,17 +3112,28 @@ def sync_cleanroom_feeds_via_go(
 ) -> dict[str, Any]:
     """Streams official OpenSSF/OSV + FIRST EPSS v3 + CISA KEV advisories via Go and rebuilds `intel/deadhand_intel.db`."""
     from core.native_bridge import fast_go_sync_epss_v3, fast_go_sync_feeds
+    lang8_canon = {"go", "pypi", "npm", "crates.io", "maven", "nuget", "packagist", "rubygems"}
     eco_parts = [e.strip() for e in (ecosystems or "").split(",") if e.strip()]
-    only_8lang = bool(eco_parts) and all(
-        e.lower() in {"go", "pypi", "npm", "crates.io", "maven", "nuget", "packagist", "rubygems"}
-        for e in eco_parts
-    )
-    out_stream_pf = INTEL_8LANG_OSV_STREAM_PATH if only_8lang else INTEL_OSV_STREAM_PATH
-    sync_meta = fast_go_sync_feeds(str(out_stream_pf), ecosystems=ecosystems, proxy_url=proxy_url) or {"synced": 0}
-    if not only_8lang:
+    lang8_parts = [e for e in eco_parts if e.lower() in lang8_canon]
+    non_8lang_parts = [e for e in eco_parts if e.lower() not in lang8_canon]
+    only_8lang = bool(lang8_parts) and not non_8lang_parts
+    if only_8lang:
+        sync_meta = fast_go_sync_feeds(
+            str(INTEL_8LANG_OSV_STREAM_PATH),
+            ecosystems=",".join(lang8_parts),
+            proxy_url=proxy_url,
+        ) or {"synced": 0}
+    else:
+        primary_ecos = ",".join(non_8lang_parts) if non_8lang_parts else ecosystems
+        sync_meta = fast_go_sync_feeds(
+            str(INTEL_OSV_STREAM_PATH),
+            ecosystems=primary_ecos,
+            proxy_url=proxy_url,
+        ) or {"synced": 0}
+        lang8_ecos = ",".join(lang8_parts) if lang8_parts else "Go,PyPI,npm,crates.io,Maven,NuGet,Packagist,RubyGems"
         lang8_meta = fast_go_sync_feeds(
             str(INTEL_8LANG_OSV_STREAM_PATH),
-            ecosystems="Go,PyPI,npm,crates.io,Maven,NuGet,Packagist,RubyGems",
+            ecosystems=lang8_ecos,
             proxy_url=proxy_url,
         )
         if isinstance(sync_meta, dict) and lang8_meta:

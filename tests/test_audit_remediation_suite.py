@@ -14386,6 +14386,24 @@ def test_m06_8lang_osv_oci_vfs_first_epss_v3_and_uds_binary_parity() -> None:
         assert v0["epss_percentile"] > 0.5
         assert "epss" in json.loads(sar_p.read_text(encoding="utf-8"))["runs"][0]["results"][0]["properties"]
 
+    # 5. sync_cleanroom_feeds_via_go autopilot splits 8-lang ecosystems without double-fetching
+    import core.native_bridge as _nb
+    import core.threat_intel_pack as _tip
+    seen_sync_calls: list[tuple[str, str]] = []
+    orig_sync_f, orig_sync_ep, orig_build = _nb.fast_go_sync_feeds, _nb.fast_go_sync_epss_v3, _tip.build_offline_intel_pack
+    try:
+        _nb.fast_go_sync_feeds = lambda out_p, ecosystems="", proxy_url="": (seen_sync_calls.append((Path(out_p).name, ecosystems)) or {"synced": 1})
+        _nb.fast_go_sync_epss_v3 = lambda out_p, proxy_url="": {"ok": True}
+        _tip.build_offline_intel_pack = lambda: {"ready": True}
+        _tip.sync_cleanroom_feeds_via_go()
+        assert len(seen_sync_calls) == 2, seen_sync_calls
+        assert seen_sync_calls[0][0] == "cleanroom_osv_nvd_stream.tsv"
+        assert not ({"go", "pypi", "npm", "crates.io", "maven", "nuget", "packagist", "rubygems"} & {x.lower() for x in seen_sync_calls[0][1].split(",")})
+        assert seen_sync_calls[1][0] == "cleanroom_8lang_osv_stream.tsv"
+        assert {x.lower() for x in seen_sync_calls[1][1].split(",")} == {"go", "pypi", "npm", "crates.io", "maven", "nuget", "packagist", "rubygems"}
+    finally:
+        _nb.fast_go_sync_feeds, _nb.fast_go_sync_epss_v3, _tip.build_offline_intel_pack = orig_sync_f, orig_sync_ep, orig_build
+
 
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
