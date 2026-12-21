@@ -3,6 +3,8 @@
 package main
 
 import (
+	"archive/zip"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"compress/zlib"
@@ -3307,6 +3309,221 @@ func runTamperEvidentHmacAuditChainAndSignedSiemCheckGo() (bool, string) {
 	return true, "HMAC_SHA256_AuditChain_TamperDetect+Signed_CEF_Webhook+SSRF_ProxyFailClosed OK"
 }
 
+func runMultiDistroDebianAlasWolfiAndRpmSourceWireCheckGo() (bool, string) {
+	// 1. Streaming O(1)-RAM Debian Security Tracker JSON + Debian OVAL DPKG criterion
+	trackerPayload := `{
+		"openssl": {
+			"CVE-2025-11187": {
+				"description": "OpenSSL TLS 1.3 key update state validation issue",
+				"releases": {
+					"trixie": {"status": "resolved", "fixed_version": "3.5.4-1~deb13u2", "urgency": "high"},
+					"bookworm": {"status": "open", "fixed_version": "", "urgency": "medium"}
+				}
+			},
+			"TEMP-0000-9999": {
+				"description": "Temporary unnumbered tracker note",
+				"releases": {
+					"trixie": {"status": "resolved", "fixed_version": "3.5.4-1~deb13u2", "urgency": "low"}
+				}
+			}
+		},
+		"389-ds-base": {
+			"CVE-2012-0833": {
+				"description": "Never affected in bookworm (fixed_version=0 trap)",
+				"releases": {
+					"bookworm": {"status": "resolved", "fixed_version": "0", "urgency": "unimportant"}
+				}
+			}
+		}
+	}`
+	var debBuf bytes.Buffer
+	debBw := bufio.NewWriter(&debBuf)
+	debSeen := make(map[uint64]struct{}, 16)
+	debCnt := ParseDebianSecurityTrackerJsonGo(strings.NewReader(trackerPayload), nil, debBw, debSeen, 100)
+	_ = debBw.Flush()
+	if debCnt != 1 || !strings.Contains(debBuf.String(), "CVE-2025-11187\tDebian:13\topenssl\t") ||
+		strings.Contains(debBuf.String(), "CVE-2012-0833") || strings.Contains(debBuf.String(), "TEMP-") {
+		return false, fmt.Sprintf("Debian tracker stream mismatch (cnt=%d): %s", debCnt, debBuf.String())
+	}
+
+	ovalXml := `<?xml version="1.0" encoding="UTF-8"?>` +
+		`<oval_definitions><definitions>` +
+		`<definition id="oval:org.debian:def:1" class="patch">` +
+		`<metadata><title>DSA-5376-1 apache2</title>` +
+		`<reference source="CVE" ref_id="CVE-2023-25690"/>` +
+		`<reference source="CVE" ref_id="CVE-2023-27522"/></metadata>` +
+		`<criteria><criterion comment="apache2 DPKG is earlier than 2.4.56-1~deb11u1"/></criteria>` +
+		`</definition></definitions></oval_definitions>`
+	var ovalBuf bytes.Buffer
+	ovalBw := bufio.NewWriter(&ovalBuf)
+	ovalCnt := ParseDebianOvalXmlStreamGo("Debian:11", strings.NewReader(ovalXml), ovalBw, debSeen, 100)
+	_ = ovalBw.Flush()
+	if ovalCnt != 2 || !strings.Contains(ovalBuf.String(), "CVE-2023-25690\tDebian:11\tapache2\t") ||
+		strings.Contains(strings.ToLower(ovalBuf.String()), "\tdpkg\t") {
+		return false, fmt.Sprintf("Debian OVAL DPKG criterion mismatch (cnt=%d): %s", ovalCnt, ovalBuf.String())
+	}
+
+	// 2. OSV Wolfi/Chainguard CGA->CVE multi-alias expansion + Withdrawn retraction guard
+	cgaEnt := osvEntry{
+		ID:      "CGA-2224-cfxc-99mh",
+		Aliases: []string{"CVE-2024-2961", "CVE-2023-4911", "GHSA-xxxx-yyyy-zzzz"},
+		Affected: []osvAffected{
+			{
+				Package: osvPackage{Ecosystem: "Wolfi", Name: "glibc"},
+				Ranges:  []osvRange{{Type: "ECOSYSTEM", Events: []osvEvent{{Introduced: "0"}, {Fixed: "2.39-r4"}}}},
+			},
+			{
+				Package: osvPackage{Ecosystem: "Chainguard", Name: "glibc"},
+				Ranges:  []osvRange{{Type: "ECOSYSTEM", Events: []osvEvent{{Introduced: "0"}, {Fixed: "2.39-r4"}}}},
+			},
+		},
+	}
+	cgaRows := extractOsvRowsWithIDsGo(&cgaEnt, resolveAllAdvCveIDsGo(&cgaEnt))
+	if len(cgaRows) != 4 {
+		return false, fmt.Sprintf("expected 4 Wolfi+Chainguard CVE rows from CGA, got %d", len(cgaRows))
+	}
+	withdrawnEnt := cgaEnt
+	withdrawnEnt.Withdrawn = "2026-11-24T04:29:20Z"
+	if len(resolveAllAdvCveIDsGo(&withdrawnEnt)) != 0 || len(extractOsvRowsWithIDsGo(&withdrawnEnt, []string{"CVE-2024-2961"})) != 0 {
+		return false, "withdrawn OSV advisory was not dropped"
+	}
+
+	// 3. Live loopback Amazon Linux ALAS mirror.list -> repomd.xml -> updateinfo.xml.gz + SSRF & Proxy guard
+	updXml := `<?xml version="1.0" encoding="UTF-8"?><updates>` +
+		`<update status="final" type="security"><id>ALAS2023-2026-2126</id>` +
+		`<title>ALAS2023 openssl security update</title><severity>Important</severity>` +
+		`<references><reference type="cve" id="CVE-2024-2511"/><reference type="cve" id="CVE-2024-4741"/></references>` +
+		`<pkglist><collection short="amazon-linux-2023">` +
+		`<package name="openssl-libs" version="3.0.8" release="1.amzn2023.0.12" epoch="1" arch="x86_64"/>` +
+		`<package name="openssl-libs" version="3.0.8" release="1.amzn2023.0.12" epoch="1" arch="aarch64"/>` +
+		`<package name="openssl-libs-debuginfo" version="3.0.8" release="1.amzn2023.0.12" epoch="1" arch="x86_64"/>` +
+		`<package name="python3-tornado" version="5.0.2" release="4.amzn2023.0.10" epoch="0" arch="x86_64"/>` +
+		`</collection></pkglist></update></updates>`
+	updGz, gErr := gzipBytesForSelfTestGo([]byte(updXml))
+	if gErr != nil {
+		return false, gErr.Error()
+	}
+	var alasSrvURL string
+	alasSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/mirror.list":
+			_, _ = w.Write([]byte(alasSrvURL + "/repo/$basearch/\n"))
+		case "/ssrf-mirror.list":
+			_, _ = w.Write([]byte("http://169.254.169.254/latest/meta-data/\n"))
+		case "/repo/x86_64/repodata/repomd.xml":
+			_, _ = w.Write([]byte(`<repomd><data type="updateinfo"><location href="repodata/updateinfo.xml.gz"/></data></repomd>`))
+		case "/repo/x86_64/repodata/updateinfo.xml.gz":
+			_, _ = w.Write(updGz)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer alasSrv.Close()
+	alasSrvURL = alasSrv.URL
+
+	prevPx := getSocketProxyUrlGo()
+	defer setSocketProxyUrlGo(prevPx)
+	setSocketProxyUrlGo("socks5h://127.0.0.1:1")
+	var pxBuf bytes.Buffer
+	pxBw := bufio.NewWriter(&pxBuf)
+	if streamAmazonLinuxAlasGo("Amazon Linux:2023", alasSrvURL+"/mirror.list", pxBw, make(map[uint64]struct{}), 50) != 0 {
+		return false, "ALAS streamer bypassed dead SOCKS5 proxy"
+	}
+	setSocketProxyUrlGo("")
+	if streamAmazonLinuxAlasGo("Amazon Linux:2023", alasSrvURL+"/ssrf-mirror.list", pxBw, make(map[uint64]struct{}), 50) != 0 {
+		return false, "ALAS streamer allowed IMDS SSRF mirror redirect"
+	}
+
+	var alasBuf bytes.Buffer
+	alasBw := bufio.NewWriter(&alasBuf)
+	alasCnt := streamAmazonLinuxAlasGo("Amazon Linux:2023", alasSrvURL+"/mirror.list", alasBw, make(map[uint64]struct{}), 50)
+	_ = alasBw.Flush()
+	if alasCnt != 4 ||
+		!strings.Contains(alasBuf.String(), "CVE-2024-2511\tAmazon Linux:2023\topenssl-libs\t") ||
+		!strings.Contains(alasBuf.String(), "\t1:3.0.8-1.amzn2023.0.12\t") ||
+		!strings.Contains(alasBuf.String(), "\t5.0.2-4.amzn2023.0.10\t") ||
+		strings.Contains(alasBuf.String(), "debuginfo") {
+		return false, fmt.Sprintf("ALAS updateinfo stream mismatch (cnt=%d): %s", alasCnt, alasBuf.String())
+	}
+
+	// 4. RPMTAG_SOURCERPM derivation + PEP-503 PyPI normalization + single-segment SemVer lower bound
+	srcHdr := parseRpmSourceRpmHeaderGo("openssl-3.0.8-1.amzn2023.0.12.src.rpm", 1, true, "3.0.8-1.amzn2023.0.12")
+	fmtLine := formatDpkgLineWithSourceGo("openssl-libs", "1:3.0.8-1.amzn2023.0.12", srcHdr)
+	if fmtLine != "openssl-libs 1:3.0.8-1.amzn2023.0.12 openssl 1:3.0.8-1.amzn2023.0.12" {
+		return false, "RPMTAG_SOURCERPM derivation mismatch: " + fmtLine
+	}
+	pyCands := expandPypiCandidateNamesGo("jaraco.context")
+	hasHyphen := false
+	for _, c := range pyCands {
+		if c == "jaraco-context" {
+			hasHyphen = true
+		}
+	}
+	if !hasHyphen || !compareSemverSimpleGo("23.0.1", "20", "25.3") || compareSemverSimpleGo("25.3.0", "20", "25.3") {
+		return false, "PyPI PEP-503 or single-segment SemVer lower bound failed"
+	}
+	if compareSemverSimpleGo("v0.0.0-20250101120000-abcdef123456", "*", "0.23.0") ||
+		compareSemverSimpleGo("v0.14.1-0.20250101120000-abcdef123456", "*", "0.23.0") ||
+		!compareSemverSimpleGo("v0.0.0-20230101000000-111111111111", "*", "v0.0.0-20240101000000-222222222222") {
+		return false, "Go git pseudo-version SemVer boundary guard failed"
+	}
+	if compareSemverSimpleGo("1.1.1a", "*", "1.1.1") ||
+		!compareSemverSimpleGo("1.1.1k", "*", "1.1.1l") ||
+		!compareSemverSimpleGo("1.1.1a1", "*", "1.1.1") ||
+		!compareSemverSimpleGo("2.0.0-rc1", "*", "2.0.0-rc2") ||
+		compareSemverSimpleGo("2.0.0-rc3", "*", "<=2.0.0-rc2") ||
+		compareSemverSimpleGo("14.2.30", "*", "15.0.0-canary.153") ||
+		compareSemverSimpleGo("2.0.0-sp1", "*", "<=2.0.0") {
+		return false, "SemVer post-release letter/canary/sp1 or pre-release ordinal comparison failed"
+	}
+	alPatched := alignEpochForDistroAdvExtGo("5.32.1-481.el9", "1.30-481.el9", "4:5.32.1-480.el9", true, false)
+	alPatchedBinEp := alignEpochForDistroAdvExtGo("5.32.1-481.el9", "1:1.30-481.el9", "4:5.32.1-480.el9", true, false)
+	alUnpatched := alignEpochForDistroAdvExtGo("5.32.1-479.el9", "1.30-479.el9", "4:5.32.1-480.el9", true, false)
+	if compareDistroVerGo(alPatched, "4:5.32.1-480.el9") < 0 ||
+		compareDistroVerGo(alPatchedBinEp, "4:5.32.1-480.el9") < 0 ||
+		compareDistroVerGo(alUnpatched, "4:5.32.1-480.el9") >= 0 {
+		return false, "RPM SRPM cross-version missing-epoch alignment failed"
+	}
+	if compareDistroVerGo("1.20.1-1.el8@nginx:1.20", "1.20.1-1.el8.1@nginx:1.20") >= 0 {
+		return false, "modular RPM @module:stream EVR comparison failed"
+	}
+	forkyID, forkyVends := detectOciDistroAndVendorsGo("ID=debian\nVERSION_CODENAME=forky\n")
+	if forkyID != "debian:14" || len(forkyVends) != 1 || forkyVends[0] != "Debian:14" {
+		return false, "codename-only debian:forky OCI distro detection failed"
+	}
+	var badJsonBuf bytes.Buffer
+	badJsonBw := bufio.NewWriter(&badJsonBuf)
+	badTracker := `{"broken_scalar":"skip","broken_arr":[1,{"x":2}],` +
+		`"curl":{"CVE-2023-0001":{"releases":[]},"CVE-2023-38545":{"description":"curl heap",` +
+		`"releases":{"bookworm":{"status":"resolved","fixed_version":"7.88.1-10+deb12u4","urgency":"high"}}}}}`
+	if ParseDebianSecurityTrackerJsonGo(strings.NewReader(badTracker), nil, badJsonBw, make(map[uint64]struct{}), 20) != 1 {
+		return false, "Debian Security Tracker *json.UnmarshalTypeError stream recovery failed"
+	}
+	var zBuf bytes.Buffer
+	zw := zip.NewWriter(&zBuf)
+	for _, zf := range []struct{ n, b string }{
+		{"CVE-2021-0001.json", `{"id":"CVE-2021-0001"}`},
+		{"README.txt", "ignore"},
+		{"CVE-2026-9999.json", `{"id":"CVE-2026-9999"}`},
+	} {
+		fw, zErr := zw.Create(zf.n)
+		if zErr != nil {
+			return false, zErr.Error()
+		}
+		_, _ = fw.Write([]byte(zf.b))
+	}
+	_ = zw.Close()
+	var zOrder []string
+	zBytes := zBuf.Bytes()
+	if err := streamOsvZipEntriesReverseLowMemGo(bytes.NewReader(zBytes), int64(len(zBytes)), 10, func(raw []byte) bool {
+		zOrder = append(zOrder, string(raw))
+		return true
+	}); err != nil || len(zOrder) != 2 || !strings.Contains(zOrder[0], "2026-9999") || !strings.Contains(zOrder[1], "2021-0001") {
+		return false, fmt.Sprintf("low-mem reverse ZIP Central Directory stream failed: %v %v", err, zOrder)
+	}
+	return true, "DebianTrackerO1+DebianOvalDPKG+OsvWithdrawn+WolfiCGA+Alas2_2023_GzipXml+RpmSourceRpm+Pep503 OK"
+}
+
 func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 	details := make(map[string]string)
 	passed := 0
@@ -3380,6 +3597,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"dynamic_cpe23_nvd_527k_btree_backport_and_lsc_guard", runDynamicCpe23NvdBtreeAndBackportCheckGo},
 		{"windows_msrc_multihop_dag_and_pe_gdr_ldr", runWindowsMsrcMultihopDagAndPeGdrLdrCheckGo},
 		{"oci_streaming_40mb_go_rust_fatjar_whiteout_vfs", runOciStreaming40mbGoRustFatJarWhiteoutCheckGo},
+		{"multi_distro_debian_alas_wolfi_and_rpm_source_lsc", runMultiDistroDebianAlasWolfiAndRpmSourceWireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

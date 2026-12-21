@@ -168,7 +168,10 @@ func main() {
 	catalogArtifactsSca := flag.String("catalog-artifacts-sca", "", "JSON input path (or '-') for Pure-Go Binary, Archive & Deployed Package SCA Cataloger")
 	timeoutMs := flag.Int("timeout-ms", 2400, "Socket/HTTP timeout in milliseconds")
 	syncFeeds := flag.String("sync-feeds", "", "Stream OSV + Clean-Room advisories into TSV path")
-	syncEcos := flag.String("ecosystems", "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Red Hat,SUSE,openSUSE,Wolfi,Chainguard,Bitnami,Linux,GitHub Actions", "OSV ecosystems to sync")
+	defaultSyncEcos := "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex," +
+		"Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Red Hat,SUSE,openSUSE," +
+		"Amazon Linux,Wolfi,Chainguard,Bitnami,Linux,GitHub Actions"
+	syncEcos := flag.String("ecosystems", defaultSyncEcos, "OSV & Distro LSC ecosystems to sync")
 	runPlugins := flag.String("run-plugins", "", "Target base URL to execute YAML plugins against")
 	runNvtBatch := flag.String("run-nvt-batch", "", "JSON input path (or '-') for multi-host HTTP/2 clustered NVT & negative-matcher engine")
 	runWebPostureBatch := flag.String("run-web-posture-batch", "", "JSON input path (or '-') for clustered Go Web-Posture, CMS & AI/LLM batch engine")

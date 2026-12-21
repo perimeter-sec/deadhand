@@ -5,10 +5,12 @@
 package main
 
 import (
-	"archive/zip"
 	"bufio"
+	"bytes"
 	"compress/bzip2"
+	"compress/flate"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
@@ -22,6 +24,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -29,7 +33,7 @@ import (
 )
 
 const (
-	maxZipDownloadBytes = 1024 << 20 // 1 GiB max OSV archive stream on disk
+	maxZipDownloadBytes = 2048 << 20 // 2 GiB max OSV archive stream on disk (supports Chainguard/Wolfi)
 	maxEntryJsonBytes   = 2 << 20    // 2 MiB max decompressed OSV JSON entry
 )
 
@@ -82,6 +86,7 @@ type osvAffected struct {
 
 type osvEntry struct {
 	ID               string         `json:"id"`
+	Withdrawn        string         `json:"withdrawn"`
 	Aliases          []string       `json:"aliases"`
 	Upstream         []string       `json:"upstream"`
 	Summary          string         `json:"summary"`
@@ -419,14 +424,15 @@ func downloadTempZipFileGo(urlStr string, tempDir string) (*os.File, int64, erro
 		return nil, 0, fmt.Errorf("feed URL blocked by SSRF guard")
 	}
 	tr := &http.Transport{
-		ForceAttemptHTTP2: true,
-		DialContext:       dialFn,
+		ForceAttemptHTTP2:     true,
+		ResponseHeaderTimeout: 30 * time.Second,
+		DialContext:           dialFn,
 	}
 	configureTransportProxyFailClosedGo(tr, px)
 	defer tr.CloseIdleConnections()
 	cli := &http.Client{
 		Transport: tr,
-		Timeout:   240 * time.Second,
+		Timeout:   900 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return fmt.Errorf("too many feed redirects")
@@ -601,10 +607,13 @@ func scoreCvss31VectorGo(vec string) (float64, string, bool) {
 }
 
 func resolveAllAdvCveIDsGo(ent *osvEntry) []string {
+	if ent == nil || strings.TrimSpace(ent.Withdrawn) != "" {
+		return nil
+	}
 	var out []string
-	seen := make(map[string]struct{}, 8)
+	seen := make(map[string]struct{}, 16)
 	addTok := func(raw string) {
-		if len(out) >= 24 {
+		if len(out) >= 128 {
 			return
 		}
 		if c := extractCanonicalCveTokenGo(raw); c != "" {
@@ -767,7 +776,11 @@ func ParseEnterpriseDistroOvalOrVuxmlRowsGo(eco string, xmlBytes []byte) []strin
 									pTok := strings.Fields(cm[:idx])
 									vTok := strings.Fields(cm[idx+len(sep):])
 									if len(pTok) > 0 && len(vTok) > 0 {
-										pClean := strings.Trim(pTok[len(pTok)-1], "'\"")
+										pIdx := len(pTok) - 1
+										if strings.EqualFold(pTok[pIdx], "DPKG") && pIdx > 0 {
+											pIdx--
+										}
+										pClean := strings.Trim(pTok[pIdx], "'\"")
 										vClean := strings.Trim(vTok[0], "'\",.;)")
 										vClean = strings.TrimPrefix(vClean, "0:")
 										if pClean != "" && vClean != "" {
@@ -837,6 +850,9 @@ func extractOsvRowsWithIDGo(ent *osvEntry, chosenID string) []string {
 }
 
 func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
+	if ent == nil || strings.TrimSpace(ent.Withdrawn) != "" {
+		return nil
+	}
 	var validIDs []string
 	for _, cid := range chosenIDs {
 		c := strings.TrimSpace(cid)
@@ -860,7 +876,7 @@ func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
 		maxScan = 256
 	}
 	matchedAff := 0
-	for aIdx := 0; aIdx < maxScan && matchedAff < 24; aIdx++ {
+	for aIdx := 0; aIdx < maxScan && matchedAff < 96; aIdx++ {
 		aff := ent.Affected[aIdx]
 		eco := strings.TrimSpace(aff.Package.Ecosystem)
 		pkg := strings.TrimSpace(aff.Package.Name)
@@ -870,9 +886,17 @@ func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
 		if strings.HasPrefix(eco, "Packagist:") {
 			eco = "Packagist"
 		}
-		_, okDistro := isSupportedDistroEcoGo(eco)
+		isDistroEco, okDistro := isSupportedDistroEcoGo(eco)
 		if !okDistro {
 			continue
+		}
+		if isDistroEco {
+			pkgLow := strings.ToLower(pkg)
+			if strings.HasSuffix(pkgLow, "-debuginfo") ||
+				strings.HasSuffix(pkgLow, "-debugsource") ||
+				strings.Contains(pkgLow, "-langpack-") {
+				continue
+			}
 		}
 		aSev, aCvss, aCwe := sev, cvss, cwe
 		for _, sv := range aff.Severity {
@@ -906,7 +930,12 @@ func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
 					}
 				}
 				if ev.Fixed != "" && !isGitCommitShaVerGo(ev.Fixed) {
-					pairs = append(pairs, verPair{minV: curIntro, maxV: ev.Fixed})
+					fxTrim := strings.TrimSpace(ev.Fixed)
+					if isDistroEco && (fxTrim == "0" || strings.HasPrefix(strings.ToLower(fxTrim), "0~")) {
+						curIntro = "*"
+						continue
+					}
+					pairs = append(pairs, verPair{minV: curIntro, maxV: fxTrim})
 					curIntro = "*"
 					if len(pairs) >= 4 {
 						break
@@ -969,6 +998,204 @@ func extractOsvRowsWithIDsGo(ent *osvEntry, chosenIDs []string) []string {
 	return outRows
 }
 
+type osvZipSlotGo struct {
+	off      int64
+	compSz   uint32
+	uncompSz uint32
+	method   uint16
+}
+
+func streamOsvZipEntriesReverseLowMemGo(
+	r io.ReaderAt,
+	zipSz int64,
+	maxKeep int,
+	visit func(rawJSON []byte) bool,
+) error {
+	if zipSz < 22 || maxKeep <= 0 {
+		return errors.New("invalid_zip_archive")
+	}
+	tailLen := int64(65536 + 22)
+	if tailLen > zipSz {
+		tailLen = zipSz
+	}
+	tailOff := zipSz - tailLen
+	tail := make([]byte, tailLen)
+	if _, err := r.ReadAt(tail, tailOff); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	eocdIdx := -1
+	for i := len(tail) - 22; i >= 0; i-- {
+		if binary.LittleEndian.Uint32(tail[i:i+4]) == 0x06054b50 {
+			cLen := int64(binary.LittleEndian.Uint16(tail[i+20 : i+22]))
+			if tailOff+int64(i)+22+cLen == zipSz {
+				eocdIdx = i
+				break
+			}
+		}
+	}
+	if eocdIdx < 0 {
+		return errors.New("zip_eocd_not_found")
+	}
+	eocdPos := tailOff + int64(eocdIdx)
+	cdSize := uint64(binary.LittleEndian.Uint32(tail[eocdIdx+12 : eocdIdx+16]))
+	cdOff := uint64(binary.LittleEndian.Uint32(tail[eocdIdx+16 : eocdIdx+20]))
+	if eocdPos >= 20 {
+		var loc [20]byte
+		if _, lErr := r.ReadAt(loc[:], eocdPos-20); lErr == nil && binary.LittleEndian.Uint32(loc[0:4]) == 0x07064b50 {
+			z64Off := binary.LittleEndian.Uint64(loc[8:16])
+			if z64Off+56 <= uint64(zipSz) {
+				var z64 [56]byte
+				if _, zErr := r.ReadAt(z64[:], int64(z64Off)); zErr == nil && binary.LittleEndian.Uint32(z64[0:4]) == 0x06064b50 {
+					cdSize = binary.LittleEndian.Uint64(z64[40:48])
+					cdOff = binary.LittleEndian.Uint64(z64[48:56])
+				}
+			}
+		}
+	}
+	if cdOff > uint64(zipSz) || cdSize > uint64(zipSz)-cdOff {
+		return errors.New("zip_cd_out_of_bounds")
+	}
+	tail = nil
+
+	cdSec := io.NewSectionReader(r, int64(cdOff), int64(cdSize))
+	cdBr := bufio.NewReaderSize(cdSec, 65536)
+	ring := make([]osvZipSlotGo, 0, 4096)
+	ringHead := 0
+	ringWrapped := false
+	var hdr [46]byte
+	var metaBuf []byte
+	for {
+		if _, err := io.ReadFull(cdBr, hdr[:]); err != nil {
+			break
+		}
+		if binary.LittleEndian.Uint32(hdr[0:4]) != 0x02014b50 {
+			break
+		}
+		flags := binary.LittleEndian.Uint16(hdr[8:10])
+		method := binary.LittleEndian.Uint16(hdr[10:12])
+		comp64 := uint64(binary.LittleEndian.Uint32(hdr[20:24]))
+		uncomp64 := uint64(binary.LittleEndian.Uint32(hdr[24:28]))
+		nameLen := int(binary.LittleEndian.Uint16(hdr[28:30]))
+		extraLen := int(binary.LittleEndian.Uint16(hdr[30:32]))
+		commLen := int(binary.LittleEndian.Uint16(hdr[32:34]))
+		lhOff64 := uint64(binary.LittleEndian.Uint32(hdr[42:46]))
+		varLen := nameLen + extraLen + commLen
+		if varLen < 0 || varLen > 196608 {
+			break
+		}
+		if cap(metaBuf) < varLen {
+			metaBuf = make([]byte, varLen)
+		} else {
+			metaBuf = metaBuf[:varLen]
+		}
+		if varLen > 0 {
+			if _, err := io.ReadFull(cdBr, metaBuf); err != nil {
+				break
+			}
+		}
+		nameB := metaBuf[:nameLen]
+		if nameLen <= 5 || !bytes.EqualFold(nameB[nameLen-5:], []byte(".json")) {
+			continue
+		}
+		if extraLen >= 4 && (uncomp64 == 0xFFFFFFFF || comp64 == 0xFFFFFFFF || lhOff64 == 0xFFFFFFFF) {
+			ex := metaBuf[nameLen : nameLen+extraLen]
+			for len(ex) >= 4 {
+				eTag := binary.LittleEndian.Uint16(ex[0:2])
+				eSz := int(binary.LittleEndian.Uint16(ex[2:4]))
+				ex = ex[4:]
+				if eSz > len(ex) {
+					break
+				}
+				eb := ex[:eSz]
+				ex = ex[eSz:]
+				if eTag == 0x0001 {
+					if uncomp64 == 0xFFFFFFFF && len(eb) >= 8 {
+						uncomp64 = binary.LittleEndian.Uint64(eb[0:8])
+						eb = eb[8:]
+					}
+					if comp64 == 0xFFFFFFFF && len(eb) >= 8 {
+						comp64 = binary.LittleEndian.Uint64(eb[0:8])
+						eb = eb[8:]
+					}
+					if lhOff64 == 0xFFFFFFFF && len(eb) >= 8 {
+						lhOff64 = binary.LittleEndian.Uint64(eb[0:8])
+					}
+					break
+				}
+			}
+		}
+		if (flags&0x01) != 0 || (method != 0 && method != 8) || uncomp64 == 0 ||
+			uncomp64 > maxEntryJsonBytes || comp64 > maxEntryJsonBytes*2 || lhOff64+30 > uint64(zipSz) {
+			continue
+		}
+		slot := osvZipSlotGo{off: int64(lhOff64), compSz: uint32(comp64), uncompSz: uint32(uncomp64), method: method}
+		if len(ring) < maxKeep {
+			ring = append(ring, slot)
+		} else {
+			ring[ringHead] = slot
+			ringHead = (ringHead + 1) % maxKeep
+			ringWrapped = true
+		}
+	}
+	if len(ring) == 0 {
+		return nil
+	}
+	secBr := bufio.NewReaderSize(bytes.NewReader(nil), 8192)
+	flateRd := flate.NewReader(bytes.NewReader(nil))
+	defer flateRd.Close()
+	resetter, _ := flateRd.(flate.Resetter)
+	var lfh [30]byte
+	var rawBuf []byte
+
+	for step := 0; step < len(ring); step++ {
+		idx := len(ring) - 1 - step
+		if ringWrapped {
+			idx = (ringHead - 1 - step + len(ring)) % len(ring)
+		}
+		sl := ring[idx]
+		if _, err := r.ReadAt(lfh[:], sl.off); err != nil {
+			continue
+		}
+		if binary.LittleEndian.Uint32(lfh[0:4]) != 0x04034b50 {
+			continue
+		}
+		dataOff := sl.off + 30 + int64(binary.LittleEndian.Uint16(lfh[26:28])) + int64(binary.LittleEndian.Uint16(lfh[28:30]))
+		if dataOff < 0 || dataOff+int64(sl.compSz) > zipSz {
+			continue
+		}
+		wantLen := int(sl.uncompSz)
+		if cap(rawBuf) < wantLen+1 {
+			rawBuf = make([]byte, wantLen+1)
+		}
+		sec := io.NewSectionReader(r, dataOff, int64(sl.compSz))
+		var src io.Reader = sec
+		if sl.method == 8 {
+			secBr.Reset(sec)
+			if resetter != nil {
+				_ = resetter.Reset(secBr, nil)
+				src = flateRd
+			} else {
+				fr := flate.NewReader(secBr)
+				n, rErr := io.ReadFull(fr, rawBuf[:wantLen])
+				_ = fr.Close()
+				if (rErr == nil || errors.Is(rErr, io.EOF) || errors.Is(rErr, io.ErrUnexpectedEOF)) && n == wantLen {
+					if !visit(rawBuf[:wantLen]) {
+						break
+					}
+				}
+				continue
+			}
+		}
+		n, rErr := io.ReadFull(src, rawBuf[:wantLen])
+		if (rErr == nil || errors.Is(rErr, io.EOF) || errors.Is(rErr, io.ErrUnexpectedEOF)) && n == wantLen {
+			if !visit(rawBuf[:wantLen]) {
+				break
+			}
+		}
+	}
+	return nil
+}
+
 func hashAdvDedupKey64Go(parts ...string) uint64 {
 	h := fnv.New64a()
 	for idx, p := range parts {
@@ -981,8 +1208,8 @@ func hashAdvDedupKey64Go(parts ...string) uint64 {
 }
 
 func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFeedsReport, error) {
-	const maxTotalAdvisories = 550000
-	const maxPerEco = 220000
+	const maxTotalAdvisories = 1600000
+	const maxPerEco = 450000
 	if lfi, lErr := os.Lstat(outTsvPath); lErr == nil && (lfi.Mode()&os.ModeSymlink != 0 || !lfi.Mode().IsRegular()) {
 		return nil, fmt.Errorf("refusing non-regular output path: %s", outTsvPath)
 	}
@@ -1000,7 +1227,21 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 	tmpTsvPath := outF.Name()
 	hasher := sha256.New()
 	bw := bufio.NewWriterSize(io.MultiWriter(outF, hasher), 262144)
-	seenKeys := make(map[uint64]struct{}, 320000)
+	ecoFamilyKey := func(e string) string {
+		low := strings.ToLower(strings.TrimSpace(e))
+		switch {
+		case strings.HasPrefix(low, "ubuntu"):
+			return "ubuntu"
+		case strings.HasPrefix(low, "debian"):
+			return "debian"
+		case strings.HasPrefix(low, "amazon"):
+			return "amazon"
+		default:
+			return low
+		}
+	}
+	curFamily := "seed"
+	seenKeys := make(map[uint64]struct{}, 65536)
 	ecoCounts := make(map[string]int)
 	total := 0
 
@@ -1021,12 +1262,28 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 	ovalOnly := false
 	for _, rawEco := range ecosystems {
 		trimmedEco := strings.TrimSpace(rawEco)
-		if strings.EqualFold(trimmedEco, "Ubuntu-OVAL") {
+		switch {
+		case strings.EqualFold(trimmedEco, "Ubuntu-OVAL"):
 			ovalOnly = true
 			expandedEcos = append(expandedEcos, "Ubuntu:24.04:LTS", "Ubuntu:22.04:LTS", "Ubuntu:20.04:LTS")
-		} else if strings.EqualFold(trimmedEco, "Ubuntu") {
-			expandedEcos = append(expandedEcos, "Ubuntu:24.04:LTS", "Ubuntu:22.04:LTS", "Ubuntu:20.04:LTS")
-		} else if trimmedEco != "" {
+		case strings.EqualFold(trimmedEco, "Ubuntu"):
+			expandedEcos = append(expandedEcos, "Ubuntu:24.04:LTS", "Ubuntu:22.04:LTS", "Ubuntu:20.04:LTS", "Ubuntu")
+		case strings.EqualFold(trimmedEco, "Amazon Linux"), strings.EqualFold(trimmedEco, "ALAS"):
+			expandedEcos = append(expandedEcos, "Amazon Linux:2023", "Amazon Linux:2")
+		case strings.EqualFold(trimmedEco, "ALAS2"), strings.EqualFold(trimmedEco, "AmazonLinux2"):
+			expandedEcos = append(expandedEcos, "Amazon Linux:2")
+		case strings.EqualFold(trimmedEco, "ALAS2023"), strings.EqualFold(trimmedEco, "AmazonLinux2023"):
+			expandedEcos = append(expandedEcos, "Amazon Linux:2023")
+		case strings.EqualFold(trimmedEco, "Debian-OVAL"):
+			expandedEcos = append(expandedEcos, "Debian-OVAL:10", "Debian-OVAL:11", "Debian-OVAL:12", "Debian-OVAL:13")
+		case strings.EqualFold(trimmedEco, "Debian"):
+			expandedEcos = append(
+				expandedEcos,
+				"Debian-Tracker",
+				"Debian-OVAL:10", "Debian-OVAL:11", "Debian-OVAL:12", "Debian-OVAL:13",
+				"Debian",
+			)
+		case trimmedEco != "":
 			expandedEcos = append(expandedEcos, trimmedEco)
 		}
 	}
@@ -1035,19 +1292,53 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 		if total >= maxTotalAdvisories {
 			break
 		}
-		if codename, ovalURL := ubuntuEcoToCanonicalOvalGo(eco); ovalURL != "" {
-			remCap := maxTotalAdvisories - total
-			if maxPerEco-ecoCounts[eco] < remCap {
-				remCap = maxPerEco - ecoCounts[eco]
+		if fam := ecoFamilyKey(eco); fam != curFamily {
+			seenKeys = make(map[uint64]struct{}, 65536)
+			runtime.GC()
+			debug.FreeOSMemory()
+			curFamily = fam
+		}
+		remEcoCap := func(bucket string) int {
+			rem := maxTotalAdvisories - total
+			if maxPerEco-ecoCounts[bucket] < rem {
+				rem = maxPerEco - ecoCounts[bucket]
 			}
-			if remCap > 0 {
+			return rem
+		}
+		if codename, ovalURL := ubuntuEcoToCanonicalOvalGo(eco); ovalURL != "" {
+			if remCap := remEcoCap(eco); remCap > 0 {
 				ovAdded := streamCanonicalUbuntuOvalGo(eco, codename, ovalURL, bw, seenKeys, remCap)
 				ecoCounts[eco] += ovAdded
 				total += ovAdded
 			}
-			if ovalOnly {
+			if ovalOnly || strings.Contains(eco, ":") {
 				continue
 			}
+		}
+		if eco == "Amazon Linux:2" || eco == "Amazon Linux:2023" {
+			if remCap := remEcoCap(eco); remCap > 0 {
+				alAdded := streamAmazonLinuxAlasGo(eco, "", bw, seenKeys, remCap)
+				ecoCounts[eco] += alAdded
+				total += alAdded
+			}
+			continue
+		}
+		if strings.EqualFold(eco, "Debian-Tracker") {
+			if remCap := remEcoCap("Debian-Tracker"); remCap > 0 {
+				dtAdded := streamDebianSecurityTrackerJsonGo("", nil, bw, seenKeys, remCap)
+				ecoCounts["Debian-Tracker"] += dtAdded
+				total += dtAdded
+			}
+			continue
+		}
+		if strings.HasPrefix(eco, "Debian-OVAL:") {
+			debEco := "Debian:" + strings.TrimPrefix(eco, "Debian-OVAL:")
+			if remCap := remEcoCap(debEco); remCap > 0 {
+				ovAdded := streamDebianSecurityOvalGo(debEco, "", bw, seenKeys, remCap)
+				ecoCounts[debEco] += ovAdded
+				total += ovAdded
+			}
+			continue
 		}
 		escEco := url.PathEscape(strings.TrimSpace(eco))
 		if escEco == "" {
@@ -1055,43 +1346,29 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 		}
 		urlStr := fmt.Sprintf("https://osv-vulnerabilities.storage.googleapis.com/%s/all.zip", escEco)
 		tmpF, zipSz, derr := downloadTempZipFileGo(urlStr, filepath.Dir(outTsvPath))
-		if derr != nil {
-			continue
-		}
-		tmpName := tmpF.Name()
-		zr, zerr := zip.NewReader(tmpF, zipSz)
-		if zerr == nil {
-			const maxZipEntries = 400000
-			const maxCumulativeUnpacked = int64(4096 << 20)
+		if derr == nil {
+			tmpName := tmpF.Name()
+			const maxZipEntries = 600000
+			const maxCumulativeUnpacked = int64(12288 << 20)
 			var cumUnpacked int64
 			processed := 0
-			for zIdx := len(zr.File) - 1; zIdx >= 0; zIdx-- {
-				zf := zr.File[zIdx]
+			_ = streamOsvZipEntriesReverseLowMemGo(tmpF, zipSz, maxZipEntries, func(rawJSON []byte) bool {
 				if processed >= maxZipEntries || cumUnpacked >= maxCumulativeUnpacked ||
 					total >= maxTotalAdvisories || ecoCounts[eco] >= maxPerEco {
-					break
+					return false
 				}
 				processed++
-				if !strings.HasSuffix(zf.Name, ".json") || zf.UncompressedSize64 > maxEntryJsonBytes {
-					continue
-				}
-				rc, oerr := zf.Open()
-				if oerr != nil {
-					continue
-				}
-				rawJSON, rerr := io.ReadAll(io.LimitReader(rc, maxEntryJsonBytes+1))
-				_ = rc.Close()
 				cumUnpacked += int64(len(rawJSON))
-				if rerr != nil || int64(len(rawJSON)) > maxEntryJsonBytes || cumUnpacked > maxCumulativeUnpacked {
-					continue
+				if int64(len(rawJSON)) > maxEntryJsonBytes || cumUnpacked > maxCumulativeUnpacked {
+					return true
 				}
 				var ent osvEntry
 				if json.Unmarshal(rawJSON, &ent) == nil {
 					candIDs := resolveAllAdvCveIDsGo(&ent)
 					rows := extractOsvRowsWithIDsGo(&ent, candIDs)
 					for _, row := range rows {
-						if total >= maxTotalAdvisories {
-							break
+						if total >= maxTotalAdvisories || ecoCounts[eco] >= maxPerEco {
+							return false
 						}
 						cols := strings.SplitN(row, "\t", 7)
 						if len(cols) < 6 {
@@ -1107,10 +1384,13 @@ func StreamSyncCleanroomFeedsGo(outTsvPath string, ecosystems []string) (*SyncFe
 						}
 					}
 				}
-			}
+				return true
+			})
+			_ = tmpF.Close()
+			_ = os.Remove(tmpName)
+			runtime.GC()
+			debug.FreeOSMemory()
 		}
-		_ = tmpF.Close()
-		_ = os.Remove(tmpName)
 	}
 	if err := bw.Flush(); err != nil {
 		_ = outF.Close()

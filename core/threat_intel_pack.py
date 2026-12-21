@@ -41,7 +41,11 @@ INTEL_DB_PATH = INTEL_DIR / "deadhand_intel.db"
 INTEL_WORDLISTS_DIR = INTEL_DIR / "wordlists"
 INTEL_NVT_PACK_PATH = INTEL_DIR / "cleanroom_kev_nvt_pack.json"
 INTEL_OSV_STREAM_PATH = INTEL_DIR / "cleanroom_osv_nvd_stream.tsv"
+INTEL_DISTRO_LSC_STREAM_PATH = INTEL_DIR / "cleanroom_distro_lsc_stream.tsv"
+INTEL_CHAINGUARD_STREAM_PATH = INTEL_DIR / "cleanroom_chainguard_stream.tsv"
 INTEL_OSV_EXTRA_STREAMS: tuple[Path, ...] = (
+    INTEL_DISTRO_LSC_STREAM_PATH,
+    INTEL_CHAINGUARD_STREAM_PATH,
     INTEL_DIR / "cleanroom_osv_ubuntu_stream.tsv",
     INTEL_DIR / "cleanroom_osv_ubuntu_lts_stream.tsv",
     INTEL_DIR / "cleanroom_osv_debian11_stream.tsv",
@@ -1456,6 +1460,8 @@ def build_offline_intel_pack(
                     if spdx_s not in APPROVED_SPDX_LICENSES:
                         continue
                     cid_s = str(sr[0]).strip().upper()
+                    if cid_s.startswith(("DSA-", "DLA-", "USN-", "CGA-", "ALSA-", "RLSA-", "ELSA-", "SUSE-SU-")):
+                        continue
                     k_meta_s = kev_meta_map.get(cid_s)
                     kev_fl = 1 if (int(sr[9]) == 1 or k_meta_s is not None or cid_s in BUILTIN_KEV_SET) else 0
                     r_use_s = k_meta_s[0] if (k_meta_s and str(sr[10]) == "Unknown") else str(sr[10])
@@ -1483,6 +1489,8 @@ def build_offline_intel_pack(
                         if len(cols) == 15:
                             try:
                                 cid_u = cols[0].strip().upper()
+                                if cid_u.startswith(("DSA-", "DLA-", "USN-", "CGA-", "ALSA-", "RLSA-", "ELSA-", "SUSE-SU-")):
+                                    continue
                                 spdx_col = cols[14].strip()
                                 if spdx_col not in APPROVED_SPDX_LICENSES:
                                     spdx_col = "US-Gov-Public-Domain"
@@ -2974,7 +2982,10 @@ def sync_csaf_feeds_via_go(
 
 
 def sync_cleanroom_feeds_via_go(
-    ecosystems: str = "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Wolfi,Bitnami,Linux,GitHub Actions",
+    ecosystems: str = (
+        "npm,PyPI,Go,Maven,Packagist,RubyGems,crates.io,NuGet,Pub,Hex,"
+        "Debian,Ubuntu,Alpine,AlmaLinux,Rocky Linux,Amazon Linux,Wolfi,Chainguard,Bitnami,Linux,GitHub Actions"
+    ),
     proxy_url: str = "",
 ) -> dict[str, Any]:
     """Streams official OpenSSF/OSV + CISA KEV advisories via Go and rebuilds `intel/deadhand_intel.db`."""
@@ -3120,15 +3131,17 @@ _DISTRO_BIN_TO_SRC: dict[str, str] = {
     "libssl3": "openssl", "libssl1.1": "openssl", "libssl3t64": "openssl", "libcrypto3": "openssl",
     "openssl-libs": "openssl", "openssl-devel": "openssl", "libssl-dev": "openssl",
     "libc6": "glibc", "libc-bin": "glibc", "libc6-dev": "glibc", "locales": "glibc",
-    "glibc-common": "glibc", "glibc-minimal-langpack": "glibc", "musl-utils": "musl",
+    "libc-dev-bin": "glibc", "libc-l10n": "glibc", "glibc-common": "glibc",
+    "glibc-minimal-langpack": "glibc", "musl-utils": "musl",
     "libexpat1": "expat", "libexpat1-dev": "expat", "expat-libs": "expat",
     "libcurl4": "curl", "libcurl3-gnutls": "curl", "libcurl3-nss": "curl", "libcurl4t64": "curl", "libcurl": "curl",
     "zlib1g": "zlib", "zlib1g-dev": "zlib", "zlib-devel": "zlib",
     "libsqlite3-0": "sqlite3", "libsqlite3-dev": "sqlite3", "sqlite-libs": "sqlite",
-    "libsystemd0": "systemd", "udev": "systemd", "systemd-sysv": "systemd",
+    "libsystemd0": "systemd", "libudev1": "systemd", "udev": "systemd", "systemd-sysv": "systemd",
     "systemd-libs": "systemd", "systemd-pam": "systemd", "systemd-udev": "systemd",
     "libgnutls30": "gnutls28", "libgnutls30t64": "gnutls28", "gnutls-utils": "gnutls",
-    "libxml2-utils": "libxml2", "libxml2-2": "libxml2", "libxml2-dev": "libxml2", "python3-libxml2": "libxml2",
+    "libxml2": "libxml2", "libxml2-utils": "libxml2", "libxml2-2": "libxml2",
+    "libxml2-dev": "libxml2", "python3-libxml2": "libxml2", "libxslt1.1": "libxslt",
     "apache2": "apache2", "apache2-bin": "apache2", "apache2-data": "apache2", "apache2-utils": "apache2",
     "httpd": "httpd", "httpd-tools": "httpd", "httpd-core": "httpd", "httpd-filesystem": "httpd", "mod_ssl": "httpd",
     "nginx-core": "nginx", "nginx-full": "nginx", "nginx-common": "nginx", "nginx-extras": "nginx",
@@ -3151,14 +3164,55 @@ _DISTRO_BIN_TO_SRC: dict[str, str] = {
     "python3-tornado": "python-tornado", "python3-certifi": "python-certifi",
     "python3-setuptools": "setuptools", "python3-pip": "python-pip", "python3-lxml": "lxml",
     "python3-paramiko": "paramiko", "python3-jwt": "pyjwt", "python3-sqlparse": "sqlparse",
-    "libkrb5-3": "krb5", "libgssapi-krb5-2": "krb5", "libk5crypto3": "krb5", "krb5-libs": "krb5", "krb5-user": "krb5",
-    "libpam0g": "pam", "libpam-modules": "pam", "libpam-runtime": "pam",
-    "libcap2": "libcap2", "libcap2-bin": "libcap2", "libseccomp2": "libseccomp", "libapparmor1": "apparmor",
+    "libkrb5-3": "krb5", "libgssapi-krb5-2": "krb5", "libk5crypto3": "krb5",
+    "libkrb5support0": "krb5", "krb5-libs": "krb5", "krb5-user": "krb5",
+    "libpam0g": "pam", "libpam-modules": "pam", "libpam-modules-bin": "pam", "libpam-runtime": "pam",
+    "login": "shadow", "passwd": "shadow", "login.defs": "shadow", "uidmap": "shadow",
+    "bsdutils": "util-linux", "bsdextrautils": "util-linux", "mount": "util-linux",
+    "util-linux": "util-linux", "util-linux-extra": "util-linux", "fdisk": "util-linux",
+    "libblkid1": "util-linux", "libmount1": "util-linux", "libsmartcols1": "util-linux",
+    "libuuid1": "util-linux", "libfdisk1": "util-linux", "eject": "util-linux", "rfkill": "util-linux",
+    "libcom-err2": "e2fsprogs", "libext2fs2": "e2fsprogs", "libext2fs2t64": "e2fsprogs",
+    "libss2": "e2fsprogs", "logsave": "e2fsprogs", "e2fsprogs-l10n": "e2fsprogs",
+    "libsepol1": "libsepol", "libsepol2": "libsepol",
+    "libselinux1": "libselinux", "libsemanage1": "libsemanage", "libsemanage2": "libsemanage",
+    "libsemanage-common": "libsemanage",
+    "libaudit1": "audit", "libaudit-common": "audit",
+    "libcap2": "libcap2", "libcap2-bin": "libcap2", "libcap-ng0": "libcap-ng",
+    "libseccomp2": "libseccomp", "libapparmor1": "apparmor",
+    "libacl1": "acl", "libattr1": "attr",
+    "libdebconfclient0": "cdebconf", "debconf-i18n": "debconf",
+    "libapt-pkg6.0": "apt", "libapt-pkg6.0t64": "apt", "libapt-pkg7.0": "apt", "apt-utils": "apt",
     "libpcre2-8-0": "pcre2", "libpcre3": "pcre3", "liblzma5": "xz-utils", "xz-libs": "xz",
-    "libzstd1": "libzstd", "libbz2-1.0": "bzip2", "bzip2-libs": "bzip2", "libarchive13": "libarchive",
-    "libssh-4": "libssh", "libssh2-1": "libssh2", "libnghttp2-14": "nghttp2", "libbrotli1": "brotli",
-    "libc-ares2": "c-ares", "libevent-2.1-7": "libevent", "libuv1": "libuv1",
-    "libglib2.0-0": "glib2.0", "libdbus-1-3": "dbus", "dbus-daemon": "dbus", "polkitd": "policykit-1",
+    "libzstd1": "libzstd", "libbz2-1.0": "bzip2", "bzip2-libs": "bzip2",
+    "liblz4-1": "lz4", "libxxhash0": "xxhash", "libarchive13": "libarchive", "libarchive13t64": "libarchive",
+    "libtinfo6": "ncurses", "libncurses6": "ncurses", "libncursesw6": "ncurses",
+    "ncurses-bin": "ncurses", "ncurses-base": "ncurses",
+    "libreadline8": "readline", "libreadline8t64": "readline", "readline-common": "readline",
+    "libffi7": "libffi", "libffi8": "libffi", "libgmp10": "gmp",
+    "libdb5.3": "db5.3", "libdb5.3t64": "db5.3",
+    "libtirpc3": "libtirpc", "libtirpc3t64": "libtirpc", "libtirpc-common": "libtirpc",
+    "libnsl2": "libnsl",
+    "gcc-10-base": "gcc-10", "gcc-11-base": "gcc-11", "gcc-12-base": "gcc-12",
+    "gcc-13-base": "gcc-13", "gcc-14-base": "gcc-14",
+    "libgcc-s1": "gcc-12", "libstdc++6": "gcc-12",
+    "perl-base": "perl", "libperl5.32": "perl", "libperl5.34": "perl",
+    "libperl5.36": "perl", "libperl5.38": "perl", "libperl5.40": "perl",
+    "perl-modules-5.32": "perl", "perl-modules-5.34": "perl",
+    "perl-modules-5.36": "perl", "perl-modules-5.40": "perl",
+    "python3.9-minimal": "python3.9", "libpython3.9-minimal": "python3.9", "libpython3.9-stdlib": "python3.9",
+    "python3.10-minimal": "python3.10", "libpython3.10-minimal": "python3.10", "libpython3.10-stdlib": "python3.10",
+    "python3.11-minimal": "python3.11", "libpython3.11-minimal": "python3.11", "libpython3.11-stdlib": "python3.11",
+    "python3.12-minimal": "python3.12", "libpython3.12-minimal": "python3.12", "libpython3.12-stdlib": "python3.12",
+    "python3.13-minimal": "python3.13", "libpython3.13-minimal": "python3.13", "libpython3.13-stdlib": "python3.13",
+    "libssh-4": "libssh", "libssh2-1": "libssh2", "libssh2-1t64": "libssh2",
+    "libnghttp2-14": "nghttp2", "libbrotli1": "brotli",
+    "libc-ares2": "c-ares", "libevent-2.1-7": "libevent", "libevent-2.1-7t64": "libevent", "libuv1": "libuv1",
+    "libglib2.0-0": "glib2.0", "libglib2.0-0t64": "glib2.0",
+    "libdbus-1-3": "dbus", "dbus-daemon": "dbus", "polkitd": "policykit-1",
+    "libpsl5": "libpsl", "libpsl5t64": "libpsl", "librtmp1": "rtmpdump",
+    "libldap-2.4-2": "openldap", "libldap-2.5-0": "openldap", "libldap2": "openldap",
+    "libsasl2-2": "cyrus-sasl2", "libsasl2-modules-db": "cyrus-sasl2",
     "libfreetype6": "freetype", "libfontconfig1": "fontconfig", "libcairo2": "cairo",
     "libpango-1.0-0": "pango1.0", "libgdk-pixbuf-2.0-0": "gdk-pixbuf", "libharfbuzz0b": "harfbuzz",
     "libpoppler-glib8": "poppler", "poppler-utils": "poppler", "libgs10": "ghostscript", "libgs9": "ghostscript",
@@ -3169,15 +3223,19 @@ _DISTRO_BIN_TO_SRC: dict[str, str] = {
     "clamav-daemon": "clamav", "clamav-freshclam": "clamav", "libclamav11": "clamav",
     "squid-common": "squid", "dovecot-core": "dovecot", "dovecot-imapd": "dovecot",
     "git-man": "git", "vim-common": "vim", "vim-tiny": "vim", "sudo-ldap": "sudo",
-    "gpg": "gnupg2", "libgcrypt20": "libgcrypt20", "libtasn1-6": "libtasn1-6",
-    "libnettle8": "nettle", "libidn2-0": "libidn2", "libunistring2": "libunistring",
+    "gpg": "gnupg2", "gpgv": "gnupg2", "gnupg": "gnupg2", "dirmngr": "gnupg2", "gnupg-utils": "gnupg2",
+    "libgpg-error0": "libgpg-error", "libp11-kit0": "p11-kit",
+    "libgcrypt20": "libgcrypt20", "libtasn1-6": "libtasn1-6",
+    "libnettle8": "nettle", "libhogweed6": "nettle",
+    "libidn2-0": "libidn2", "libunistring2": "libunistring", "libunistring5": "libunistring",
     "busybox-static": "busybox", "busybox-binsh": "busybox",
     "docker-ce-cli": "docker", "containerd.io": "containerd",
     "qemu-system-x86": "qemu", "qemu-utils": "qemu",
-    "linux-image-amd64": "linux", "kernel-core": "kernel", "kernel-modules": "kernel",
+    "linux-image-amd64": "linux", "linux-libc-dev": "linux", "kernel-core": "kernel", "kernel-modules": "kernel",
 }
 _DISTRO_FALLBACK_SUFFIXES: tuple[str, ...] = (
-    "-bin", "-common", "-core", "-server", "-libs", "-utils", "-client", "-clients", "-daemon", "-data", "-dev", "-devel",
+    "-bin", "-common", "-core", "-server", "-libs", "-utils", "-client", "-clients",
+    "-daemon", "-data", "-dev", "-devel", "-minimal", "-stdlib", "-runtime", "-modules", "-tools",
 )
 
 
@@ -3247,6 +3305,8 @@ def _normalize_sca_semver_token(raw: str, is_min: bool = False) -> str:
             return "0.0.0"
         if s.endswith("-0") and len(s) > 2:
             s = s[:-2]
+        if s.isdigit():
+            return f"{s}.0.0"
     s = _MAVEN_QUALIFIER_SUFFIX_RE.sub("", s)
     return s
 
@@ -3277,11 +3337,9 @@ def query_offline_sca_advisories(
             cand_pkgs = [pkg]
             if eco == "PyPI":
                 pep_norm = re.sub(r"[-_.]+", "-", pkg.lower())
-                if pep_norm not in cand_pkgs:
-                    cand_pkgs.append(pep_norm)
-                us_norm = pep_norm.replace("-", "_")
-                if us_norm not in cand_pkgs:
-                    cand_pkgs.append(us_norm)
+                for p_var in (pep_norm, pep_norm.replace("-", "_"), pep_norm.replace("-", ".")):
+                    if p_var not in cand_pkgs:
+                        cand_pkgs.append(p_var)
             matched_cves: list[str] = []
             top_cvss = 0.0
             any_kev = False
@@ -3523,16 +3581,35 @@ def query_offline_distro_advisories(
 
     batch_pkgs: list[dict[str, Any]] = []
     pkg_meta: dict[str, tuple[str, str, str, str, bool]] = {}
+    is_deb_or_ub = str(distro_id).strip().lower().startswith((
+        "debian", "ubuntu", "bullseye", "bookworm", "trixie", "buster", "stretch", "forky", "jammy", "noble", "focal",
+    ))
+
+    def _has_epoch_prefix_py(v_tok: str) -> str:
+        if ":" in v_tok:
+            ep_p = v_tok.split(":", 1)[0]
+            if ep_p.isdigit():
+                return ep_p
+        return ""
+
+    def _same_major_minor_train_py(v_a: str, v_b: str) -> bool:
+        _, up_a, _ = parse_distro_version(v_a)
+        _, up_b, _ = parse_distro_version(v_b)
+        sa = up_a.strip().lower().split(".")
+        sb = up_b.strip().lower().split(".")
+        return len(sa) >= 2 and len(sb) >= 2 and bool(sa[0]) and sa[0] == sb[0] and sa[1] == sb[1]
+
     with _ro_intel_db_conn(Path(target_db)) as conn:
         sql = (
             "SELECT cve_id, min_ver, max_ver, cvss, cwe FROM cve_advisories "
             "WHERE vendor = ? COLLATE NOCASE AND product = ? COLLATE NOCASE AND max_ver != '*' "
-            "ORDER BY is_kev DESC, cve_id DESC LIMIT 200"
+            "ORDER BY is_kev DESC, cve_id DESC LIMIT 2500"
         )
         for raw_pkg_name, inst_ver, raw_src_pkg, raw_src_ver in pkg_items:
             pkg_name = raw_pkg_name.split(":", 1)[0].strip().lower()
             inst_clean = inst_ver.strip()
             has_explicit_src = bool(str(raw_src_pkg or "").strip())
+            has_explicit_src_ver = has_explicit_src and bool(str(raw_src_ver or "").strip())
             if has_explicit_src:
                 src_combo = f"{raw_src_pkg} ({raw_src_ver})" if raw_src_ver else raw_src_pkg
                 src_pkg, src_ver = normalize_dpkg_source_header(pkg_name, inst_clean, src_combo)
@@ -3548,6 +3625,7 @@ def query_offline_distro_advisories(
             cands_rows: list[dict[str, Any]] = []
             matched_src = src_pkg or _DISTRO_BIN_TO_SRC.get(pkg_name, "")
             used_src_ver = False
+            any_src_lookup = False
             for cand_group in (primary_cands, fallback_cands):
                 if cands_rows or not cand_group:
                     break
@@ -3558,6 +3636,8 @@ def query_offline_distro_advisories(
                                 continue
                             if c_prod == src_pkg and has_explicit_src:
                                 used_src_ver = True
+                            if c_prod != pkg_name:
+                                any_src_lookup = True
                             if not matched_src and c_prod != pkg_name:
                                 matched_src = c_prod
                             cands_rows.append({
@@ -3566,13 +3646,45 @@ def query_offline_distro_advisories(
                                 "fixed_ver": str(max_v),
                                 "cvss": float(cvss_v or 7.5),
                                 "cwe": _normalize_triad_cwe(str(cwe_v or "CWE-1104")),
+                                "_is_src": bool(c_prod != pkg_name or (has_explicit_src_ver and src_ver != inst_clean)),
                             })
             if cands_rows:
                 canon_p = (matched_src or pkg_name).removesuffix("-server")
                 cmp_v = src_ver if (used_src_ver and src_ver) else inst_clean
+                if is_deb_or_ub and any_src_lookup and not has_explicit_src_ver:
+                    cmp_v = re.sub(r"\+b\d+$", "", cmp_v)
+                cmp_ep = _has_epoch_prefix_py(cmp_v)
+                bin_ep = _has_epoch_prefix_py(inst_clean)
+                if not cmp_ep and bin_ep and any(_has_epoch_prefix_py(str(r["fixed_ver"])) == bin_ep for r in cands_rows):
+                    cmp_v = f"{bin_ep}:{cmp_v}"
+                    cmp_ep = bin_ep
+                elif not is_deb_or_ub and not cmp_ep:
+                    src_eps = [
+                        _has_epoch_prefix_py(str(r["fixed_ver"]))
+                        for r in cands_rows
+                        if r.get("_is_src")
+                        and _has_epoch_prefix_py(str(r["fixed_ver"]))
+                        and _same_major_minor_train_py(cmp_v, str(r["fixed_ver"]))
+                    ]
+                    if src_eps:
+                        cmp_ep = str(max(int(e) for e in src_eps))
+                        cmp_v = f"{cmp_ep}:{cmp_v}"
+                aligned_rows: list[dict[str, Any]] = []
+                for cr in cands_rows:
+                    fx_s = str(cr["fixed_ver"])
+                    mn_s = str(cr["min_ver"])
+                    is_s = bool(cr.pop("_is_src", False))
+                    fx_ep = _has_epoch_prefix_py(fx_s)
+                    if is_s and cmp_ep and not fx_ep:
+                        fx_s = f"{cmp_ep}:{fx_s}"
+                        if mn_s not in ("", "*", "0") and not _has_epoch_prefix_py(mn_s):
+                            mn_s = f"{cmp_ep}:{mn_s}"
+                    cr["fixed_ver"] = fx_s
+                    cr["min_ver"] = mn_s
+                    aligned_rows.append(cr)
                 _, cmp_up, _ = parse_distro_version(cmp_v)
                 pkg_meta[pkg_name] = (cmp_v, cmp_up or up_i, canon_p, inst_clean, has_explicit_src)
-                batch_pkgs.append({"pkg": pkg_name, "installed": cmp_v, "candidates": cands_rows})
+                batch_pkgs.append({"pkg": pkg_name, "installed": cmp_v, "candidates": aligned_rows})
 
     if not batch_pkgs:
         return []
@@ -3614,7 +3726,7 @@ def query_offline_distro_advisories(
                     "cwe": best_cw,
                 })
     results: list[dict[str, Any]] = []
-    seen_src_fix: set[tuple[str, str]] = set()
+    seen_src_fix_idx: dict[tuple[str, str], int] = {}
     for hit in rs_matches:
         pkg_k = str(hit.get("pkg") or "").strip().lower()
         meta_t = pkg_meta.get(pkg_k)
@@ -3625,14 +3737,25 @@ def query_offline_distro_advisories(
         best_fixed = str(hit.get("fixed_ver") or "").strip()
         if not cves_list or not best_fixed:
             continue
-        if has_explicit_src:
-            sf_key = (canon_p, best_fixed)
-            if sf_key in seen_src_fix:
-                continue
-            seen_src_fix.add(sf_key)
         best_cvss = float(hit.get("cvss") or 7.5)
         sev_s = str(hit.get("severity") or ("Critical" if best_cvss >= 9.0 else ("High" if best_cvss >= 7.0 else "Medium")))
         best_cwe = _normalize_triad_cwe(str(hit.get("cwe") or "CWE-1104"))
+        if has_explicit_src:
+            sf_key = (canon_p, best_fixed)
+            if sf_key in seen_src_fix_idx:
+                ex_res = results[seen_src_fix_idx[sf_key]]
+                ex_cves = list(ex_res.get("cves") or [])
+                for nc in cves_list:
+                    if nc not in ex_cves and len(ex_cves) < 512:
+                        ex_cves.append(nc)
+                ex_res["cves"] = ex_cves
+                ex_res["cve"] = ", ".join(ex_cves[:4])
+                if best_cvss > float(ex_res.get("cvss") or 0.0):
+                    ex_res["cvss"] = best_cvss
+                    ex_res["severity"] = sev_s
+                    ex_res["cwe"] = best_cwe
+                continue
+            seen_src_fix_idx[sf_key] = len(results)
         results.append({
             "distro": distro_id,
             "pkg": pkg_k,
@@ -3642,6 +3765,7 @@ def query_offline_distro_advisories(
             "binary_version": orig_bin_ver,
             "fixed": best_fixed,
             "cve": ", ".join(cves_list[:4]),
+            "cves": cves_list[:512],
             "severity": sev_s,
             "cvss": best_cvss,
             "vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H" if best_cvss >= 9.0 else "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:L",

@@ -855,11 +855,21 @@ func cmpDebPartGo(a, b string) int {
 
 func splitDebEvrGo(v string) (int, string, string) {
 	s := strings.TrimSpace(v)
+	if at := strings.IndexByte(s, '@'); at > 0 {
+		s = s[:at]
+	}
 	epoch := 0
 	if col := strings.IndexByte(s, ':'); col > 0 {
 		if ep, err := strconv.Atoi(s[:col]); err == nil && ep >= 0 {
 			epoch = ep
 			s = s[col+1:]
+		}
+	}
+	sLow := strings.ToLower(s)
+	for _, archSfx := range []string{".x86_64", ".aarch64", ".noarch", ".i686", ".ppc64le", ".s390x"} {
+		if strings.HasSuffix(sLow, archSfx) && len(s) > len(archSfx) {
+			s = s[:len(s)-len(archSfx)]
+			break
 		}
 	}
 	if hy := strings.LastIndexByte(s, '-'); hy >= 0 {
@@ -919,6 +929,8 @@ func detectOciDistroAndVendorsGo(osRel string) (string, []string) {
 		maj := strings.SplitN(verVal, ".", 2)[0]
 		if maj == "" {
 			switch codeVal {
+			case "stretch":
+				maj = "9"
 			case "buster":
 				maj = "10"
 			case "bullseye":
@@ -927,6 +939,8 @@ func detectOciDistroAndVendorsGo(osRel string) (string, []string) {
 				maj = "12"
 			case "trixie":
 				maj = "13"
+			case "forky":
+				maj = "14"
 			}
 		}
 		if maj != "" {
@@ -992,28 +1006,215 @@ func detectOciDistroAndVendorsGo(osRel string) (string, []string) {
 }
 
 var standaloneBinToSrcGo = map[string]string{
-	"openssh-server": "openssh", "openssh-client": "openssh",
-	"libssl3": "openssl", "libssl1.1": "openssl", "libssl3t64": "openssl", "libcrypto3": "openssl", "openssl-libs": "openssl",
-	"libc6": "glibc", "libc-bin": "glibc", "musl-utils": "musl",
-	"libexpat1": "expat", "libcurl4": "curl", "libcurl3-gnutls": "curl", "zlib1g": "zlib",
-	"libsqlite3-0": "sqlite3", "libsystemd0": "systemd", "libudev1": "systemd",
-	"libgnutls30": "gnutls28", "libxml2": "libxml2", "libpcre2-8-0": "pcre2", "libpcre3": "pcre3",
-	"liblzma5": "xz-utils", "libzstd1": "libzstd", "libbz2-1.0": "bzip2",
-	"libgcrypt20": "libgcrypt20", "libtasn1-6": "libtasn1-6", "libnettle8": "nettle", "libhogweed6": "nettle",
-	"libidn2-0": "libidn2", "libunistring2": "libunistring", "libkrb5-3": "krb5", "libgssapi-krb5-2": "krb5",
-	"libk5crypto3": "krb5", "libkrb5support0": "krb5", "libpam0g": "pam", "libtinfo6": "ncurses",
-	"libncurses6": "ncurses", "libncursesw6": "ncurses", "ncurses-bin": "ncurses",
-	"ncurses-base": "ncurses", "perl-base": "perl", "gpgv": "gnupg2", "login": "shadow", "passwd": "shadow",
-	"gcc-12-base": "gcc-12", "libgcc-s1": "gcc-12", "libstdc++6": "gcc-12",
-	"bsdutils": "util-linux", "mount": "util-linux", "util-linux": "util-linux",
-	"libblkid1": "util-linux", "libmount1": "util-linux", "libsmartcols1": "util-linux", "libuuid1": "util-linux",
+	// OpenSSH / OpenSSL / TLS / Crypto
+	"openssh-server": "openssh", "openssh-client": "openssh", "openssh-sftp-server": "openssh",
+	"openssh-clients": "openssh", "openssh-keygen": "openssh",
+	"libssl3": "openssl", "libssl1.1": "openssl", "libssl3t64": "openssl", "libcrypto3": "openssl",
+	"openssl-libs": "openssl", "openssl-devel": "openssl", "libssl-dev": "openssl",
+	"libgnutls30": "gnutls28", "libgnutls30t64": "gnutls28", "gnutls-utils": "gnutls",
+	"libgcrypt20": "libgcrypt20", "libtasn1-6": "libtasn1-6", "libnettle8": "nettle",
+	"libhogweed6": "nettle", "libp11-kit0": "p11-kit", "libgpg-error0": "libgpg-error",
+	"gpgv": "gnupg2", "gpg": "gnupg2", "gnupg": "gnupg2", "dirmngr": "gnupg2", "gnupg-utils": "gnupg2",
+	"libkrb5-3": "krb5", "libgssapi-krb5-2": "krb5", "libk5crypto3": "krb5",
+	"libkrb5support0": "krb5", "krb5-libs": "krb5", "krb5-user": "krb5",
+	"libssh-4": "libssh", "libssh2-1": "libssh2", "libssh2-1t64": "libssh2",
+
+	// C Library / Core System / Compression / Base Libraries
+	"libc6": "glibc", "libc-bin": "glibc", "libc6-dev": "glibc", "locales": "glibc",
+	"libc-dev-bin": "glibc", "libc-l10n": "glibc", "glibc-common": "glibc",
+	"glibc-minimal-langpack": "glibc", "musl-utils": "musl",
+	"libsystemd0": "systemd", "libudev1": "systemd", "udev": "systemd", "systemd-sysv": "systemd",
+	"systemd-libs": "systemd", "systemd-pam": "systemd", "systemd-udev": "systemd",
+	"libpam0g": "pam", "libpam-modules": "pam", "libpam-modules-bin": "pam", "libpam-runtime": "pam",
+	"login": "shadow", "passwd": "shadow", "login.defs": "shadow", "uidmap": "shadow",
+	"bsdutils": "util-linux", "bsdextrautils": "util-linux", "mount": "util-linux",
+	"util-linux": "util-linux", "util-linux-extra": "util-linux", "fdisk": "util-linux",
+	"libblkid1": "util-linux", "libmount1": "util-linux", "libsmartcols1": "util-linux",
+	"libuuid1": "util-linux", "libfdisk1": "util-linux", "eject": "util-linux", "rfkill": "util-linux",
+	"libcom-err2": "e2fsprogs", "libext2fs2": "e2fsprogs", "libext2fs2t64": "e2fsprogs",
+	"libss2": "e2fsprogs", "logsave": "e2fsprogs", "e2fsprogs-l10n": "e2fsprogs",
+	"libsepol1": "libsepol", "libsepol2": "libsepol",
+	"libselinux1": "libselinux", "libsemanage1": "libsemanage", "libsemanage2": "libsemanage",
+	"libsemanage-common": "libsemanage",
+	"libaudit1": "audit", "libaudit-common": "audit",
+	"libcap2": "libcap2", "libcap2-bin": "libcap2", "libcap-ng0": "libcap-ng",
+	"libseccomp2": "libseccomp", "libapparmor1": "apparmor",
+	"libacl1": "acl", "libattr1": "attr",
+	"libdebconfclient0": "cdebconf", "debconf-i18n": "debconf",
+	"libapt-pkg6.0": "apt", "libapt-pkg6.0t64": "apt", "libapt-pkg7.0": "apt", "apt-utils": "apt",
+	"zlib1g": "zlib", "zlib1g-dev": "zlib", "zlib-devel": "zlib",
+	"liblzma5": "xz-utils", "xz-libs": "xz", "libzstd1": "libzstd",
+	"libbz2-1.0": "bzip2", "bzip2-libs": "bzip2", "liblz4-1": "lz4",
+	"libxxhash0": "xxhash", "libarchive13": "libarchive", "libarchive13t64": "libarchive",
+	"libtinfo6": "ncurses", "libncurses6": "ncurses", "libncursesw6": "ncurses",
+	"ncurses-bin": "ncurses", "ncurses-base": "ncurses",
+	"libreadline8": "readline", "libreadline8t64": "readline", "readline-common": "readline",
+	"libpcre2-8-0": "pcre2", "libpcre3": "pcre3",
+	"libffi7": "libffi", "libffi8": "libffi", "libgmp10": "gmp",
+	"libdb5.3": "db5.3", "libdb5.3t64": "db5.3",
+	"libtirpc3": "libtirpc", "libtirpc3t64": "libtirpc", "libtirpc-common": "libtirpc",
+	"libnsl2": "libnsl",
+	"gcc-10-base": "gcc-10", "gcc-11-base": "gcc-11", "gcc-12-base": "gcc-12",
+	"gcc-13-base": "gcc-13", "gcc-14-base": "gcc-14",
+	"libgcc-s1": "gcc-12", "libstdc++6": "gcc-12",
+
+	// Network / XML / DB / Runtime / Language Packages
+	"libexpat1": "expat", "libexpat1-dev": "expat", "expat-libs": "expat",
+	"libcurl4": "curl", "libcurl3-gnutls": "curl", "libcurl3-nss": "curl",
+	"libcurl4t64": "curl", "libcurl": "curl",
+	"libnghttp2-14": "nghttp2", "libbrotli1": "brotli", "libc-ares2": "c-ares",
+	"libidn2-0": "libidn2", "libunistring2": "libunistring", "libunistring5": "libunistring",
+	"libpsl5": "libpsl", "libpsl5t64": "libpsl", "librtmp1": "rtmpdump",
+	"libldap-2.4-2": "openldap", "libldap-2.5-0": "openldap", "libldap2": "openldap",
+	"libsasl2-2": "cyrus-sasl2", "libsasl2-modules-db": "cyrus-sasl2",
+	"libsqlite3-0": "sqlite3", "libsqlite3-dev": "sqlite3", "sqlite-libs": "sqlite",
+	"libxml2": "libxml2", "libxml2-utils": "libxml2", "libxml2-2": "libxml2",
+	"libxml2-dev": "libxml2", "python3-libxml2": "libxml2", "libxslt1.1": "libxslt",
+	"perl-base": "perl", "libperl5.32": "perl", "libperl5.34": "perl",
+	"libperl5.36": "perl", "libperl5.38": "perl", "libperl5.40": "perl",
+	"perl-modules-5.32": "perl", "perl-modules-5.34": "perl",
+	"perl-modules-5.36": "perl", "perl-modules-5.40": "perl",
+	"python3.9-minimal": "python3.9", "libpython3.9-minimal": "python3.9", "libpython3.9-stdlib": "python3.9",
+	"python3.10-minimal": "python3.10", "libpython3.10-minimal": "python3.10", "libpython3.10-stdlib": "python3.10",
+	"python3.11-minimal": "python3.11", "libpython3.11-minimal": "python3.11", "libpython3.11-stdlib": "python3.11",
+	"python3.12-minimal": "python3.12", "libpython3.12-minimal": "python3.12", "libpython3.12-stdlib": "python3.12",
+	"python3.13-minimal": "python3.13", "libpython3.13-minimal": "python3.13", "libpython3.13-stdlib": "python3.13",
+	"python3-urllib3": "urllib3", "python3-cryptography": "python-cryptography",
+	"python3-requests": "requests", "python3-jinja2": "jinja2", "python3-pil": "pillow",
+	"python3-yaml": "pyyaml", "python3-werkzeug": "werkzeug", "python3-flask": "flask",
+	"python3-django": "python-django", "python3-aiohttp": "python-aiohttp",
+	"python3-tornado": "python-tornado", "python3-certifi": "python-certifi",
+	"python3-setuptools": "setuptools", "python3-pip": "python-pip", "python3-lxml": "lxml",
+	"python3-paramiko": "paramiko", "python3-jwt": "pyjwt", "python3-sqlparse": "sqlparse",
+
+	// Daemons / Media / Server Packages
+	"apache2": "apache2", "apache2-bin": "apache2", "apache2-data": "apache2", "apache2-utils": "apache2",
+	"httpd": "httpd", "httpd-tools": "httpd", "httpd-core": "httpd", "httpd-filesystem": "httpd", "mod_ssl": "httpd",
+	"nginx-core": "nginx", "nginx-full": "nginx", "nginx-common": "nginx", "nginx-extras": "nginx",
+	"nginx-light": "nginx", "nginx-all-modules": "nginx",
+	"redis-server": "redis", "redis-tools": "redis",
+	"mariadb-server": "mariadb", "mariadb-client": "mariadb", "mariadb-common": "mariadb", "libmariadb3": "mariadb",
+	"postgresql-common": "postgresql", "postgresql-client": "postgresql", "postgresql-server": "postgresql",
+	"postgresql-libs": "postgresql", "libpq5": "postgresql",
+	"exim4-base": "exim4", "exim4-daemon-light": "exim4", "exim4-daemon-heavy": "exim4", "exim4-config": "exim4",
+	"bind9-libs": "bind9", "bind9-utils": "bind9", "bind9-host": "bind9", "bind9-dnsutils": "bind9",
+	"bind-libs": "bind", "bind-tools": "bind", "bind-utils": "bind",
+	"libpng16-16": "libpng1.6", "libpng16-16t64": "libpng1.6", "libpng-tools": "libpng1.6",
+	"libjpeg62-turbo": "libjpeg-turbo", "libturbojpeg0": "libjpeg-turbo",
+	"libtiff6": "tiff", "libtiff5": "tiff", "libtiff-tools": "tiff",
+	"libwebp7": "libwebp", "libwebp6": "libwebp", "libwebpdemux2": "libwebp", "libwebpmux3": "libwebp",
+	"libevent-2.1-7": "libevent", "libevent-2.1-7t64": "libevent", "libuv1": "libuv1",
+	"libglib2.0-0": "glib2.0", "libglib2.0-0t64": "glib2.0",
+	"libdbus-1-3": "dbus", "dbus-daemon": "dbus", "polkitd": "policykit-1",
+	"libfreetype6": "freetype", "libfontconfig1": "fontconfig", "libcairo2": "cairo",
+	"libpango-1.0-0": "pango1.0", "libgdk-pixbuf-2.0-0": "gdk-pixbuf", "libharfbuzz0b": "harfbuzz",
+	"libpoppler-glib8": "poppler", "poppler-utils": "poppler", "libgs10": "ghostscript", "libgs9": "ghostscript",
+	"imagemagick-6-common": "imagemagick", "libmagickcore-6.q16-6": "imagemagick",
+	"libavcodec59": "ffmpeg", "libavformat59": "ffmpeg", "libavutil57": "ffmpeg",
+	"libvpx7": "libvpx", "libaom3": "aom", "libdav1d6": "dav1d",
+	"samba-common": "samba", "samba-libs": "samba", "smbclient": "samba", "libwbclient0": "samba",
+	"clamav-daemon": "clamav", "clamav-freshclam": "clamav", "libclamav11": "clamav",
+	"squid-common": "squid", "dovecot-core": "dovecot", "dovecot-imapd": "dovecot",
+	"git-man": "git", "vim-common": "vim", "vim-tiny": "vim", "sudo-ldap": "sudo",
+	"busybox-static": "busybox", "busybox-binsh": "busybox",
+	"docker-ce-cli": "docker", "containerd.io": "containerd",
+	"qemu-system-x86": "qemu", "qemu-utils": "qemu",
+	"linux-image-amd64": "linux", "linux-libc-dev": "linux", "kernel-core": "kernel", "kernel-modules": "kernel",
 }
 
-func alignEpochForDistroAdvGo(candVer string, binVer string, advVer string, isSrcLookup bool) string {
+var distroFallbackSuffixesGo = []string{
+	"-bin", "-common", "-core", "-server", "-libs", "-utils", "-client", "-clients",
+	"-daemon", "-data", "-dev", "-devel", "-minimal", "-stdlib", "-runtime", "-modules", "-tools",
+}
+
+func deriveFallbackDistroSourceStemsGo(binPkg string, seen map[string]bool) []string {
+	var out []string
+	for _, sfx := range distroFallbackSuffixesGo {
+		if strings.HasSuffix(binPkg, sfx) && len(binPkg) > len(sfx)+1 {
+			stem := binPkg[:len(binPkg)-len(sfx)]
+			if !seen[stem] {
+				seen[stem] = true
+				out = append(out, stem)
+			}
+			if mapped, ok := standaloneBinToSrcGo[stem]; ok && !seen[mapped] {
+				seen[mapped] = true
+				out = append(out, mapped)
+			}
+		}
+	}
+	return out
+}
+
+func stripDebBinNmuForSrcGo(ver string, isDebOrUbuntu bool, hasExplicitSrcVer bool, isSrcLookup bool) string {
+	if !isDebOrUbuntu || !isSrcLookup || hasExplicitSrcVer {
+		return ver
+	}
+	idx := strings.LastIndex(ver, "+b")
+	if idx <= 0 || idx+2 >= len(ver) {
+		return ver
+	}
+	for i := idx + 2; i < len(ver); i++ {
+		if ver[i] < '0' || ver[i] > '9' {
+			return ver
+		}
+	}
+	return ver[:idx]
+}
+
+func expandPypiCandidateNamesGo(pkg string) []string {
+	low := strings.ToLower(strings.TrimSpace(pkg))
+	if low == "" {
+		return nil
+	}
+	var b strings.Builder
+	prevDash := false
+	for i := 0; i < len(low); i++ {
+		c := low[i]
+		if c == '-' || c == '_' || c == '.' {
+			if !prevDash {
+				b.WriteByte('-')
+				prevDash = true
+			}
+		} else {
+			b.WriteByte(c)
+			prevDash = false
+		}
+	}
+	pepNorm := strings.Trim(b.String(), "-")
+	cands := []string{low}
+	addUniq := func(s string) {
+		if s == "" {
+			return
+		}
+		for _, ex := range cands {
+			if ex == s {
+				return
+			}
+		}
+		cands = append(cands, s)
+	}
+	addUniq(pepNorm)
+	addUniq(strings.ReplaceAll(pepNorm, "-", "_"))
+	addUniq(strings.ReplaceAll(pepNorm, "-", "."))
+	return cands
+}
+
+func sameDistroMajorMinorTrainGo(vA, vB string) bool {
+	_, uA, _ := splitDebEvrGo(vA)
+	_, uB, _ := splitDebEvrGo(vB)
+	segA := strings.Split(strings.ToLower(strings.TrimSpace(uA)), ".")
+	segB := strings.Split(strings.ToLower(strings.TrimSpace(uB)), ".")
+	return len(segA) >= 2 && len(segB) >= 2 && segA[0] != "" && segA[0] == segB[0] && segA[1] == segB[1]
+}
+
+func alignEpochForDistroAdvExtGo(candVer, binVer, advVer string, isSrcLookup, isDebOrUbuntu bool) string {
+	advCol := strings.IndexByte(advVer, ':')
 	advHasEp := false
-	if c := strings.IndexByte(advVer, ':'); c > 0 {
-		if _, err := strconv.Atoi(advVer[:c]); err == nil {
+	advEp := ""
+	if advCol > 0 {
+		if _, err := strconv.Atoi(advVer[:advCol]); err == nil {
 			advHasEp = true
+			advEp = advVer[:advCol]
 		}
 	}
 	candCol := strings.IndexByte(candVer, ':')
@@ -1026,13 +1227,23 @@ func alignEpochForDistroAdvGo(candVer string, binVer string, advVer string, isSr
 	if advHasEp && !candHasEp {
 		if bCol := strings.IndexByte(binVer, ':'); bCol > 0 {
 			if _, err := strconv.Atoi(binVer[:bCol]); err == nil {
-				return binVer[:bCol+1] + candVer
+				binEp := binVer[:bCol]
+				if isDebOrUbuntu || binEp == advEp {
+					return binEp + ":" + candVer
+				}
 			}
+		}
+		if !isDebOrUbuntu && isSrcLookup && sameDistroMajorMinorTrainGo(candVer, advVer[advCol+1:]) {
+			return advEp + ":" + candVer
 		}
 	} else if !advHasEp && candHasEp && isSrcLookup {
 		return candVer[candCol+1:]
 	}
 	return candVer
+}
+
+func alignEpochForDistroAdvGo(candVer string, binVer string, advVer string, isSrcLookup bool) string {
+	return alignEpochForDistroAdvExtGo(candVer, binVer, advVer, isSrcLookup, true)
 }
 
 func mapPurlEcoToVendorGo(purl string) (string, string) {
@@ -1105,22 +1316,43 @@ func normalizeScaAdvisoryVerGo(raw string, isMin bool) string {
 	return s
 }
 
-func isGitPseudoSemverGo(s string) bool {
+func extractGitPseudoTimestampGo(s string) (string, bool) {
 	low := strings.ToLower(strings.TrimSpace(s))
+	if plus := strings.IndexByte(low, '+'); plus > 0 {
+		low = low[:plus]
+	}
 	parts := strings.Split(low, "-")
-	if len(parts) >= 3 && len(parts[len(parts)-2]) == 14 && len(parts[len(parts)-1]) >= 7 {
-		allDig := true
-		for i := 0; i < 14; i++ {
-			if parts[len(parts)-2][i] < '0' || parts[len(parts)-2][i] > '9' {
-				allDig = false
-				break
-			}
-		}
-		if allDig {
-			return true
+	if len(parts) < 3 {
+		return "", false
+	}
+	sha := parts[len(parts)-1]
+	if len(sha) < 7 {
+		return "", false
+	}
+	for i := 0; i < len(sha); i++ {
+		c := sha[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return "", false
 		}
 	}
-	return false
+	tsSeg := parts[len(parts)-2]
+	if dot := strings.LastIndexByte(tsSeg, '.'); dot >= 0 {
+		tsSeg = tsSeg[dot+1:]
+	}
+	if len(tsSeg) != 14 {
+		return "", false
+	}
+	for i := 0; i < 14; i++ {
+		if tsSeg[i] < '0' || tsSeg[i] > '9' {
+			return "", false
+		}
+	}
+	return tsSeg, true
+}
+
+func isGitPseudoSemverGo(s string) bool {
+	_, ok := extractGitPseudoTimestampGo(s)
+	return ok
 }
 
 func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, insecureHTTP bool) (*StandaloneOciAuditReportGo, error) {
@@ -1166,8 +1398,9 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 	}
 
 	distroID, vendors := detectOciDistroAndVendorsGo(cat.OsRelease)
+	isDebOrUbuntu := strings.HasPrefix(distroID, "debian:") || strings.HasPrefix(distroID, "ubuntu:")
 	var vulns []StandaloneOciVulnFindingGo
-	seenSrcFix := make(map[string]bool)
+	seenSrcFixIdx := make(map[string]int)
 
 	if len(vendors) > 0 && cat.PackagesText != "" {
 		for _, rawLn := range strings.Split(cat.PackagesText, "\n") {
@@ -1180,24 +1413,37 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 			srcPkg := ""
 			srcVer := binVer
 			hasExplicitSrc := false
+			hasExplicitSrcVer := false
 			if len(fields) >= 4 {
 				srcPkg = strings.ToLower(strings.SplitN(fields[2], ":", 2)[0])
 				srcVer = fields[3]
 				hasExplicitSrc = srcPkg != ""
+				hasExplicitSrcVer = hasExplicitSrc && srcVer != ""
 			} else if len(fields) == 3 {
 				srcPkg = strings.ToLower(strings.SplitN(fields[2], ":", 2)[0])
 				hasExplicitSrc = srcPkg != ""
 			}
-			var cands []struct {
+			type pkgCandGo struct {
 				prod   string
 				cmpVer string
 			}
+			var primaryCands []pkgCandGo
+			seenCandProd := make(map[string]bool, 4)
 			if hasExplicitSrc {
-				cands = append(cands, struct{ prod, cmpVer string }{srcPkg, srcVer})
+				seenCandProd[srcPkg] = true
+				primaryCands = append(primaryCands, pkgCandGo{srcPkg, srcVer})
 			}
-			cands = append(cands, struct{ prod, cmpVer string }{binPkg, binVer})
-			if alias, ok := standaloneBinToSrcGo[binPkg]; ok && alias != srcPkg && alias != binPkg {
-				cands = append(cands, struct{ prod, cmpVer string }{alias, binVer})
+			if !seenCandProd[binPkg] {
+				seenCandProd[binPkg] = true
+				primaryCands = append(primaryCands, pkgCandGo{binPkg, binVer})
+			}
+			if alias, ok := standaloneBinToSrcGo[binPkg]; ok && alias != "" && !seenCandProd[alias] {
+				seenCandProd[alias] = true
+				primaryCands = append(primaryCands, pkgCandGo{alias, binVer})
+			}
+			var fallbackCands []pkgCandGo
+			for _, stem := range deriveFallbackDistroSourceStemsGo(binPkg, seenCandProd) {
+				fallbackCands = append(fallbackCands, pkgCandGo{stem, binVer})
 			}
 
 			var hitCves []string
@@ -1211,43 +1457,52 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 			}
 			usedVer := binVer
 
-			for _, cand := range cands {
-				if len(hitCves) > 0 {
-					break
-				}
-				isSrcLookup := cand.prod != binPkg
-				for _, vend := range vendors {
-					rows := rd.queryCvesByVendorProdGo(vend, cand.prod, 2000)
-					for _, rw := range rows {
-						effVer := alignEpochForDistroAdvGo(cand.cmpVer, binVer, rw.MaxVer, isSrcLookup)
-						if !isDistroComparableGo(effVer, rw.MaxVer) {
-							continue
-						}
-						if rw.MinVer != "" && rw.MinVer != "*" && rw.MinVer != "0" {
-							effMin := alignEpochForDistroAdvGo(cand.cmpVer, binVer, rw.MinVer, isSrcLookup)
-							if !isDistroComparableGo(effMin, rw.MinVer) || compareDistroVerGo(effMin, rw.MinVer) < 0 {
+			evalCandGroup := func(group []pkgCandGo) {
+				for _, cand := range group {
+					isSrcLookup := cand.prod != binPkg || (hasExplicitSrcVer && cand.cmpVer != binVer)
+					baseCandVer := stripDebBinNmuForSrcGo(
+						cand.cmpVer, isDebOrUbuntu, hasExplicitSrcVer && cand.prod == srcPkg, isSrcLookup,
+					)
+					for _, vend := range vendors {
+						rows := rd.queryCvesByVendorProdGo(vend, cand.prod, 2500)
+						for _, rw := range rows {
+							effVer := alignEpochForDistroAdvExtGo(baseCandVer, binVer, rw.MaxVer, isSrcLookup, isDebOrUbuntu)
+							if !isDistroComparableGo(effVer, rw.MaxVer) {
 								continue
 							}
-						}
-						if compareDistroVerGo(effVer, rw.MaxVer) < 0 {
-							if !seenCve[rw.CveID] {
-								seenCve[rw.CveID] = true
-								hitCves = append(hitCves, rw.CveID)
-							}
-							if bestFix == "" || compareDistroVerGo(bestFix, rw.MaxVer) < 0 {
-								bestFix = rw.MaxVer
-							}
-							if rw.CVSS > bestCvss {
-								bestCvss = rw.CVSS
-								if strings.HasPrefix(rw.CWE, "CWE-") {
-									bestCwe = rw.CWE
+							if rw.MinVer != "" && rw.MinVer != "*" && rw.MinVer != "0" {
+								effMin := alignEpochForDistroAdvExtGo(baseCandVer, binVer, rw.MinVer, isSrcLookup, isDebOrUbuntu)
+								if !isDistroComparableGo(effMin, rw.MinVer) || compareDistroVerGo(effMin, rw.MinVer) < 0 {
+									continue
 								}
 							}
-							matchedSrc = cand.prod
-							usedVer = effVer
+							if compareDistroVerGo(effVer, rw.MaxVer) < 0 {
+								if !seenCve[rw.CveID] {
+									seenCve[rw.CveID] = true
+									hitCves = append(hitCves, rw.CveID)
+								}
+								if bestFix == "" || compareDistroVerGo(bestFix, rw.MaxVer) < 0 {
+									bestFix = rw.MaxVer
+								}
+								if rw.CVSS > bestCvss {
+									bestCvss = rw.CVSS
+									if strings.HasPrefix(rw.CWE, "CWE-") {
+										bestCwe = rw.CWE
+									}
+								}
+								if matchedSrc == "" || cand.prod != binPkg {
+									matchedSrc = cand.prod
+								}
+								usedVer = effVer
+							}
 						}
 					}
 				}
+			}
+
+			evalCandGroup(primaryCands)
+			if len(hitCves) == 0 && len(fallbackCands) > 0 {
+				evalCandGroup(fallbackCands)
 			}
 
 			if len(hitCves) > 0 && bestFix != "" {
@@ -1255,11 +1510,6 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 				if canonSrc == "" {
 					canonSrc = binPkg
 				}
-				dedupKey := canonSrc + "|" + bestFix
-				if seenSrcFix[dedupKey] {
-					continue
-				}
-				seenSrcFix[dedupKey] = true
 				if bestCvss <= 0 {
 					bestCvss = 7.5
 				}
@@ -1269,9 +1519,29 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 				} else if bestCvss >= 7.0 {
 					sev = "High"
 				}
-				if len(hitCves) > 128 {
-					hitCves = hitCves[:128]
+				if len(hitCves) > 512 {
+					hitCves = hitCves[:512]
 				}
+				dedupKey := canonSrc + "|" + bestFix
+				if exIdx, exists := seenSrcFixIdx[dedupKey]; exists {
+					exCveSet := make(map[string]bool, len(vulns[exIdx].CVEs))
+					for _, ec := range vulns[exIdx].CVEs {
+						exCveSet[ec] = true
+					}
+					for _, nc := range hitCves {
+						if !exCveSet[nc] && len(vulns[exIdx].CVEs) < 512 {
+							exCveSet[nc] = true
+							vulns[exIdx].CVEs = append(vulns[exIdx].CVEs, nc)
+						}
+					}
+					if bestCvss > vulns[exIdx].CVSS {
+						vulns[exIdx].CVSS = bestCvss
+						vulns[exIdx].Severity = sev
+						vulns[exIdx].CWE = bestCwe
+					}
+					continue
+				}
+				seenSrcFixIdx[dedupKey] = len(vulns)
 				vulns = append(vulns, StandaloneOciVulnFindingGo{
 					Distro:           distroID,
 					Package:          binPkg,
@@ -1302,32 +1572,38 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 		if eco == "" || pkg == "" || ver == "" {
 			continue
 		}
-		rows := rd.queryCvesByVendorProdGo(eco, pkg, 2048)
+		candPkgs := []string{pkg}
+		if strings.EqualFold(eco, "PyPI") {
+			candPkgs = expandPypiCandidateNamesGo(pkg)
+		}
 		var dCves []string
 		seenD := make(map[string]bool)
 		bestFix := ""
 		bestCvss := 0.0
 		bestCwe := "CWE-1104"
-		for _, rw := range rows {
-			if compareSemverSimpleGo(ver, rw.MinVer, rw.MaxVer) {
-				if !seenD[rw.CveID] {
-					seenD[rw.CveID] = true
-					dCves = append(dCves, rw.CveID)
-				}
-				candFix := normalizeScaAdvisoryVerGo(rw.MaxVer, false)
-				if candFix != "" {
-					if bestFix == "" {
-						bestFix = candFix
-					} else if tCand, ok1 := parseSimpleSemverTupleGo(candFix); ok1 {
-						if tBest, ok2 := parseSimpleSemverTupleGo(bestFix); ok2 && cmpTuple5Go(tCand, tBest) > 0 {
+		for _, cPkg := range candPkgs {
+			rows := rd.queryCvesByVendorProdGo(eco, cPkg, 2048)
+			for _, rw := range rows {
+				if compareSemverSimpleGo(ver, rw.MinVer, rw.MaxVer) {
+					if !seenD[rw.CveID] {
+						seenD[rw.CveID] = true
+						dCves = append(dCves, rw.CveID)
+					}
+					candFix := normalizeScaAdvisoryVerGo(rw.MaxVer, false)
+					if candFix != "" {
+						if bestFix == "" {
 							bestFix = candFix
+						} else if tCand, ok1 := parseSimpleSemverTupleExtGo(candFix, true); ok1 {
+							if tBest, ok2 := parseSimpleSemverTupleExtGo(bestFix, true); ok2 && cmpTuple5Go(tCand, tBest) > 0 {
+								bestFix = candFix
+							}
 						}
 					}
-				}
-				if rw.CVSS > bestCvss {
-					bestCvss = rw.CVSS
-					if strings.HasPrefix(rw.CWE, "CWE-") {
-						bestCwe = rw.CWE
+					if rw.CVSS > bestCvss {
+						bestCvss = rw.CVSS
+						if strings.HasPrefix(rw.CWE, "CWE-") {
+							bestCwe = rw.CWE
+						}
 					}
 				}
 			}
@@ -1342,8 +1618,8 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 			} else if bestCvss >= 7.0 {
 				sev = "High"
 			}
-			if len(dCves) > 128 {
-				dCves = dCves[:128]
+			if len(dCves) > 512 {
+				dCves = dCves[:512]
 			}
 			vulns = append(vulns, StandaloneOciVulnFindingGo{
 				Distro:           eco,
@@ -1404,35 +1680,115 @@ func auditOciStandaloneGo(target string, intelDbPath string, proxyURL string, in
 	}, nil
 }
 
-func parseSimpleSemverTupleGo(v string) ([5]int, bool) {
+func extractPreOrdinalGo(rest string) int {
+	s := strings.TrimLeft(rest, ".-_")
+	dEnd := 0
+	for dEnd < len(s) && s[dEnd] >= '0' && s[dEnd] <= '9' {
+		dEnd++
+	}
+	if dEnd == 0 {
+		return 0
+	}
+	n, err := strconv.Atoi(s[:dEnd])
+	if err != nil || n < 0 {
+		return 0
+	}
+	if n > 89 {
+		return 89
+	}
+	return n
+}
+
+func classifyPreReleaseTagRankGo(preTag string, isInline bool) int {
+	p := strings.ToLower(strings.TrimSpace(preTag))
+	if p == "" {
+		return 0
+	}
+	switch {
+	case strings.HasPrefix(p, "nightly") || strings.HasPrefix(p, "canary"):
+		if strings.HasPrefix(p, "nightly") {
+			return -450 + extractPreOrdinalGo(p[7:])
+		}
+		return -450 + extractPreOrdinalGo(p[6:])
+	case strings.HasPrefix(p, "dev"):
+		return -400 + extractPreOrdinalGo(p[3:])
+	case strings.HasPrefix(p, "alpha"):
+		return -300 + extractPreOrdinalGo(p[5:])
+	case strings.HasPrefix(p, "beta"):
+		return -200 + extractPreOrdinalGo(p[4:])
+	case strings.HasPrefix(p, "pre"):
+		return -150 + extractPreOrdinalGo(p[3:])
+	case strings.HasPrefix(p, "rc"):
+		return -100 + extractPreOrdinalGo(p[2:])
+	}
+	if isInline {
+		if len(p) == 1 && p[0] >= 'a' && p[0] <= 'z' {
+			return int(p[0] - 'a' + 1)
+		}
+		if len(p) >= 2 && p[1] >= '0' && p[1] <= '9' {
+			switch p[0] {
+			case 'a':
+				return -300 + extractPreOrdinalGo(p[1:])
+			case 'b':
+				return -200 + extractPreOrdinalGo(p[1:])
+			case 'm':
+				return -150 + extractPreOrdinalGo(p[1:])
+			}
+		}
+		return 0
+	}
+	if len(p) == 1 || p[1] == '.' || p[1] == '-' || p[1] == '_' || (p[1] >= '0' && p[1] <= '9') {
+		switch p[0] {
+		case 'a':
+			return -300 + extractPreOrdinalGo(p[1:])
+		case 'b':
+			return -200 + extractPreOrdinalGo(p[1:])
+		case 'm':
+			return -150 + extractPreOrdinalGo(p[1:])
+		}
+	}
+	return 0
+}
+
+func parseSimpleSemverTupleExtGo(v string, allowSinglePart bool) ([5]int, bool) {
 	s := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(v)), "v")
 	if idx := strings.IndexByte(s, '+'); idx >= 0 {
 		s = s[:idx]
 	}
 	preRank := 0
+	hasHyphenPre := false
 	if idx := strings.IndexByte(s, '-'); idx >= 0 {
-		preTag := s[idx+1:]
-		s = s[:idx]
-		switch {
-		case strings.HasPrefix(preTag, "dev"):
-			preRank = -400
-		case strings.HasPrefix(preTag, "alpha") || strings.HasPrefix(preTag, "a"):
-			preRank = -300
-		case strings.HasPrefix(preTag, "beta") || strings.HasPrefix(preTag, "b"):
-			preRank = -200
-		case strings.HasPrefix(preTag, "pre") || strings.HasPrefix(preTag, "m"):
-			preRank = -150
-		case strings.HasPrefix(preTag, "rc"):
-			preRank = -100
+		hasHyphenPre = true
+		preRank = classifyPreReleaseTagRankGo(s[idx+1:], false)
+		if preRank == 0 {
+			return [5]int{}, false
 		}
+		s = s[:idx]
 	}
 	parts := strings.Split(s, ".")
-	if len(parts) < 2 || len(parts) > 4 {
+	minParts := 2
+	if allowSinglePart {
+		minParts = 1
+	}
+	if len(parts) < minParts || len(parts) > 4 {
 		return [5]int{}, false
 	}
 	var out [5]int
 	for i := 0; i < len(parts) && i < 4; i++ {
-		n, err := strconv.Atoi(parts[i])
+		seg := parts[i]
+		if i == len(parts)-1 && !hasHyphenPre && preRank == 0 {
+			dEnd := 0
+			for dEnd < len(seg) && seg[dEnd] >= '0' && seg[dEnd] <= '9' {
+				dEnd++
+			}
+			if dEnd > 0 && dEnd < len(seg) {
+				if r := classifyPreReleaseTagRankGo(seg[dEnd:], true); r != 0 {
+					preRank = r
+					seg = seg[:dEnd]
+				}
+			}
+		}
+		n, err := strconv.Atoi(seg)
 		if err != nil || n < 0 {
 			return [5]int{}, false
 		}
@@ -1440,6 +1796,10 @@ func parseSimpleSemverTupleGo(v string) ([5]int, bool) {
 	}
 	out[4] = preRank
 	return out, true
+}
+
+func parseSimpleSemverTupleGo(v string) ([5]int, bool) {
+	return parseSimpleSemverTupleExtGo(v, false)
 }
 
 func cmpTuple5Go(a, b [5]int) int {
@@ -1455,31 +1815,48 @@ func cmpTuple5Go(a, b [5]int) int {
 }
 
 func compareSemverSimpleGo(ver, minV, maxV string) bool {
-	if isGitPseudoSemverGo(maxV) && !isGitPseudoSemverGo(ver) {
-		return false
+	verIsPseudo := isGitPseudoSemverGo(ver)
+	maxIsPseudo := isGitPseudoSemverGo(maxV)
+	if verIsPseudo || maxIsPseudo {
+		if !verIsPseudo || !maxIsPseudo {
+			return false
+		}
+		tsV, _ := extractGitPseudoTimestampGo(ver)
+		tsM, _ := extractGitPseudoTimestampGo(maxV)
+		rawMinP := strings.TrimSpace(minV)
+		if rawMinP != "" && rawMinP != "*" && rawMinP != "0" {
+			tsMin, okMinP := extractGitPseudoTimestampGo(normalizeScaAdvisoryVerGo(rawMinP, true))
+			if !okMinP || tsV < tsMin {
+				return false
+			}
+		}
+		if strings.HasPrefix(strings.TrimSpace(maxV), "<=") {
+			return tsV <= tsM
+		}
+		return tsV < tsM
 	}
 	verNorm := normalizeScaAdvisoryVerGo(ver, false)
-	cur, okC := parseSimpleSemverTupleGo(verNorm)
+	cur, okC := parseSimpleSemverTupleExtGo(verNorm, false)
 	rawMax := strings.TrimSpace(maxV)
 	if rawMax == "" || rawMax == "*" {
 		return false
 	}
 	maxInc := strings.HasPrefix(rawMax, "<=")
 	mxClean := normalizeScaAdvisoryVerGo(rawMax, false)
-	mx, okM := parseSimpleSemverTupleGo(mxClean)
+	mx, okM := parseSimpleSemverTupleExtGo(mxClean, true)
 	if !okC || !okM {
 		return false
 	}
 	rawMin := strings.TrimSpace(minV)
-	if (rawMin == "" || rawMin == "*" || rawMin == "0") && mx[4] < 0 && cur[4] == 0 {
+	if (rawMin == "" || rawMin == "*" || rawMin == "0") && mx[4] < 0 && cur[4] >= 0 {
 		return false
 	}
 	mnClean := normalizeScaAdvisoryVerGo(rawMin, true)
 	if mnClean != "" && mnClean != "0.0.0" {
-		if isGitPseudoSemverGo(mnClean) && !isGitPseudoSemverGo(ver) {
+		if isGitPseudoSemverGo(mnClean) {
 			return false
 		}
-		mn, okN := parseSimpleSemverTupleGo(mnClean)
+		mn, okN := parseSimpleSemverTupleExtGo(mnClean, true)
 		if !okN || cmpTuple5Go(cur, mn) < 0 {
 			return false
 		}

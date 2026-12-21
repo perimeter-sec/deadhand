@@ -365,8 +365,42 @@ func readCStringBoundedGo(store []byte, off uint32, maxLen int) string {
 }
 
 type rpmParsedRecGo struct {
-	name string
-	evr  string
+	name   string
+	evr    string
+	srcRaw string
+}
+
+func parseRpmSourceRpmHeaderGo(srcRpm string, epochVal uint32, hasEpoch bool, binVerRel string) string {
+	s := strings.TrimSpace(srcRpm)
+	low := strings.ToLower(s)
+	switch {
+	case strings.HasSuffix(low, ".src.rpm"):
+		s = s[:len(s)-len(".src.rpm")]
+	case strings.HasSuffix(low, ".nosrc.rpm"):
+		s = s[:len(s)-len(".nosrc.rpm")]
+	default:
+		return ""
+	}
+	dRel := strings.LastIndexByte(s, '-')
+	if dRel <= 1 {
+		return ""
+	}
+	srcRel := s[dRel+1:]
+	rem := s[:dRel]
+	dVer := strings.LastIndexByte(rem, '-')
+	if dVer <= 0 {
+		return ""
+	}
+	srcVer := rem[dVer+1:]
+	srcName := rem[:dVer]
+	if !isValidRpmPkgTokenGo(srcName) || !isValidRpmVerTokenGo(srcVer) || !isValidRpmVerTokenGo(srcRel) {
+		return ""
+	}
+	srcEvr := srcVer + "-" + srcRel
+	if hasEpoch && epochVal > 0 && epochVal < 100 && srcEvr == binVerRel {
+		srcEvr = strconv.FormatUint(uint64(epochVal), 10) + ":" + srcEvr
+	}
+	return srcName + " (" + srcEvr + ")"
 }
 
 func rpmSegCmpGo(a, b string) int {
@@ -511,8 +545,8 @@ func scanRpmHeadersToMapGo(buf []byte, best map[string]rpmParsedRecGo, order *[]
 		}
 		idxBase := i + 8
 		dataBase := idxBase + int(il)*16
-		var nameOff, verOff, relOff, archOff, epochVal uint32
-		var hasName, hasVer, hasRel, hasArch, hasEpoch bool
+		var nameOff, verOff, relOff, archOff, srcRpmOff, epochVal uint32
+		var hasName, hasVer, hasRel, hasArch, hasSrcRpm, hasEpoch bool
 		validIdx := true
 		for j := 0; j < int(il); j++ {
 			entOff := idxBase + j*16
@@ -546,6 +580,10 @@ func scanRpmHeadersToMapGo(buf []byte, best map[string]rpmParsedRecGo, order *[]
 				if dtype == 6 && cnt == 1 {
 					archOff, hasArch = doff, true
 				}
+			case 1044:
+				if dtype == 6 && cnt == 1 {
+					srcRpmOff, hasSrcRpm = doff, true
+				}
 			}
 		}
 		if !validIdx || !hasName || !hasVer || !hasRel {
@@ -562,16 +600,23 @@ func scanRpmHeadersToMapGo(buf []byte, best map[string]rpmParsedRecGo, order *[]
 		if !isValidRpmPkgTokenGo(pName) || !isValidRpmVerTokenGo(pVer) || !isValidRpmVerTokenGo(pRel) {
 			continue
 		}
-		fullVer := pVer + "-" + pRel
+		binVerRel := pVer + "-" + pRel
+		fullVer := binVerRel
 		if hasEpoch && epochVal > 0 && epochVal < 100 {
 			fullVer = strconv.FormatUint(uint64(epochVal), 10) + ":" + fullVer
 		}
+		srcSpec := ""
+		if hasSrcRpm {
+			srcSpec = parseRpmSourceRpmHeaderGo(
+				readCStringBoundedGo(store, srcRpmOff, 192), epochVal, hasEpoch, binVerRel,
+			)
+		}
 		naKey := pName + "\x00" + pArch
 		if prev, exists := best[naKey]; !exists {
-			best[naKey] = rpmParsedRecGo{name: pName, evr: fullVer}
+			best[naKey] = rpmParsedRecGo{name: pName, evr: fullVer, srcRaw: srcSpec}
 			*order = append(*order, naKey)
 		} else if rpmEvrGreaterGo(fullVer, prev.evr) {
-			best[naKey] = rpmParsedRecGo{name: pName, evr: fullVer}
+			best[naKey] = rpmParsedRecGo{name: pName, evr: fullVer, srcRaw: srcSpec}
 		}
 		i += totalLen - 1
 	}
@@ -699,7 +744,7 @@ func finalizeRpmBestGo(best map[string]rpmParsedRecGo, order []string, maxPkgs i
 			break
 		}
 		rec := best[k]
-		line := rec.name + " " + rec.evr
+		line := formatDpkgLineWithSourceGo(rec.name, rec.evr, rec.srcRaw)
 		if _, dup := seenOut[line]; !dup {
 			seenOut[line] = struct{}{}
 			out = append(out, line)

@@ -1759,6 +1759,7 @@ def fast_go_sync_feeds(
     out_tsv: str,
     ecosystems: str = "crates.io,NuGet,RubyGems,Go,Maven,Packagist,PyPI",
     proxy_url: str = "",
+    timeout: float = 900.0,
 ) -> dict | None:
     import json as _json
     gobin = get_go_indexer_bin()
@@ -1772,7 +1773,7 @@ def fast_go_sync_feeds(
         proc = _run_isolated_subproc(
             cmd,
             text_mode=True,
-            timeout=180.0,
+            timeout=float(timeout),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             return _json.loads(proc.stdout.strip())

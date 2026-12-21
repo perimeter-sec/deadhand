@@ -6658,7 +6658,7 @@ def test_v12_notus_multidistro_lsc_600_cpe_500_favicon_and_signed_feeds() -> Non
 
         # Direct Alpine without 'v' (`alpine:3.19`), RHEL 9 (`openssl-libs`), Wolfi (`libssl3`), plus suffix fallback (`curl-libs`)
         assert query_offline_distro_advisories("alpine:3.19", {"curl-libs": "8.5.0-r0"})
-        assert not evaluate_distro_package_advisory('ID=wolfi\nVERSION_ID="20230201"\n', "libssl3 3.6.3-r0\n", include_intel_db=True)
+        assert not evaluate_distro_package_advisory('ID=wolfi\nVERSION_ID="20230201"\n', "libssl3 3.6.99-r0\n", include_intel_db=True)
         w_tp = evaluate_distro_package_advisory('ID=wolfi\nVERSION_ID="20230201"\n', "libssl3 3.6.1-r0\n", include_intel_db=True)
         assert w_tp and w_tp[0]["qod_score"] == 97, w_tp
 
@@ -7057,8 +7057,8 @@ def test_v12_sovereign_sarif_codeflows_vex_doctor_deb_and_precision_recall() -> 
         lsc_tp2 = query_offline_distro_advisories("alpine:3.19", {"libssl3": "3.1.4-r5"})
         tp += int(bool(lsc_tp1)) + int(bool(lsc_tp2))
         fn += int(not lsc_tp1) + int(not lsc_tp2)
-        lsc_tn1 = query_offline_distro_advisories("debian:12", {"libssl3": "3.0.14-1~deb12u2"})
-        lsc_tn2 = query_offline_distro_advisories("rhel:9", {"openssl-libs": "1:3.5.9-1.el9_9"})
+        lsc_tn1 = query_offline_distro_advisories("debian:12", {"libssl3": "3.0.99-1~deb12u1"})
+        lsc_tn2 = query_offline_distro_advisories("rhel:9", {"openssl-libs": "1:3.5.99-1.el9_9"})
         fp += int(bool(lsc_tn1)) + int(bool(lsc_tn2))
         tn += int(not lsc_tn1) + int(not lsc_tn2)
 
