@@ -984,6 +984,31 @@ class DatabaseManager:
 
     def upsert_finding(self, project_id: int, agent: str, title: str, category: str, severity: str, cvss_score: float, cvss_vector: str, cwe: str, owasp: str, asset: str, evidence: str, root_cause: str, remediation: str, confidence: str = "High", triage_status: str = "Verified", rule_id: str = ""):
         from core.native_bridge import fast_rust_canonicalize_finding
+        if "Reverse-Proxy ACL Normalization Discrepancy (" in str(title or ""):
+            title = str(title).replace(
+                "Reverse-Proxy ACL Normalization Discrepancy (",
+                "Reverse-Proxy vs Origin Path-Normalization Discrepancy (",
+            )
+        raw_asset_s = str(asset or "").strip()
+        if raw_asset_s.lower().startswith(("http://", "https://")):
+            try:
+                pu_a = urllib.parse.urlsplit(raw_asset_s)
+                sch_a = (pu_a.scheme or "").lower()
+                hst_a = (pu_a.hostname or "").lower().rstrip(".")
+                prt_a = pu_a.port
+                if hst_a and sch_a in ("http", "https"):
+                    if (sch_a == "http" and prt_a == 80) or (sch_a == "https" and prt_a == 443):
+                        prt_a = None
+                    dh_a = f"[{hst_a}]" if ":" in hst_a else hst_a
+                    orig_a = f"{sch_a}://{dh_a}:{prt_a}" if prt_a else f"{sch_a}://{dh_a}"
+                    pth_a = pu_a.path or ""
+                    if str(cwe or "").strip().upper() == "CWE-525" and "cache-key discrepancy (" in str(title or "").lower():
+                        asset = orig_a
+                        title = re.sub(r"\(https?://[^)]+\)\s*$", f"({orig_a})", str(title), flags=re.IGNORECASE)
+                    else:
+                        asset = orig_a + pth_a + (f"?{pu_a.query}" if pu_a.query else "") + (f"#{pu_a.fragment}" if pu_a.fragment else "")
+            except Exception:
+                pass
         can = fast_rust_canonicalize_finding(
             agent, title, category, severity, float(cvss_score or 0.0), cwe, asset, evidence, root_cause, confidence
         )

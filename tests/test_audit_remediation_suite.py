@@ -14787,6 +14787,274 @@ def test_m08_proxy_routing_parity_and_deep_oidc_jwks_posture() -> None:
         dec_srv.server_close()
 
 
+def test_m08_1_post_audit_pipeline_dedup_cache_hygiene_and_canary_json() -> None:
+    import base64
+    import http.server
+    import json
+    import threading
+    import urllib.parse
+    import urllib.request
+
+    from agents.vuln_agent import DeadHandVulnAuditor
+    from core.database import DatabaseManager
+    from core.http_engine import RateLimitedHttpEngine
+    from core.native_bridge import fast_go_run_web_posture_batch, persist_go_web_posture_report
+
+    def _b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    jwt_tok = (
+        _b64u(b'{"alg":"RS256","typ":"JWT","kid":"k1"}')
+        + "."
+        + _b64u(b'{"sub":"u-1","role":"member"}')
+        + "."
+        + _b64u(b"valid_signature_bytes_placeholder_32b_xyz")
+    )
+    obs = {"hits": 0, "root_cache_cc": [], "root_cache_pragma": []}
+    port_box = [0]
+
+    class _M081Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, _fmt: str, *_args) -> None:
+            return
+
+        def _send(self, code: int, ct: str, data: bytes, hdrs: dict[str, str] | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ct)
+            self.send_header("Content-Length", str(len(data)))
+            if hdrs:
+                for k, v in hdrs.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self) -> None:
+            obs["hits"] += 1
+            raw_p = self.path.split("?", 1)[0]
+            if raw_p == "/api/v2/webhooks/post-query":
+                q_cb = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("query_callback_url") or [""])[0]
+                if q_cb.startswith("http://127.0.0.1:"):
+                    threading.Thread(
+                        target=lambda u=q_cb: urllib.request.urlopen(u, timeout=2).close(),
+                        daemon=True,
+                    ).start()
+                self._send(200, "application/json", b'{"ok":true}')
+                return
+            if raw_p == "/api/v2/webhooks/dispatch":
+                if (self.headers.get("X-Org-Scope") or "") != "deadhand_diag":
+                    self._send(400, "application/json", b'{"error":"missing_org_scope"}')
+                    return
+                if "application/json" not in (self.headers.get("Content-Type") or "").lower():
+                    self._send(415, "application/json", b'{"error":"expected_json"}')
+                    return
+                raw_b = self.rfile.read(int(self.headers.get("Content-Length") or "0"))
+                body_obj = json.loads(raw_b.decode("utf-8", errors="ignore") or "{}")
+                if str(body_obj.get("org_id") or "") != "1":
+                    self._send(422, "application/json", b'{"error":"missing_org_id"}')
+                    return
+                cb_url = str(body_obj.get("callback_url") or "")
+                cfg_obj = body_obj.get("config")
+                f12_url = str(cfg_obj.get("webhook_url") or "") if isinstance(cfg_obj, dict) else ""
+                q_cb = (urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("q_hook_url") or [""])[0]
+                hdr_cb = str(self.headers.get("X-Secondary-Webhook-URL") or "")
+                for cand in (cb_url, f12_url, q_cb, hdr_cb):
+                    if cand.startswith("http://127.0.0.1:"):
+                        pu = urllib.parse.urlsplit(cand)
+                        # Double percent-encode dots/slashes and place after 65 snake_case query params (> 260 alnum runs)
+                        enc1 = cand.replace(".", "%2E").replace("/", "%2F").replace(":", "%3A")
+                        enc2 = enc1.replace("%", "%25")
+                        pad = "&".join(f"k_{i:02d}=val_{i:02d}" for i in range(1, 66))
+                        hop_u = f"http://{pu.netloc}/relay?{pad}&target={enc2}"
+                        threading.Thread(
+                            target=lambda u=hop_u: urllib.request.urlopen(u, timeout=2).close(),
+                            daemon=True,
+                        ).start()
+                self._send(200, "application/json", b'{"ok":true}')
+                return
+            self._send(404, "application/json", b'{"error":"not_found"}')
+
+        def do_GET(self) -> None:
+            obs["hits"] += 1
+            raw_p = self.path.split("?", 1)[0]
+            if raw_p == "/api/v2/webhooks/dispatch":
+                obs["spurious_post_get"] = obs.get("spurious_post_get", 0) + 1
+                self._send(405, "application/json", b'{"error":"method_not_allowed"}')
+                return
+            if raw_p in ("/internal", "/internal/", "/v2/private/export", "/v2/private/export/"):
+                self._send(403, "application/json", b'{"error":"edge_denied"}')
+                return
+            segs = [s.split(";", 1)[0] for s in urllib.parse.unquote(raw_p).split("/") if s.split(";", 1)[0] not in ("", ".")]
+            norm_s: list[str] = []
+            for sg in segs:
+                if sg == "..":
+                    if norm_s:
+                        norm_s.pop()
+                else:
+                    norm_s.append(sg)
+            norm_p = "/" + "/".join(norm_s)
+            if norm_p in ("/internal", "/v2/private/export"):
+                self._send(200, "application/json", f'{{"route":"{norm_p}","ready":true,"records":42}}'.encode())
+                return
+            if norm_p == "/":
+                if "_dh_cb=" in self.path:
+                    obs["root_cache_cc"].append(self.headers.get("Cache-Control") or "")
+                    obs["root_cache_pragma"].append(self.headers.get("Pragma") or "")
+                xfh = (self.headers.get("X-Forwarded-Host") or "edge.local").strip()
+                body = f'<html><head><title>Edge</title><link rel="canonical" href="https://{xfh}/"></head><body>Edge</body></html>'.encode()
+                self._send(200, "text/html", body, {"Cache-Control": "public, max-age=120", "X-Cache": "MISS"})
+                return
+            if norm_p == "/.well-known/openid-configuration":
+                obs["oidc_fetches"] = obs.get("oidc_fetches", 0) + 1
+                base = f"http://127.0.0.1:{port_box[0]}"
+                doc = {
+                    "issuer": f"{base}",
+                    "authorization_endpoint": f"{base}/oauth2/authorize",
+                    "userinfo_endpoint": f"{base}/api/v1/userinfo",
+                    "grant_types_supported": ["authorization_code"],
+                    "response_types_supported": ["code"],
+                    "code_challenge_methods_supported": ["plain"],
+                }
+                self._send(200, "application/json", json.dumps(doc).encode())
+                return
+            if norm_p == "/api/v1/userinfo":
+                auth = (self.headers.get("Authorization") or "").strip()
+                if not auth.lower().startswith("bearer "):
+                    self._send(401, "application/json", b'{"error":"unauth"}')
+                    return
+                if len(auth[7:].strip().split(".")) != 3 or len(auth[7:].strip().split(".")[2]) < 8:
+                    self._send(401, "application/json", b'{"error":"bad_jwt"}')
+                    return
+                self._send(200, "application/json", b'{"sub":"u-1","role":"member","ok":true}')
+                return
+            self._send(404, "application/json", b'{"error":"not_found"}')
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _M081Handler)
+    port_box[0] = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        gw_u = f"http://127.0.0.1:{port_box[0]}"
+        db = DatabaseManager(":memory:")
+        pid = db.create_project("m081-dedup-test", gw_u, "127.0.0.1", "")
+        shared_eng = RateLimitedHttpEngine(max_rps_per_host=100.0)
+        shared_eng.session._web_posture_cache = {}
+        va = DeadHandVulnAuditor(db, shared_session=shared_eng.session)
+
+        from agents.active_web_auditor import _ensure_go_web_suite_host_data
+        from agents.schema_and_iam import map_iam_and_keycloak_realms
+        from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+        # 1. Run _ensure_go_web_suite_host_data with uppercase scheme + trailing slash AND subpath -> 0 duplicate web_suite scans
+        upper_gw = f"HTTP://127.0.0.1:{port_box[0]}/"
+        sub_gw = f"HTTP://127.0.0.1:{port_box[0]}/app/"
+        hd = _ensure_go_web_suite_host_data(db, shared_eng.session, pid, upper_gw)
+        assert isinstance(hd, dict) and "proxy_oidc_parity" in (hd.get("checks_completed") or []), hd
+        assert obs.get("oidc_fetches") == 1, f"Expected single OIDC fetch inside web_suite, got {obs.get('oidc_fetches')}"
+        hits_after_ws = obs["hits"]
+        hd_sub = _ensure_go_web_suite_host_data(db, shared_eng.session, pid, sub_gw)
+        assert hd_sub is hd and obs["hits"] == hits_after_ws, "Subpath triggered duplicate web_suite scan"
+        mapped_n = map_iam_and_keycloak_realms(db, shared_eng.session, pid, sub_gw, lambda _m: None)
+        assert mapped_n == 1 and obs["hits"] == hits_after_ws, f"Expected cached OIDC mapping=1 without HTTP probes: {mapped_n}"
+        assert not any("Realm Configuration Weakness" in r["title"] for r in db.get_project_bundle(pid)["findings"])
+
+        # Verify Item 2: every _dh_cb root probe sent Cache-Control: no-store, private + Pragma: no-cache
+        assert obs["root_cache_cc"], "Expected cache-busted root probes"
+        assert all("no-store" in cc.lower() and "private" in cc.lower() for cc in obs["root_cache_cc"]), obs["root_cache_cc"]
+        assert all("no-cache" in pr.lower() for pr in obs["root_cache_pragma"]), obs["root_cache_pragma"]
+
+        # 2. Verify Item 1: VulnAgent _audit_proxy_and_oidc_parity sends ZERO duplicate HTTP probes even with uppercase/slash URLs
+        hits_before = obs["hits"]
+        va._audit_proxy_and_oidc_parity(pid, [{"url": upper_gw, "status_code": 200}], [{"url": f"{gw_u}/internal", "method": "GET"}], lambda _m: None)
+        assert obs["hits"] == hits_before, f"Expected 0 duplicate probes after web_suite, got {obs['hits'] - hits_before}"
+
+        # 3. Add Role-A Bearer JWT (lowercase header) + newly discovered post-web_suite endpoint /v2/private/export
+        va.configure_context(primary_auth=f"authorization: Bearer {jwt_tok}", canary_listen="127.0.0.1:0,0,0")
+        va._audit_proxy_and_oidc_parity(
+            pid,
+            [{"url": upper_gw, "status_code": 200}],
+            [{"url": f"{gw_u}/internal", "method": "GET"}, {"url": f"{gw_u}/v2/private/export", "method": "GET"}],
+            lambda _m: None,
+        )
+        f_rows = db.get_project_bundle(pid)["findings"]
+        cwe436_assets = sorted(r["asset"] for r in f_rows if r["cwe"] == "CWE-436")
+        cwe525_xfh = [r for r in f_rows if r["cwe"] == "CWE-525" and "x-forwarded-host" in r["title"].lower()]
+        cwe347_jwt = [r for r in f_rows if r["cwe"] == "CWE-347" and "missing jwt cryptographic signature" in r["title"].lower()]
+        assert cwe436_assets == [f"{gw_u}/internal", f"{gw_u}/v2/private/export"], f"Expected both canonical + delta CWE-436: {cwe436_assets}"
+        assert len(cwe525_xfh) == 1 and cwe525_xfh[0]["asset"] == gw_u, f"Expected 1 canonical CWE-525 row on {gw_u}: {cwe525_xfh}"
+        assert len(cwe347_jwt) == 1, f"Expected JWT delta CWE-347 row: {f_rows}"
+
+        # Cross-process task_logs deduplication WITH Role-A JWT (jwt=true persisted in proxy_oidc_parity task_log)
+        va_fresh = DeadHandVulnAuditor(db)
+        va_fresh.configure_context(primary_auth=f"Bearer {jwt_tok}")
+        hits_fresh = obs["hits"]
+        va_fresh._audit_proxy_and_oidc_parity(
+            pid, [{"url": upper_gw, "status_code": 200}], [{"url": f"{gw_u}/v2/private/export", "method": "GET"}], lambda _m: None,
+        )
+        assert obs["hits"] == hits_fresh, f"Expected 0 duplicate probes on resumed JWT session, got {obs['hits'] - hits_fresh}"
+
+        # 4. Verify Items 3, 4 & Law 21: POST JSON BodyFields #10 & #12 (dotted) + POST query-param + CustomHeaders + anti-hijack Triad
+        ep_rows = [
+            {
+                "url": f"{gw_u}/api/v2/webhooks/dispatch",
+                "method": "POST",
+                "params_json": json.dumps([
+                    "org_id", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9",
+                    "callback_url", "f11", "config.webhook_url",
+                ]),
+                "risk_tags_json": json.dumps(["JS_AST_DTO", "hdr:X-Org-Scope", "hdr:X-Secondary-Webhook-URL"]),
+            },
+            {
+                "url": f"{gw_u}/api/v2/webhooks/post-query?query_callback_url=http://example.invalid/h",
+                "method": "POST",
+                "params_json": json.dumps(["query_callback_url"]),
+                "risk_tags_json": json.dumps([]),
+            },
+        ]
+        va._audit_egress_canary_posture(pid, [], ep_rows, lambda _m: None)
+        assert obs.get("spurious_post_get", 0) == 0, f"Spurious GET sent to POST JSON route: {obs}"
+        c918 = [r for r in db.get_project_bundle(pid)["findings"] if r["cwe"] == "CWE-918"]
+        ev_joined = " || ".join(str(r["evidence"]) for r in c918)
+        for req_p in (
+            "Param=callback_url", "Param=config.webhook_url",
+            "Param=query_callback_url", "Param=Header:X-Secondary-Webhook-URL",
+        ):
+            assert req_p in ev_joined, f"Missing {req_p} in {c918}"
+        r_f12 = next(r for r in c918 if "Param=config.webhook_url" in str(r["evidence"]))
+        assert '"config": {"webhook_url":' in build_safe_reproducer(r_f12), build_safe_reproducer(r_f12)
+        r_qp = next(r for r in c918 if "Param=query_callback_url" in str(r["evidence"]))
+        assert "query_callback_url=" in build_safe_reproducer(r_qp) and "-X POST" in build_safe_reproducer(r_qp), build_safe_reproducer(r_qp)
+        for adv_t in (
+            "Confirmed Outbound URL Fetch Discrepancy via Local Canary (HTTP, axfr_url)",
+            "Confirmed Outbound URL Fetch Discrepancy via Local Canary (HTTP, zone_transfer_url)",
+            "Confirmed Outbound URL Fetch Discrepancy via Local Canary (TLS_SNI, sni_url)",
+            "Confirmed Outbound URL Fetch Discrepancy via Local Canary (HTTP, trace_url)",
+            "Confirmed Outbound URL Fetch Discrepancy via Local Canary (HTTP, certificate_url)",
+            "Confirmed Outbound URL Fetch Discrepancy via Local Canary (HTTP, ftp_url)",
+        ):
+            adv_row = {
+                "title": adv_t,
+                "category": "Outbound Egress Posture (Canary Verified)",
+                "cwe": "CWE-918",
+                "asset": f"{gw_u}/hook",
+                "evidence": "Protocol=http | Method=GET | Delivery=query | Param=axfr_url",
+            }
+            assert build_safe_reproducer(adv_row).startswith("curl "), build_safe_reproducer(adv_row)
+            assert "ALLOWED_WEBHOOK_HOSTS" in build_fix_patch_snippet(adv_row), f"Hijacked patch for {adv_t}"
+
+        # Verify CWE-525 uppercase + subpath canonicalization in DatabaseManager.upsert_finding
+        for raw_525 in ("HTTP://CACHE-DUP.EXAMPLE:80/", "HTTP://CACHE-DUP.EXAMPLE:80/sub/path", "http://cache-dup.example"):
+            db.upsert_finding(
+                pid, "DEADHAND-Protocol", f"[CONFIRMED] Unkeyed X-Forwarded-Host Cache-Key Discrepancy ({raw_525})",
+                "Web Cache Key Discrepancy (CWE-525 / CWE-444)", "High", 7.5,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N", "CWE-525", "A05:2021",
+                raw_525, "Shared-Cache reflected host", "Missing Vary", "Set Vary",
+            )
+        dup_525 = [r for r in db.get_project_bundle(pid)["findings"] if "cache-dup.example" in r["asset"]]
+        assert len(dup_525) == 1 and dup_525[0]["asset"] == "http://cache-dup.example", dup_525
+        db.close()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -14913,4 +15181,5 @@ if __name__ == "__main__":
     test_m06_8lang_osv_oci_vfs_first_epss_v3_and_uds_binary_parity()
     test_m07_egress_canary_hmac_http_dns_sni_correlator_and_triad()
     test_m08_proxy_routing_parity_and_deep_oidc_jwks_posture()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_125_OF_125")
+    test_m08_1_post_audit_pipeline_dedup_cache_hygiene_and_canary_json()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_126_OF_126")

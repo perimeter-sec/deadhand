@@ -2359,6 +2359,16 @@ func collectDiscoveredHttpUrlsFromSocketsGo(hostFallback string, sockHits []Sock
 	seen := make(map[string]bool)
 	addU := func(u string) {
 		cl := strings.TrimRight(strings.TrimSpace(u), "/")
+		if pu, err := url.Parse(cl); err == nil && pu != nil && pu.Scheme != "" && pu.Host != "" {
+			if orig := canonicalOriginKeyGo(pu); orig != "" {
+				pClean := strings.TrimRight(pu.Path, "/")
+				if pClean != "" && pClean != "/" {
+					cl = orig + pClean
+				} else {
+					cl = orig
+				}
+			}
+		}
 		if cl != "" && !seen[cl] {
 			seen[cl] = true
 			urls = append(urls, cl)
@@ -2578,10 +2588,19 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		hostKB := parseKbMapStringGo(*kbFlag)
 		hostOnly := rawTarget
 		webURL := ""
-		if strings.HasPrefix(rawTarget, "http://") || strings.HasPrefix(rawTarget, "https://") {
+		rawLow := strings.ToLower(rawTarget)
+		if strings.HasPrefix(rawLow, "http://") || strings.HasPrefix(rawLow, "https://") {
 			webURL = strings.TrimRight(rawTarget, "/")
 			if u, err := url.Parse(webURL); err == nil && u.Hostname() != "" {
-				hostOnly = u.Hostname()
+				hostOnly = normalizeHostTokenGo(u.Hostname())
+				if orig := canonicalOriginKeyGo(u); orig != "" {
+					pClean := strings.TrimRight(u.Path, "/")
+					if pClean != "" && pClean != "/" {
+						webURL = orig + pClean
+					} else {
+						webURL = orig
+					}
+				}
 				if u.Port() != "" && *portsStr == "22,80,443,6379,5432,3306,9200" {
 					*portsStr = u.Port()
 				}

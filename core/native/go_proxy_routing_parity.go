@@ -25,15 +25,19 @@ import (
 )
 
 type ProxyOidcParityReqGo struct {
-	HttpServices []string                  `json:"http_services,omitempty"`
-	Endpoints    []ActiveDastEndpointInput `json:"endpoints,omitempty"`
-	BearerToken  string                    `json:"bearer_token,omitempty"`
-	AuthHeaders  map[string]string         `json:"auth_headers,omitempty"`
-	VHostIPMap   map[string]string         `json:"vhost_ip_map,omitempty"`
-	InScopeHosts []string                  `json:"in_scope_hosts,omitempty"`
-	OutOfScope   []string                  `json:"out_of_scope,omitempty"`
-	ProxyURL     string                    `json:"proxy_url,omitempty"`
-	TimeoutMs    int                       `json:"timeout_ms,omitempty"`
+	HttpServices       []string                  `json:"http_services,omitempty"`
+	Endpoints          []ActiveDastEndpointInput `json:"endpoints,omitempty"`
+	BearerToken        string                    `json:"bearer_token,omitempty"`
+	AuthHeaders        map[string]string         `json:"auth_headers,omitempty"`
+	OidcJwtOnly        bool                      `json:"oidc_jwt_only,omitempty"`
+	SkipUnkeyedCache   bool                      `json:"skip_unkeyed_cache,omitempty"`
+	SkipOidcDiscovery  bool                      `json:"skip_oidc_discovery,omitempty"`
+	CandidatePathsOnly bool                      `json:"candidate_paths_only,omitempty"`
+	VHostIPMap         map[string]string         `json:"vhost_ip_map,omitempty"`
+	InScopeHosts       []string                  `json:"in_scope_hosts,omitempty"`
+	OutOfScope         []string                  `json:"out_of_scope,omitempty"`
+	ProxyURL           string                    `json:"proxy_url,omitempty"`
+	TimeoutMs          int                       `json:"timeout_ms,omitempty"`
 }
 
 type ProxyOidcParityReportGo struct {
@@ -321,8 +325,11 @@ func AuditProxyRoutingAndOidcPostureGo(req ProxyOidcParityReqGo) ProxyOidcParity
 			!isHostInScopeReconGo(hl, req.InScopeHosts, req.OutOfScope) {
 			return
 		}
+		orig := canonicalOriginKeyGo(pu)
+		if orig == "" {
+			return
+		}
 		allowedOriginHosts[hl] = true
-		orig := pu.Scheme + "://" + pu.Host
 		if !seenOrigin[orig] && len(origins) < 16 {
 			seenOrigin[orig] = true
 			origins = append(origins, orig)
@@ -363,7 +370,8 @@ func AuditProxyRoutingAndOidcPostureGo(req ProxyOidcParityReqGo) ProxyOidcParity
 		hReq.Header.Set("User-Agent", "DEADHAND-ParityVerifier/0.1.0")
 		hReq.Header.Set("Accept-Encoding", "identity")
 		if noStore {
-			hReq.Header.Set("Cache-Control", "no-store, no-cache")
+			hReq.Header.Set("Cache-Control", "no-store, no-cache, max-age=0, private")
+			hReq.Header.Set("Pragma", "no-cache")
 		}
 		for hk, hv := range hdrs {
 			kTrim := strings.TrimSpace(hk)
@@ -403,6 +411,14 @@ func AuditProxyRoutingAndOidcPostureGo(req ProxyOidcParityReqGo) ProxyOidcParity
 	jwksKeysAudited := 0
 
 	for _, orig := range origins {
+		epList := endpointsByOrigin[orig]
+		needPath := !req.OidcJwtOnly && (!req.CandidatePathsOnly || len(epList) > 0)
+		needCache := !req.OidcJwtOnly && !req.SkipUnkeyedCache
+		jwtOnlyMode := req.OidcJwtOnly || req.SkipOidcDiscovery
+		needOidc := !jwtOnlyMode || bearerTok != ""
+		if !needPath && !needCache && !needOidc {
+			continue
+		}
 		uCal1 := appendCacheBusterParityGo(orig + "/deadhand-parity-cal-" + randomHexNonceGo(5))
 		uCal2 := appendCacheBusterParityGo(orig + "/deadhand-parity-cal-" + randomHexNonceGo(5))
 		st1, hdr1, b1 := doGet(uCal1, nil, true)
@@ -451,24 +467,19 @@ func AuditProxyRoutingAndOidcPostureGo(req ProxyOidcParityReqGo) ProxyOidcParity
 			soft200:    st1 == 200 && st2 == 200,
 		}
 
-		// =========================================================================
-		// PART A.1: RFC 3986 Reverse-Proxy vs Origin Path-Normalization Parity
-		// =========================================================================
-		auditOriginPathNormalizationParityGo(orig, endpointsByOrigin[orig], cal, doGet, emitFinding)
-
-		// =========================================================================
-		// PART A.2: Unkeyed Cache-Key Header Discrepancy (Cache-Busted Non-Poisoning)
-		// =========================================================================
-		auditOriginUnkeyedCacheDiscrepancyGo(orig, doGet, emitFinding)
-
-		// =========================================================================
-		// PART B: Deep Read-Only OAuth2/OIDC, JWKS Key Hygiene & JWT Signature Parity
-		// =========================================================================
-		docsN, keysN := auditOriginOidcJwksAndJwtPostureGo(
-			orig, endpointsByOrigin[orig], bearerTok, cal, doGet, emitFinding,
-		)
-		oidcDocsAudited += docsN
-		jwksKeysAudited += keysN
+		if needPath {
+			auditOriginPathNormalizationParityGo(orig, epList, req.CandidatePathsOnly, cal, doGet, emitFinding)
+		}
+		if needCache {
+			auditOriginUnkeyedCacheDiscrepancyGo(orig, doGet, emitFinding)
+		}
+		if needOidc {
+			docsN, keysN, _ := auditOriginOidcJwksAndJwtPostureGo(
+				orig, epList, bearerTok, jwtOnlyMode, nil, nil, cal, doGet, emitFinding,
+			)
+			oidcDocsAudited += docsN
+			jwksKeysAudited += keysN
+		}
 	}
 
 	return ProxyOidcParityReportGo{
@@ -487,10 +498,33 @@ type parityDoGetFnGo func(targetURL string, hdrs map[string]string, noStore bool
 func auditOriginPathNormalizationParityGo(
 	orig string,
 	epPaths []string,
+	candidatePathsOnly bool,
 	cal parityOriginCalGo,
 	doGet parityDoGetFnGo,
 	emit func(ActiveDastFinding),
 ) {
+	var candPaths []string
+	if !candidatePathsOnly {
+		candPaths = []string{
+			"/internal", "/admin", "/api/admin", "/actuator",
+			"/metrics", "/console", "/debug", "/swagger-ui.html",
+		}
+	}
+	seenP := make(map[string]bool, len(candPaths)+len(epPaths))
+	for _, cp := range candPaths {
+		seenP[cp] = true
+	}
+	for _, epP := range epPaths {
+		cl := "/" + strings.Trim(strings.TrimSpace(epP), "/")
+		if cl != "/" && !seenP[cl] && len(candPaths) < 16 {
+			seenP[cl] = true
+			candPaths = append(candPaths, cl)
+		}
+	}
+	if len(candPaths) == 0 {
+		return
+	}
+
 	negPath := "/deadhand-neg-" + randomHexNonceGo(5)
 	stXo, _, _ := doGet(
 		appendCacheBusterParityGo(orig+"/"),
@@ -504,19 +538,6 @@ func auditOriginPathNormalizationParityGo(
 		true,
 	)
 	supportsXRewrite := (stXr == 400 || stXr == 404) && cal.rootStatus != stXr
-
-	candPaths := []string{"/internal", "/admin", "/api/admin", "/actuator", "/metrics", "/console"}
-	seenP := make(map[string]bool, len(candPaths)+len(epPaths))
-	for _, cp := range candPaths {
-		seenP[cp] = true
-	}
-	for _, epP := range epPaths {
-		cl := "/" + strings.Trim(strings.TrimSpace(epP), "/")
-		if cl != "/" && !seenP[cl] && len(candPaths) < 10 {
-			seenP[cl] = true
-			candPaths = append(candPaths, cl)
-		}
-	}
 
 	type normTransformGo struct {
 		label   string
@@ -567,6 +588,15 @@ func auditOriginPathNormalizationParityGo(
 			label: "Format-Suffix Route Canonicalization (.json)",
 			buildFn: func(cleanP string) (string, map[string]string) {
 				return orig + "/" + cleanP + ".json", nil
+			},
+		},
+		{
+			label: "Unstripped Client-IP Header (X-Forwarded-For / X-Real-IP: 127.0.0.1)",
+			buildFn: func(cleanP string) (string, map[string]string) {
+				return orig + "/" + cleanP, map[string]string{
+					"X-Forwarded-For": "127.0.0.1",
+					"X-Real-IP":       "127.0.0.1",
+				}
 			},
 		},
 	}
@@ -660,11 +690,11 @@ func auditOriginUnkeyedCacheDiscrepancyGo(
 ) {
 	uB1 := appendCacheBusterParityGo(orig + "/")
 	uB2 := appendCacheBusterParityGo(orig + "/")
-	stB1, hdrB1, bodyB1 := doGet(uB1, nil, false)
+	stB1, hdrB1, bodyB1 := doGet(uB1, nil, true)
 	if stB1 == 0 || hdrB1 == nil {
 		return
 	}
-	stB2, hdrB2, bodyB2 := doGet(uB2, nil, false)
+	stB2, hdrB2, bodyB2 := doGet(uB2, nil, true)
 	if stB2 != stB1 || hdrB2 == nil {
 		return
 	}
@@ -712,7 +742,7 @@ func auditOriginUnkeyedCacheDiscrepancyGo(
 			continue
 		}
 		uProbe := appendCacheBusterParityGo(orig + "/")
-		stP, hdrP, bodyP := doGet(uProbe, map[string]string{pr.hdrName: pr.hdrVal}, false)
+		stP, hdrP, bodyP := doGet(uProbe, map[string]string{pr.hdrName: pr.hdrVal}, true)
 		if stP == 0 || hdrP == nil {
 			continue
 		}
@@ -737,7 +767,7 @@ func auditOriginUnkeyedCacheDiscrepancyGo(
 			Vector:   "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:H/A:N",
 			CWE:      "CWE-525",
 			OWASP:    "A05:2021 - Security Misconfiguration",
-			Asset:    orig + "/",
+			Asset:    orig,
 			Evidence: fmt.Sprintf(
 				"Isolated Cache-Key (%s | Vary: %s | Jitter: %dB) reflected %s='%s' in %s",
 				cacheInd, varyDisp, baseJitter, pr.hdrName, pr.hdrVal, evMatch,
@@ -773,20 +803,36 @@ func auditOriginOidcJwksAndJwtPostureGo(
 	orig string,
 	epPaths []string,
 	bearerTok string,
+	jwtOnly bool,
+	oidcOut map[string]string,
+	oidcProbed map[string]bool,
 	cal parityOriginCalGo,
 	doGet parityDoGetFnGo,
 	emit func(ActiveDastFinding),
-) (int, int) {
+) (int, int, bool) {
+	if jwtOnly && bearerTok == "" {
+		return 0, 0, false
+	}
 	metaURLs := []string{
 		orig + "/.well-known/openid-configuration",
 		orig + "/.well-known/oauth-authorization-server",
 	}
 	seenMeta := map[string]bool{metaURLs[0]: true, metaURLs[1]: true}
+	if strings.Contains(orig, "://id.") || strings.Contains(orig, "://sso.") ||
+		strings.Contains(orig, "://auth.") || strings.Contains(orig, "://keycloak.") {
+		for _, rn := range []string{"master", "smart-realm", "main", "public"} {
+			cand := orig + "/realms/" + rn + "/.well-known/openid-configuration"
+			if !seenMeta[cand] && len(metaURLs) < 8 {
+				seenMeta[cand] = true
+				metaURLs = append(metaURLs, cand)
+			}
+		}
+	}
 	for _, epP := range epPaths {
 		full := orig + "/" + strings.TrimLeft(epP, "/")
 		if m := reKeycloakRealmGo.FindStringSubmatch(full); len(m) > 1 {
-			cand := strings.TrimRight(m[1], "/") + "/.well-known/openid-configuration"
-			if !seenMeta[cand] && len(metaURLs) < 6 {
+			cand := canonicalRealmBaseURLGo(m[1]) + "/.well-known/openid-configuration"
+			if !seenMeta[cand] && len(metaURLs) < 8 {
 				seenMeta[cand] = true
 				metaURLs = append(metaURLs, cand)
 			}
@@ -796,10 +842,14 @@ func auditOriginOidcJwksAndJwtPostureGo(
 	seenIssuer := make(map[string]bool)
 	seenJwksURL := make(map[string]bool)
 	var discoveredUserinfo []string
+	hasCrossOriginUserinfo := false
 	docsAudited := 0
 	keysAudited := 0
 
 	for _, mu := range metaURLs {
+		if oidcProbed != nil {
+			oidcProbed[mu] = true
+		}
 		stM, hdrM, bM := doGet(
 			appendCacheBusterParityGo(mu),
 			map[string]string{"Accept": "application/json"},
@@ -830,6 +880,9 @@ func auditOriginOidcJwksAndJwtPostureGo(
 		if issuer == "" || (authEp == "" && tokEp == "" && jwksURI == "") {
 			continue
 		}
+		if oidcOut != nil {
+			oidcOut[mu] = string(bM)
+		}
 		issKey := strings.ToLower(issuer)
 		if seenIssuer[issKey] {
 			continue
@@ -838,6 +891,14 @@ func auditOriginOidcJwksAndJwtPostureGo(
 		docsAudited++
 		if userEp != "" {
 			discoveredUserinfo = append(discoveredUserinfo, userEp)
+			if uEp, uErr := url.Parse(userEp); uErr == nil && uEp != nil {
+				if uOrig := canonicalOriginKeyGo(uEp); uOrig != "" && uOrig != orig {
+					hasCrossOriginUserinfo = true
+				}
+			}
+		}
+		if jwtOnly {
+			continue
 		}
 
 		// B.1: PKCE S256 Enforcement Posture
@@ -978,7 +1039,11 @@ func auditOriginOidcJwksAndJwtPostureGo(
 		// B.4: Read-Only Authorization Endpoint redirect_uri Validation Check (CWE-601)
 		if authEp != "" {
 			if aeU, aeErr := url.Parse(authEp); aeErr == nil && aeU != nil && aeU.Host != "" {
-				aeBase := aeU.Scheme + "://" + aeU.Host + aeU.Path
+				aeOrig := canonicalOriginKeyGo(aeU)
+				if aeOrig == "" {
+					aeOrig = aeU.Scheme + "://" + aeU.Host
+				}
+				aeBase := aeOrig + aeU.Path
 				diagQ := url.Values{}
 				diagQ.Set("response_type", "code")
 				diagQ.Set("client_id", "web")
@@ -1020,10 +1085,12 @@ func auditOriginOidcJwksAndJwtPostureGo(
 	}
 
 	// Also probe canonical /.well-known/jwks.json if not already audited via discovery
-	fallbackJwks := orig + "/.well-known/jwks.json"
-	if !seenJwksURL[fallbackJwks] {
-		seenJwksURL[fallbackJwks] = true
-		keysAudited += auditJwksEndpointHygieneGo(fallbackJwks, cal, doGet, emit)
+	if !jwtOnly {
+		fallbackJwks := orig + "/.well-known/jwks.json"
+		if !seenJwksURL[fallbackJwks] {
+			seenJwksURL[fallbackJwks] = true
+			keysAudited += auditJwksEndpointHygieneGo(fallbackJwks, cal, doGet, emit)
+		}
 	}
 
 	// B.6: Dual-Baseline Read-Only JWT Signature Verification Posture (CWE-347)
@@ -1031,7 +1098,7 @@ func auditOriginOidcJwksAndJwtPostureGo(
 		auditJwtSignatureVerificationParityGo(orig, discoveredUserinfo, epPaths, bearerTok, cal, doGet, emit)
 	}
 
-	return docsAudited, keysAudited
+	return docsAudited, keysAudited, hasCrossOriginUserinfo
 }
 
 func slicesContainTokenParityGo(items []string, target string) bool {
@@ -1397,18 +1464,33 @@ func ClassifyProxyOidcSarifRuleIdGo(pf ActiveDastFinding) string {
 func (e *webPostureBatchEngine) auditDeepOidcAndJwksPostureBatchGo(
 	tgt WebPostureTargetGo,
 	baseURL string,
-	_ *WebPostureHostDataGo,
+	stRoot int,
+	bRoot []byte,
+	hd *WebPostureHostDataGo,
 ) {
 	pu, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil || pu == nil || pu.Scheme == "" || pu.Host == "" {
 		return
 	}
-	orig := pu.Scheme + "://" + pu.Host
-	st1, hdr1, b1 := e.fetchGo(false, "GET", appendCacheBusterParityGo(orig+"/deadhand-parity-cal-"+randomHexNonceGo(4)), nil, nil, 32768)
+	orig := canonicalOriginKeyGo(pu)
+	if orig == "" {
+		return
+	}
+	noStoreHdrs := map[string]string{
+		"Cache-Control": "no-store, no-cache, max-age=0, private",
+		"Pragma":        "no-cache",
+	}
+	st1, hdr1, b1 := e.fetchGo(
+		false, "GET", appendCacheBusterParityGo(orig+"/deadhand-parity-cal-"+randomHexNonceGo(4)),
+		noStoreHdrs, nil, 32768,
+	)
 	if st1 == 0 {
 		return
 	}
-	st2, hdr2, b2 := e.fetchGo(false, "GET", appendCacheBusterParityGo(orig+"/deadhand-parity-cal-"+randomHexNonceGo(4)), nil, nil, 32768)
+	st2, hdr2, b2 := e.fetchGo(
+		false, "GET", appendCacheBusterParityGo(orig+"/deadhand-parity-cal-"+randomHexNonceGo(4)),
+		noStoreHdrs, nil, 32768,
+	)
 	if st2 == 0 {
 		return
 	}
@@ -1440,6 +1522,10 @@ func (e *webPostureBatchEngine) auditDeepOidcAndJwksPostureBatchGo(
 		b2Sha256:   fullSha256HexGo(b2),
 		normJsonB1: normJ1,
 		normJsonB2: normJ2,
+		rootStatus: stRoot,
+		rootLen:    len(bRoot),
+		rootSha256: fullSha256HexGo(bRoot),
+		rootTitle:  extractHtmlTitleLowerParityGo(bRoot),
 		soft200:    st1 == 200 && st2 == 200,
 	}
 	var epPaths []string
@@ -1449,16 +1535,24 @@ func (e *webPostureBatchEngine) auditDeepOidcAndJwksPostureBatchGo(
 		}
 	}
 	doGetBatch := func(u string, hdrs map[string]string, noStore bool) (int, http.Header, []byte) {
-		m := make(map[string]string, len(hdrs)+1)
+		m := make(map[string]string, len(hdrs)+2)
 		for k, v := range hdrs {
 			m[k] = v
 		}
 		if noStore {
-			m["Cache-Control"] = "no-store, no-cache"
+			m["Cache-Control"] = "no-store, no-cache, max-age=0, private"
+			m["Pragma"] = "no-cache"
 		}
-		return e.fetchGo(false, "GET", u, m, nil, 65536)
+		useAuth := strings.TrimSpace(m["Authorization"]) != ""
+		return e.fetchGo(useAuth, "GET", u, m, nil, 65536)
 	}
-	auditOriginOidcJwksAndJwtPostureGo(orig, epPaths, "", cal, doGetBatch, func(af ActiveDastFinding) {
+	seenBatchKey := make(map[string]bool)
+	emitBatch := func(af ActiveDastFinding) {
+		fk := af.CWE + "|" + af.Title + "|" + af.Asset
+		if seenBatchKey[fk] {
+			return
+		}
+		seenBatchKey[fk] = true
 		e.addFindingGo(WebPostureFindingGo{
 			Agent:       af.Agent,
 			Title:       af.Title,
@@ -1474,5 +1568,47 @@ func (e *webPostureBatchEngine) auditDeepOidcAndJwksPostureBatchGo(
 			Remediation: af.Remediation,
 			QoD:         af.QoD,
 		})
+	}
+	var reqAuth map[string]string
+	if e.req != nil {
+		reqAuth = e.req.AuthHeaders
+	}
+	batchBearer := extractBearerTokenFromReqGo(ProxyOidcParityReqGo{AuthHeaders: reqAuth})
+	var oidcMap map[string]string
+	var oidcTried map[string]bool
+	if hd != nil {
+		oidcMap = hd.OIDCConfigs
+		oidcTried = hd.oidcProbed
+	}
+	auditOriginPathNormalizationParityGo(orig, epPaths, false, cal, doGetBatch, emitBatch)
+	auditOriginUnkeyedCacheDiscrepancyGo(orig, doGetBatch, emitBatch)
+	_, _, crossUserinfo := auditOriginOidcJwksAndJwtPostureGo(
+		orig, epPaths, batchBearer, false, oidcMap, oidcTried, cal, doGetBatch, emitBatch,
+	)
+	jwtDone := batchBearer != "" && !crossUserinfo
+	if hd != nil {
+		hd.ChecksCompleted = append(hd.ChecksCompleted, "proxy_oidc_parity")
+		if jwtDone {
+			hd.ChecksCompleted = append(hd.ChecksCompleted, "proxy_oidc_jwt")
+		}
+	}
+	var normPaths []string
+	seenLogP := make(map[string]bool)
+	for _, rawP := range epPaths {
+		cl := "/" + strings.Trim(strings.TrimSpace(rawP), "/")
+		if cl != "/" && !seenLogP[cl] && len(normPaths) < 24 {
+			seenLogP[cl] = true
+			normPaths = append(normPaths, cl)
+		}
+	}
+	metaBytes, _ := json.Marshal(map[string]any{"jwt": jwtDone, "paths": normPaths})
+	e.mu.Lock()
+	e.taskLogs = append(e.taskLogs, WebPostureTaskLogGo{
+		Agent:   "DEADHAND-Protocol",
+		Tool:    "proxy_oidc_parity",
+		Status:  "COMPLETED",
+		Command: "proxy_oidc_parity " + orig,
+		Summary: string(metaBytes),
 	})
+	e.mu.Unlock()
 }

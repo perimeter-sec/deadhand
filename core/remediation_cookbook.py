@@ -58,12 +58,85 @@ def _safe_urlparse(raw_u: str) -> urllib.parse.ParseResult:
     return urllib.parse.urlparse(s)
 
 
+def _build_nested_diag_json_obj(dotted_key: str, val: str) -> dict[str, Any]:
+    segs = [p.strip() for p in dotted_key.split(".") if p.strip()][:5]
+    if not segs:
+        return {"callback_url": val}
+    root: dict[str, Any] = {}
+    cur = root
+    for sg in segs[:-1]:
+        nxt: dict[str, Any] = {}
+        cur[sg] = nxt
+        cur = nxt
+    cur[segs[-1]] = val
+    return root
+
+
 def build_safe_reproducer(finding: dict[str, Any]) -> str:
     """Builds a read-only, copy-pasteable verification command for a finding."""
     raw_asset = _clean_shell_text(finding.get("asset"))
     title = _clean_shell_text(finding.get("title")).lower()
     cat = _clean_shell_text(finding.get("category")).lower()
     cwe_u = _clean_shell_text(finding.get("cwe")).upper()
+
+    asset = _ASSET_SUFFIX_CLEAN_RE.sub("", raw_asset).strip()
+    while _ASSET_SUFFIX_CLEAN_RE.search(asset):
+        asset = _ASSET_SUFFIX_CLEAN_RE.sub("", asset).strip()
+    asset = _strip_url_userinfo(asset)
+
+    if asset.lower().startswith(("http://", "https://")):
+        q_top = shlex.quote(asset)
+        if "xml parser configuration posture" in cat or ("local canary" in title and cwe_u == "CWE-611"):
+            return (
+                "curl -isk --max-time 8 -X POST -H 'Cache-Control: no-store' "
+                "-H 'Content-Type: application/xml; charset=utf-8' "
+                f"-d '<dhPostureCheck><status>ping</status></dhPostureCheck>' -- {q_top}"
+            )
+        if "outbound egress posture" in cat or ("local canary" in title and cwe_u == "CWE-918"):
+            ev_raw = str(finding.get("evidence") or "")
+            m_mth = re.search(r"\bMethod=([A-Z]+)\b", ev_raw)
+            m_dlv = re.search(r"\bDelivery=([a-z_]+)\b", ev_raw)
+            m_prm = re.search(r"\bParam=([^\s|]+)", ev_raw)
+            mth_s = (m_mth.group(1) if m_mth else "GET").upper()
+            dlv_s = (m_dlv.group(1) if m_dlv else "").lower()
+            prm_s = _clean_shell_text(m_prm.group(1)) if m_prm else ""
+            diag_cb = "http://127.0.0.1:9/canary-diag"
+            if prm_s.startswith("Header:") or dlv_s == "header":
+                raw_hn = prm_s[7:] if prm_s.startswith("Header:") else prm_s
+                hn_s = re.sub(r"[^!#$%&'*+\-.^_`|~0-9A-Za-z]", "", raw_hn) or "X-Callback-URL"
+                if mth_s in ("POST", "PUT", "PATCH"):
+                    return (
+                        f"curl -isk --max-time 8 -X {mth_s} -H 'Cache-Control: no-store' "
+                        f"-H 'Content-Type: application/json' -H {shlex.quote(f'{hn_s}: {diag_cb}')} "
+                        f"-d '{{}}' -- {q_top}"
+                    )
+                return (
+                    f"curl -isk --max-time 8 -H 'Cache-Control: no-store' "
+                    f"-H {shlex.quote(f'{hn_s}: {diag_cb}')} -- {q_top}"
+                )
+            use_json_body = dlv_s == "json" or (
+                dlv_s != "query" and mth_s in ("POST", "PUT", "PATCH") and prm_s and f"{prm_s}=" not in asset
+            )
+            if use_json_body and prm_s:
+                import json as _json
+                j_body = shlex.quote(_json.dumps(_build_nested_diag_json_obj(prm_s, diag_cb)))
+                m_eff = mth_s if mth_s in ("POST", "PUT", "PATCH") else "POST"
+                return (
+                    f"curl -isk --max-time 8 -X {m_eff} -H 'Cache-Control: no-store' "
+                    f"-H 'Content-Type: application/json' -d {j_body} -- {q_top}"
+                )
+            if prm_s:
+                sep_q = "&" if "?" in asset else "?"
+                enc_kv = f"{urllib.parse.quote(prm_s, safe='')}={urllib.parse.quote(diag_cb, safe='')}"
+                q_eg = shlex.quote(f"{asset}{sep_q}{enc_kv}")
+                if mth_s in ("POST", "PUT", "PATCH"):
+                    return (
+                        f"curl -isk --max-time 8 -X {mth_s} -H 'Cache-Control: no-store' "
+                        f"-H 'Content-Type: application/json' -d '{{}}' -- {q_eg}"
+                    )
+                m_fl = f"-X {mth_s} " if mth_s != "GET" else ""
+                return f"curl -isk --max-time 8 {m_fl}-H 'Cache-Control: no-store' -- {q_eg}"
+            return f"curl -isk --max-time 8 -H 'Cache-Control: no-store' -- {q_top}"
 
     m_axfr_ns = re.search(r"\(@([^)\s]+)\)", raw_asset)
     if "axfr" in title or "zone transfer" in title or m_axfr_ns:
@@ -74,11 +147,6 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             m_en = re.search(r"enabled on\s+([a-z0-9._\-:]+)", title)
             ns_a = m_en.group(1) if m_en else dom_a
         return f"dig @{shlex.quote(ns_a.lstrip('-') or 'ns')} {shlex.quote(dom_a.lstrip('-') or 'target')} AXFR +tcp"
-
-    asset = _ASSET_SUFFIX_CLEAN_RE.sub("", raw_asset).strip()
-    while _ASSET_SUFFIX_CLEAN_RE.search(asset):
-        asset = _ASSET_SUFFIX_CLEAN_RE.sub("", asset).strip()
-    asset = _strip_url_userinfo(asset)
 
     if asset.startswith("oci-registry://"):
         raw_ref = (asset[len("oci-registry://") :].strip() or "registry.example.org/org/app:latest").lstrip("-")
@@ -213,7 +281,7 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             f"-H 'Origin: https://audit-check.example.org' -- {shlex.quote(http_u)}"
         )
 
-    if asset.startswith(("http://", "https://")):
+    if asset.lower().startswith(("http://", "https://")):
         q_url = shlex.quote(asset)
         cwe_u = str(finding.get("cwe") or "").strip().upper()
         if cwe_u == "CWE-525" or "cache-key discrepancy" in title or "cache key" in cat:
@@ -533,6 +601,19 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
     cat = str(finding.get("category") or "").lower()
     title = str(finding.get("title") or "").lower()
     asset_l = str(finding.get("asset") or "").lower()
+
+    if "xml parser configuration posture" in cat or ("local canary" in title and cwe == "CWE-611"):
+        return (
+            "# Disable External DTD & Network Schema URI Resolution in XML Parser (CWE-611):\n"
+            "parser = lxml.etree.XMLParser(resolve_entities=False, no_network=True, dtd_validation=False)\n"
+            "# Java JAXP: factory.setProperty(XMLConstants.ACCESS_EXTERNAL_SCHEMA, \"\");"
+        )
+    if "outbound egress posture" in cat or ("local canary" in title and cwe == "CWE-918"):
+        return (
+            "# Enforce Outbound Hostname Allowlist & Block Loopback/RFC1918/IMDS Ranges in Dialer (CWE-918):\n"
+            "if parsed.hostname not in ALLOWED_WEBHOOK_HOSTS or ip.is_private or ip.is_loopback or ip.is_link_local:\n"
+            "    raise ValueError('Blocked restricted outbound destination')"
+        )
 
     if "cloud edge / waf bypass" in cat or asset_l.startswith("cloudflare://"):
         return (

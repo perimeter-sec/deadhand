@@ -22,20 +22,8 @@ BASE_DIR = pathlib.Path(__file__).resolve().parent.parent
 
 
 def _get_go_web_suite_cache(session: Any, project_id: int, key: str) -> dict[str, Any] | None:
-    if session is None or not is_native_eligible_session(session):
-        return None
-    cache = getattr(session, "_web_posture_cache", None)
-    if not isinstance(cache, dict):
-        return None
-    lk = getattr(session, "_web_posture_cache_lock", None) or _ARCHIVE_DEDUP_LOCK
-    with lk:
-        hit = cache.get((int(project_id), str(key or "").rstrip("/")))
-    if not isinstance(hit, dict) or hit.get("_failed"):
-        return None
-    done = hit.get("checks_completed")
-    if isinstance(done, list) and "web_suite" not in done:
-        return None
-    return hit
+    from agents.active_web_auditor import _get_go_web_suite_cache as _get_ws_cache
+    return _get_ws_cache(session, project_id, key)
 
 
 # 1. VCS (.git/config & .git/logs/HEAD) METADATA & COMMIT HISTORY PARSER

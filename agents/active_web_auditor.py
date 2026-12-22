@@ -54,6 +54,37 @@ def _write_nofollow_0600_text(pf: pathlib.Path, text_data: str) -> bool:
         return False
 
 
+def canonicalize_web_origin_url(raw_u: str, keep_subpath: bool = False) -> str:
+    s = str(raw_u or "").strip()
+    if not s:
+        return ""
+    if s.lower().startswith("apex:"):
+        return "apex:" + s[5:].strip().lower().rstrip(".")
+    try:
+        pu = urllib.parse.urlsplit(s)
+    except Exception:
+        return s.rstrip("/")
+    sch = (pu.scheme or "").strip().lower()
+    host = (pu.hostname or "").strip().lower().rstrip(".")
+    if sch not in ("http", "https") or not host:
+        return s.rstrip("/")
+    try:
+        port = pu.port
+    except ValueError:
+        return s.rstrip("/")
+    if (sch == "http" and port == 80) or (sch == "https" and port == 443):
+        port = None
+    disp_h = f"[{host}]" if ":" in host else host
+    orig = f"{sch}://{disp_h}:{port}" if port else f"{sch}://{disp_h}"
+    if keep_subpath:
+        p_clean = (pu.path or "").rstrip("/")
+        if p_clean and p_clean != "/":
+            orig += p_clean
+        if pu.query:
+            orig += "?" + pu.query
+    return orig
+
+
 def _get_session_cache_lock(session: Any) -> threading.Lock:
     lk = getattr(session, "_web_posture_cache_lock", None)
     return lk if lk is not None else _WEB_SUITE_CACHE_LOCK
@@ -65,8 +96,15 @@ def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dic
     cache = getattr(session, "_web_posture_cache", None)
     if not isinstance(cache, dict):
         return None
+    raw_k = str(base_url or "").rstrip("/")
+    can_k = canonicalize_web_origin_url(base_url, keep_subpath=True)
+    orig_k = canonicalize_web_origin_url(base_url, keep_subpath=False)
     with _get_session_cache_lock(session):
-        hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
+        hit = cache.get((int(project_id), can_k))
+        if hit is None and orig_k and orig_k != can_k:
+            hit = cache.get((int(project_id), orig_k))
+        if hit is None and raw_k and raw_k not in (can_k, orig_k):
+            hit = cache.get((int(project_id), raw_k))
     if not isinstance(hit, dict) or hit.get("_failed"):
         return None
     done = hit.get("checks_completed")
@@ -102,14 +140,20 @@ def _ensure_go_web_suite_host_data(
     if proj_active is not None and len(proj_active) > 0 and not (set(proj_active) & _web_suite_tool_ids) and "deadhand_openapi_schema" not in proj_active:
         # Preserve explicit opt-out when a test restricts _active_ids_by_proj to non-web tools only
         return None
-    norm_u = str(base_url or "").rstrip("/")
+    norm_u = canonicalize_web_origin_url(base_url, keep_subpath=True)
+    orig_u = canonicalize_web_origin_url(base_url, keep_subpath=False)
+    raw_u_trim = str(base_url or "").rstrip("/")
     if not norm_u:
         return None
     raw_cache = getattr(session, "_web_posture_cache", None)
     sess_lk = _get_session_cache_lock(session)
     if isinstance(raw_cache, dict):
         with sess_lk:
-            existing_entry = raw_cache.get((int(project_id), norm_u))
+            existing_entry = (
+                raw_cache.get((int(project_id), norm_u))
+                or (raw_cache.get((int(project_id), orig_u)) if orig_u else None)
+                or raw_cache.get((int(project_id), raw_u_trim))
+            )
         if isinstance(existing_entry, dict):
             if existing_entry.get("_failed"):
                 return None
@@ -184,13 +228,21 @@ def _ensure_go_web_suite_host_data(
     if int(rep.get("abi") or 0) != 1000:
         if isinstance(cache, dict):
             with sess_lk:
-                cache[(int(project_id), norm_u)] = {"_failed": True, "checks_completed": []}
+                fail_hd = {"_failed": True, "checks_completed": []}
+                cache[(int(project_id), norm_u)] = fail_hd
+                if orig_u and orig_u != norm_u:
+                    cache[(int(project_id), orig_u)] = fail_hd
         return None
     persist_go_web_posture_report(db, project_id, rep)
-    hd = (rep.get("host_results") or {}).get(norm_u) or {"checks_completed": ["web_suite"]}
+    hr_map = rep.get("host_results") or {}
+    hd = hr_map.get(norm_u) or (hr_map.get(orig_u) if orig_u else None) or hr_map.get(raw_u_trim) or {"checks_completed": ["web_suite"]}
     if isinstance(cache, dict):
         with sess_lk:
             cache[(int(project_id), norm_u)] = hd
+            if orig_u and orig_u != norm_u:
+                cache[(int(project_id), orig_u)] = hd
+            if raw_u_trim and raw_u_trim not in (norm_u, orig_u):
+                cache[(int(project_id), raw_u_trim)] = hd
     return hd
 
 def _get_unauth_session(session: Any) -> Any:
@@ -880,9 +932,9 @@ def audit_reverse_proxy_acl_misconfigs(db, session, project_id: int, base_url: s
                         with acl_lock:
                             confirmed += 1
                         db.upsert_finding(
-                            project_id, "DEADHAND-Web",
-                            f"[CONFIRMED] Reverse-Proxy ACL Normalization Discrepancy ({path})",
-                            "Broken Access Control", "High", 8.2,
+                            project_id, "DEADHAND-Protocol",
+                            f"[CONFIRMED] Reverse-Proxy vs Origin Path-Normalization Discrepancy ({path})",
+                            "Proxy Routing & Normalization Parity (CWE-436)", "High", 8.2,
                             "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N", "CWE-436", "A01:2021 - Broken Access Control",
                             full_u,
                             f"Baseline: HTTP {r_base.status_code} ({base_block_len}B) -> Probe [{label}] returned HTTP 200 ({len(rp.text)}B)",

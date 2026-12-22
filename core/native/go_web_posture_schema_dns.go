@@ -20,132 +20,29 @@ import (
 var (
 	reGqlSuggestMsgGo  = regexp.MustCompile(`(?i)Did you mean\s+([^?]+)\?`)
 	reGqlQuotedFieldGo = regexp.MustCompile(`\\?"([a-zA-Z0-9_]+)\\?"`)
-	reKeycloakRealmGo  = regexp.MustCompile(`^(https?://[^/?#\s]+(?:/auth)?/realms/([a-zA-Z0-9_\-]+))`)
+	reKeycloakRealmGo  = regexp.MustCompile(`(?i)^(https?://[^/?#\s]+(?:/auth)?/realms/([a-zA-Z0-9_\-]+))`)
 )
+
+func canonicalRealmBaseURLGo(rawRealm string) string {
+	s := strings.TrimRight(strings.TrimSpace(rawRealm), "/")
+	pu, err := url.Parse(s)
+	if err != nil || pu == nil || pu.Scheme == "" || pu.Host == "" {
+		return s
+	}
+	orig := canonicalOriginKeyGo(pu)
+	if orig == "" {
+		return s
+	}
+	p := strings.TrimRight(pu.Path, "/")
+	if p != "" && p != "/" {
+		return orig + p
+	}
+	return orig
+}
 
 func fullSha256HexGo(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
-}
-
-func (e *webPostureBatchEngine) auditProxyNormalizationGo(
-	tgt WebPostureTargetGo,
-	baseURL string,
-	rootStatus int,
-	rootBody []byte,
-) {
-	homeLen := -1
-	homeHash := ""
-	if rootStatus > 0 {
-		rootCap := rootBody
-		if len(rootCap) > 32768 {
-			rootCap = rootCap[:32768]
-		}
-		homeLen = len(rootCap)
-		homeHash = fullSha256HexGo(rootCap)
-	}
-	aclCal, hasAclCal := e.calibrateDualPathGo(baseURL, "/deadhand-acl-nonexistent-91827", "/deadhand-acl-nonexistent-44821")
-	_, _, bNf := e.fetchGo(true, "GET", baseURL+"/deadhand-acl-nonexistent-91827", nil, nil, 32768)
-	nfHash := fullSha256HexGo(bNf)
-
-	stCalX, _, _ := e.fetchGo(
-		true, "GET", baseURL,
-		map[string]string{"X-Original-URL": "/deadhand-acl-nonexistent-91827"}, nil, 8192,
-	)
-	supportsXOrig := stCalX == 400 || stCalX == 403 || stCalX == 404
-	stCalRw, _, _ := e.fetchGo(
-		true, "GET", baseURL,
-		map[string]string{"X-Rewrite-URL": "/deadhand-acl-nonexistent-91827"}, nil, 8192,
-	)
-	supportsXRewrite := stCalRw == 400 || stCalRw == 403 || stCalRw == 404
-
-	candPaths := []string{"/admin", "/api/admin", "/actuator", "/metrics", "/swagger-ui.html", "/internal", "/console", "/debug"}
-	seenP := make(map[string]bool, len(candPaths))
-	for _, cp := range candPaths {
-		seenP[cp] = true
-	}
-	for _, ep := range tgt.Endpoints {
-		if pu, err := url.Parse(ep); err == nil && pu.Path != "" && !seenP[pu.Path] {
-			pl := strings.ToLower(pu.Path)
-			if strings.Contains(pl, "admin") || strings.Contains(pl, "internal") ||
-				strings.Contains(pl, "manage") || strings.Contains(pl, "actuator") {
-				seenP[pu.Path] = true
-				candPaths = append(candPaths, pu.Path)
-				if len(candPaths) >= 8 {
-					break
-				}
-			}
-		}
-	}
-	if len(candPaths) > 8 {
-		candPaths = candPaths[:8]
-	}
-
-	type aclVariantGo struct {
-		label string
-		url   string
-		hdrs  map[string]string
-	}
-	for _, path := range candPaths {
-		fullU := baseURL + path
-		stB, _, bBase := e.fetchGo(true, "GET", fullU, nil, nil, 32768)
-		if stB != 401 && stB != 403 {
-			continue
-		}
-		baseBlockLen := len(bBase)
-		baseBlockHash := fullSha256HexGo(bBase)
-		cleanP := strings.TrimLeft(path, "/")
-		var variants []aclVariantGo
-		if supportsXOrig {
-			variants = append(variants,
-				aclVariantGo{"Header: X-Original-URL", baseURL, map[string]string{"X-Original-URL": path}},
-			)
-		}
-		if supportsXRewrite {
-			variants = append(variants,
-				aclVariantGo{"Header: X-Rewrite-URL", baseURL, map[string]string{"X-Rewrite-URL": path}},
-			)
-		}
-		variants = append(variants,
-			aclVariantGo{"Header: X-Forwarded-For", fullU, map[string]string{"X-Forwarded-For": "127.0.0.1"}},
-			aclVariantGo{"Header: X-Real-IP", fullU, map[string]string{"X-Real-IP": "127.0.0.1"}},
-			aclVariantGo{"Path: /%2e/" + cleanP, baseURL + "/%2e/" + cleanP, nil},
-			aclVariantGo{"Path: /" + cleanP + "/..;/", baseURL + "/" + cleanP + "/..;/", nil},
-			aclVariantGo{"Path: /" + cleanP + ".json", baseURL + "/" + cleanP + ".json", nil},
-		)
-		homeTol := 40
-		if homeLen > 0 && int(float64(homeLen)*0.05) > homeTol {
-			homeTol = int(float64(homeLen) * 0.05)
-		}
-		for _, v := range variants {
-			stP, _, bP := e.fetchGo(true, "GET", v.url, v.hdrs, nil, 32768)
-			sP := string(bP)
-			if stP == 200 && len(bP) > 40 && !isAuthzErrorEnvelopeGo(sP) &&
-				(!hasAclCal || !isPostureSoft200Go(stP, sP, aclCal)) {
-				pHash := fullSha256HexGo(bP)
-				if pHash != homeHash && pHash != nfHash && pHash != baseBlockHash &&
-					absIntGo(len(bP)-baseBlockLen) > 25 &&
-					(homeLen < 0 || absIntGo(len(bP)-homeLen) > homeTol) {
-					e.addFindingGo(WebPostureFindingGo{
-						Agent:       "DEADHAND-Web",
-						Title:       fmt.Sprintf("[CONFIRMED] Reverse-Proxy ACL Normalization Discrepancy (%s)", path),
-						Category:    "Broken Access Control",
-						Severity:    "High",
-						CVSS:        8.2,
-						Vector:      "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
-						CWE:         "CWE-436",
-						OWASP:       "A01:2021 - Broken Access Control",
-						Asset:       fullU,
-						Evidence:    fmt.Sprintf("Baseline: HTTP %d (%dB) -> Probe [%s] returned HTTP 200 (%dB)", stB, baseBlockLen, v.label, len(bP)),
-						Description: "Reverse-proxy va backend server o'rtasida URL normalizatsiyasi yoki sarlavhalarni qayta ishlashda nomuvofiqlik aniqlandi.",
-						Remediation: "ACL tekshiruvini backend router darajasida ham majburiy bajaring va X-Original-URL sarlavhalarini bloklang.",
-						QoD:         95,
-					})
-					break
-				}
-			}
-		}
-	}
 }
 
 func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
@@ -389,16 +286,22 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 		sort.Strings(hd.GraphQLSuggestions)
 	}
 
-	oidcURLs := []string{baseURL + "/.well-known/openid-configuration"}
-	if strings.Contains(baseURL, "id.") || strings.Contains(baseURL, "sso.") ||
-		strings.Contains(baseURL, "auth.") || strings.Contains(baseURL, "keycloak.") {
+	origBase := baseURL
+	if pu != nil {
+		if o := canonicalOriginKeyGo(pu); o != "" {
+			origBase = o
+		}
+	}
+	oidcURLs := []string{origBase + "/.well-known/openid-configuration"}
+	if strings.Contains(origBase, "://id.") || strings.Contains(origBase, "://sso.") ||
+		strings.Contains(origBase, "://auth.") || strings.Contains(origBase, "://keycloak.") {
 		for _, rn := range []string{"master", "smart-realm", "main", "public"} {
-			oidcURLs = append(oidcURLs, baseURL+"/realms/"+rn+"/.well-known/openid-configuration")
+			oidcURLs = append(oidcURLs, origBase+"/realms/"+rn+"/.well-known/openid-configuration")
 		}
 	}
 	for _, ep := range tgt.Endpoints {
 		if m := reKeycloakRealmGo.FindStringSubmatch(strings.TrimSpace(ep)); len(m) > 1 && len(oidcURLs) < 7 {
-			candOidc := strings.TrimRight(m[1], "/") + "/.well-known/openid-configuration"
+			candOidc := canonicalRealmBaseURLGo(m[1]) + "/.well-known/openid-configuration"
 			if isURLInScopeReconGo(candOidc, e.req.InScopeHosts, e.req.OutOfScope) {
 				if ouU, uErr := url.Parse(candOidc); uErr == nil && ouU != nil {
 					if len(e.req.InScopeHosts) > 0 || e.inScopeOrigins[canonicalOriginKeyGo(ouU)] {
@@ -409,6 +312,12 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 		}
 	}
 	for _, ou := range oidcURLs {
+		if _, already := hd.OIDCConfigs[ou]; already {
+			continue
+		}
+		if hd.oidcProbed != nil && hd.oidcProbed[ou] {
+			continue
+		}
 		if (len(e.req.InScopeHosts) > 0 || len(e.req.OutOfScope) > 0) &&
 			!isURLInScopeReconGo(ou, e.req.InScopeHosts, e.req.OutOfScope) {
 			continue
@@ -417,6 +326,9 @@ func (e *webPostureBatchEngine) auditGraphqlAndSchemasGo(
 			if ouU, uErr := url.Parse(ou); uErr != nil || ouU == nil || !e.inScopeOrigins[canonicalOriginKeyGo(ouU)] {
 				continue
 			}
+		}
+		if hd.oidcProbed != nil {
+			hd.oidcProbed[ou] = true
 		}
 		stO, _, bO := e.fetchGo(true, "GET", ou, nil, nil, 65536)
 		sO := string(bO)

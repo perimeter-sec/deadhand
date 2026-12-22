@@ -133,6 +133,7 @@ type WebPostureHostDataGo struct {
 	RootHeaders          map[string]string `json:"root_headers,omitempty"`
 	TechAdditions        []string          `json:"tech_additions,omitempty"`
 	OIDCConfigs          map[string]string `json:"oidc_configs,omitempty"`
+	oidcProbed           map[string]bool
 	OpenAPISpecs         map[string]string `json:"openapi_specs,omitempty"`
 	GraphQLSuggestions   []string          `json:"graphql_suggestions,omitempty"`
 	GraphQLPaths         []string          `json:"graphql_paths,omitempty"`
@@ -1255,6 +1256,12 @@ func (e *webPostureBatchEngine) dispatchChecksForTargetGo(
 		if checkSet["cors"] {
 			hd.ChecksCompleted = append(hd.ChecksCompleted, "cors")
 		}
+		if checkSet["cache"] {
+			hd.ChecksCompleted = append(hd.ChecksCompleted, "cache")
+		}
+		if checkSet["discovered_exposures"] {
+			hd.ChecksCompleted = append(hd.ChecksCompleted, "discovered_exposures")
+		}
 		if checkSet["cpe_cve"] {
 			hd.ChecksCompleted = append(hd.ChecksCompleted, "cpe_cve")
 		}
@@ -1310,11 +1317,32 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 	uniqueApex := make([]string, 0, 4)
 	seenApex := make(map[string]bool)
 	if hasGroup1Checks || checkSet["dns_caa"] {
+		seenBatchURL := make(map[string]bool, len(req.Targets))
 		for _, target := range req.Targets {
-			baseURL := strings.TrimRight(strings.TrimSpace(target.URL), "/")
-			if baseURL == "" {
+			rawInputURL := strings.TrimRight(strings.TrimSpace(target.URL), "/")
+			if rawInputURL == "" {
 				continue
 			}
+			baseURL := rawInputURL
+			rootOrig := ""
+			if pu, err := url.Parse(rawInputURL); err == nil && pu != nil && pu.Scheme != "" && pu.Host != "" {
+				if orig := canonicalOriginKeyGo(pu); orig != "" {
+					rootOrig = orig
+					pClean := strings.TrimRight(pu.Path, "/")
+					if pClean != "" && pClean != "/" {
+						baseURL = orig + pClean
+					} else {
+						baseURL = orig
+					}
+					if pu.RawQuery != "" {
+						baseURL += "?" + pu.RawQuery
+					}
+				}
+			}
+			if seenBatchURL[baseURL] {
+				continue
+			}
+			seenBatchURL[baseURL] = true
 			ap := normalizeHostTokenGo(target.ApexDomain)
 			if ap != "" && !target.SkipApexDns {
 				apexByURL[baseURL] = ap
@@ -1327,7 +1355,7 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 				continue
 			}
 			wg.Add(1)
-			go func(tgt WebPostureTargetGo, bURL string) {
+			go func(tgt WebPostureTargetGo, bURL, origIn, rOrig string) {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
@@ -1335,13 +1363,22 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 					URL:          bURL,
 					RootHeaders:  make(map[string]string),
 					OIDCConfigs:  make(map[string]string),
+					oidcProbed:   make(map[string]bool),
 					OpenAPISpecs: make(map[string]string),
 				}
 				eng.dispatchChecksForTargetGo(tgt, bURL, checkSet, &hd)
 				eng.mu.Lock()
 				eng.hostResults[bURL] = hd
+				if origIn != bURL {
+					eng.hostResults[origIn] = hd
+				}
+				if rOrig != "" && rOrig != bURL {
+					if _, exists := eng.hostResults[rOrig]; !exists {
+						eng.hostResults[rOrig] = hd
+					}
+				}
 				eng.mu.Unlock()
-			}(target, baseURL)
+			}(target, baseURL, rawInputURL, rootOrig)
 		}
 		wg.Wait()
 	}

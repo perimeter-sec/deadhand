@@ -23,61 +23,80 @@ def _is_vendor_js_or_map(url_or_path: str) -> bool:
 
 
 def _get_go_web_suite_cache(session: Any, project_id: int, base_url: str) -> dict[str, Any] | None:
-    if session is None or not is_native_eligible_session(session):
-        return None
-    cache = getattr(session, "_web_posture_cache", None)
-    if not isinstance(cache, dict):
-        return None
-    lk = getattr(session, "_web_posture_cache_lock", None) or _SCHEMA_SUITE_LOCK
-    with lk:
-        hit = cache.get((int(project_id), str(base_url or "").rstrip("/")))
-    if not isinstance(hit, dict) or hit.get("_failed"):
-        return None
-    done = hit.get("checks_completed")
-    if isinstance(done, list) and "web_suite" not in done:
-        return None
-    return hit
+    from agents.active_web_auditor import _get_go_web_suite_cache as _get_ws_cache
+    return _get_ws_cache(session, project_id, base_url)
 
 
 # 1. KEYCLOAK / OIDC IAM REALM & DISCOVERY MAPPER
 
 def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log_fn) -> int:
-    go_hd = _get_go_web_suite_cache(session, project_id, base_url)
-    go_oidc_map = (go_hd.get("oidc_configs") or {}) if isinstance(go_hd, dict) else None
+    from agents.active_web_auditor import canonicalize_web_origin_url
+
+    def _canon_no_q(u_val: str) -> str:
+        c_u = canonicalize_web_origin_url(u_val, keep_subpath=True)
+        return c_u.split("?", 1)[0] if c_u else str(u_val or "").rstrip("/")
+
+    orig_base = canonicalize_web_origin_url(base_url, keep_subpath=False) or str(base_url or "").rstrip("/")
     bundle = db.get_project_bundle(project_id)
+    parity_logged = any(
+        str(tl.get("status") or "") == "COMPLETED"
+        and str(tl.get("tool") or "") in ("active_web_suite", "proxy_oidc_parity")
+        and canonicalize_web_origin_url(str(tl.get("command") or "").split(" ", 1)[-1], keep_subpath=False) == orig_base
+        for tl in (bundle.get("task_logs") or [])
+    )
+    go_hd = _get_go_web_suite_cache(session, project_id, base_url)
+    if go_hd is None and not parity_logged and is_native_eligible_session(session):
+        from agents.active_web_auditor import _ensure_go_web_suite_host_data
+        go_hd = _ensure_go_web_suite_host_data(db, session, project_id, orig_base)
+    go_oidc_map = (go_hd.get("oidc_configs") or {}) if isinstance(go_hd, dict) else None
     realm_candidates: set[tuple[str, str]] = set()
-    realm_re = re.compile(r"(https?://[^/]+(?:/auth)?/realms/([a-zA-Z0-9_\-]+))")
+    realm_re = re.compile(r"(?i)(https?://[^/?#\s]+(?:/auth)?/realms/([a-zA-Z0-9_\-]+))")
 
     for ep in bundle.get("endpoints", []):
         m = realm_re.search(ep.get("url", ""))
         if m:
-            realm_candidates.add((m.group(1), m.group(2)))
+            realm_candidates.add((_canon_no_q(m.group(1)), m.group(2)))
     for f in bundle.get("findings", []):
         for txt in (f.get("asset", ""), f.get("evidence", "")):
             m = realm_re.search(str(txt))
             if m:
-                realm_candidates.add((m.group(1), m.group(2)))
+                realm_candidates.add((_canon_no_q(m.group(1)), m.group(2)))
 
     for r_name in ("master", "smart-realm", "main", "public"):
-        if any(k in base_url for k in ("id.", "sso.", "auth.", "keycloak.")):
-            realm_candidates.add((urllib.parse.urljoin(base_url, f"/realms/{r_name}"), r_name))
+        if any(k in orig_base for k in ("://id.", "://sso.", "://auth.", "://keycloak.")):
+            realm_candidates.add((f"{orig_base}/realms/{r_name}", r_name))
+    norm_oidc_map: dict[str, str] | None = None
     if isinstance(go_oidc_map, dict):
-        for ou_k in go_oidc_map:
+        norm_oidc_map = {}
+        for ou_k, ou_v in go_oidc_map.items():
+            ck = _canon_no_q(str(ou_k))
+            if ck and ou_v:
+                norm_oidc_map[ck] = str(ou_v)
             m_o = realm_re.search(str(ou_k))
             if m_o:
-                realm_candidates.add((m_o.group(1), m_o.group(2)))
+                realm_candidates.add((_canon_no_q(m_o.group(1)), m_o.group(2)))
             else:
-                realm_candidates.add((base_url.rstrip("/"), "default"))
+                realm_candidates.add((orig_base, "default"))
+    elif not parity_logged:
+        realm_candidates.add((orig_base, "default"))
 
     mapped = 0
     for realm_url, realm_name in sorted(realm_candidates)[:6]:
-        oidc_url = f"{realm_url.rstrip('/')}/.well-known/openid-configuration"
+        can_r = _canon_no_q(realm_url)
+        oidc_url = f"{can_r}/.well-known/openid-configuration"
+        oauth_url = f"{can_r}/.well-known/oauth-authorization-server"
         try:
             raw_oidc_txt = ""
-            if isinstance(go_oidc_map, dict):
-                raw_oidc_txt = str(go_oidc_map.get(oidc_url) or "")
+            if norm_oidc_map is not None:
+                if oidc_url in norm_oidc_map:
+                    raw_oidc_txt = norm_oidc_map[oidc_url]
+                elif oauth_url in norm_oidc_map:
+                    oidc_url = oauth_url
+                    raw_oidc_txt = norm_oidc_map[oauth_url]
                 if not raw_oidc_txt:
                     continue
+            elif parity_logged or is_native_eligible_session(session):
+                continue
             else:
                 r = session.get(oidc_url, timeout=5, verify=False)
                 if r.status_code == 200 and '"issuer"' in r.text:
@@ -87,7 +106,7 @@ def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log
                 grants = data.get("grant_types_supported", [])
                 for k in ("authorization_endpoint", "token_endpoint", "userinfo_endpoint", "end_session_endpoint", "jwks_uri", "registration_endpoint"):
                     ep_val = str(data.get(k) or "").strip()
-                    if ep_val and (urllib.parse.urlparse(ep_val).hostname or "").lower() == (urllib.parse.urlparse(base_url).hostname or "").lower():
+                    if ep_val and (urllib.parse.urlparse(ep_val).hostname or "").lower() == (urllib.parse.urlparse(orig_base).hostname or "").lower():
                         db.upsert_endpoint(project_id, ep_val, method="POST" if "token" in k else "GET", params=[], category="api_endpoint", risk_tags=["oidc_iam"], source="keycloak_mapper")
                 mapped += 1
                 has_reg = "registration_endpoint" in data
@@ -98,7 +117,16 @@ def map_iam_and_keycloak_realms(db, session, project_id: int, base_url: str, log
                 rs_oidc = fast_rust_audit_jwt_and_oidc([{"kind": "OIDC", "asset": oidc_url, "value": raw_oidc_txt}])
                 cleartext_hits = [h for h in rs_oidc if h.get("rule") == "OIDC_CLEARTEXT_ENDPOINT"]
                 has_cleartext_oidc = bool(cleartext_hits)
-                if has_reg or has_direct_grant or missing_pkce or has_cleartext_oidc:
+                parity_done = parity_logged or (
+                    isinstance(go_hd, dict)
+                    and any(x in (go_hd.get("checks_completed") or []) for x in ("proxy_oidc_parity", "web_suite"))
+                )
+                should_emit_legacy_oidc = (
+                    (has_reg or has_direct_grant)
+                    if parity_done
+                    else (has_reg or has_direct_grant or missing_pkce or has_cleartext_oidc)
+                )
+                if should_emit_legacy_oidc:
                     sev_o = "High" if has_cleartext_oidc else "Medium"
                     cvss_o = 7.4 if has_cleartext_oidc else 5.3
                     cwe_o = "CWE-319" if has_cleartext_oidc else "CWE-200"

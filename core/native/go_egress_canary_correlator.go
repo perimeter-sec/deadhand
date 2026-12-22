@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -63,6 +64,8 @@ type EgressCanaryMintReqGo struct {
 	SessionID string `json:"session_id"`
 	Asset     string `json:"asset"`
 	CheckID   string `json:"check_id"`
+	Method    string `json:"method,omitempty"`
+	Delivery  string `json:"delivery,omitempty"`
 	Param     string `json:"param,omitempty"`
 	TTLSec    int    `json:"ttl_sec,omitempty"`
 }
@@ -89,6 +92,8 @@ type EgressCanaryEventGo struct {
 	SessionID      string `json:"session_id"`
 	Token          string `json:"token"`
 	Protocol       string `json:"protocol"`
+	Method         string `json:"method,omitempty"`
+	Delivery       string `json:"delivery,omitempty"`
 	Asset          string `json:"asset"`
 	AssetTag       string `json:"asset_tag"`
 	CheckID        string `json:"check_id"`
@@ -128,6 +133,8 @@ type canaryMintedMetaGo struct {
 	asset         string
 	assetTag      string
 	checkID       string
+	method        string
+	delivery      string
 	param         string
 	issuedUnixMs  int64
 	expiresUnixMs int64
@@ -488,6 +495,8 @@ func (s *EgressCanarySessionGo) MintTokenGo(req EgressCanaryMintReqGo) (EgressCa
 		asset:         assetRaw,
 		assetTag:      assetTag,
 		checkID:       checkID,
+		method:        strings.ToUpper(strings.TrimSpace(req.Method)),
+		delivery:      strings.ToLower(strings.TrimSpace(req.Delivery)),
 		param:         strings.TrimSpace(req.Param),
 		issuedUnixMs:  nowMs,
 		expiresUnixMs: expMs,
@@ -565,6 +574,8 @@ func (s *EgressCanarySessionGo) verifyAndRecordPartsGo(
 			SessionID:      s.sessionID,
 			Token:          dotTok,
 			Protocol:       proto,
+			Method:         meta.method,
+			Delivery:       meta.delivery,
 			Asset:          meta.asset,
 			AssetTag:       meta.assetTag,
 			CheckID:        meta.checkID,
@@ -577,12 +588,53 @@ func (s *EgressCanarySessionGo) verifyAndRecordPartsGo(
 	return true
 }
 
-func (s *EgressCanarySessionGo) inspectTextForTokenGo(raw, proto, remoteAddr string) bool {
-	low := strings.ToLower(strings.TrimSpace(raw))
+func decodeHexNibbleCanaryGo(b byte) (byte, bool) {
+	switch {
+	case b >= '0' && b <= '9':
+		return b - '0', true
+	case b >= 'a' && b <= 'f':
+		return b - 'a' + 10, true
+	case b >= 'A' && b <= 'F':
+		return b - 'A' + 10, true
+	default:
+		return 0, false
+	}
+}
+
+func unescapePercentHexOnceCanaryGo(s string) (string, bool) {
+	if len(s) > 4096 {
+		s = s[:4096]
+	}
+	if strings.IndexByte(s, '%') < 0 {
+		return s, false
+	}
+	var sb strings.Builder
+	sb.Grow(len(s))
+	changed := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, ok1 := decodeHexNibbleCanaryGo(s[i+1])
+			lo, ok2 := decodeHexNibbleCanaryGo(s[i+2])
+			if ok1 && ok2 {
+				sb.WriteByte((hi << 4) | lo)
+				i += 2
+				changed = true
+				continue
+			}
+		}
+		sb.WriteByte(s[i])
+	}
+	return sb.String(), changed
+}
+
+func (s *EgressCanarySessionGo) scanAlnumRunsForTokenGo(low, rawObserved, proto, remoteAddr string) bool {
 	if low == "" {
 		return false
 	}
-	// Split into lowercase alphanumeric runs and check 4-part sliding windows
+	if len(low) > 4096 {
+		low = low[:4096]
+	}
+	const maxCanaryParts = 2048
 	var parts []string
 	start := -1
 	for i := 0; i < len(low); i++ {
@@ -595,18 +647,46 @@ func (s *EgressCanarySessionGo) inspectTextForTokenGo(raw, proto, remoteAddr str
 		} else if start >= 0 {
 			parts = append(parts, low[start:i])
 			start = -1
-			if len(parts) >= 32 {
+			if len(parts) >= maxCanaryParts {
 				break
 			}
 		}
 	}
-	if start >= 0 && len(parts) < 32 {
+	if start >= 0 && len(parts) < maxCanaryParts {
 		parts = append(parts, low[start:])
 	}
 	for i := 0; i+3 < len(parts); i++ {
 		if len(parts[i]) == canaryNonceTotalHexChars && len(parts[i+3]) == canaryMacTruncBytes*2 {
-			if s.verifyAndRecordPartsGo(parts[i], parts[i+1], parts[i+2], parts[i+3], proto, remoteAddr, raw) {
+			if s.verifyAndRecordPartsGo(parts[i], parts[i+1], parts[i+2], parts[i+3], proto, remoteAddr, rawObserved) {
 				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *EgressCanarySessionGo) inspectTextForTokenGo(raw, proto, remoteAddr string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	if len(trimmed) > 4096 {
+		trimmed = trimmed[:4096]
+	}
+	if s.scanAlnumRunsForTokenGo(strings.ToLower(trimmed), trimmed, proto, remoteAddr) {
+		return true
+	}
+	if strings.IndexByte(trimmed, '%') >= 0 {
+		dec1, ch1 := unescapePercentHexOnceCanaryGo(trimmed)
+		if ch1 {
+			if s.scanAlnumRunsForTokenGo(strings.ToLower(dec1), trimmed, proto, remoteAddr) {
+				return true
+			}
+			if strings.IndexByte(dec1, '%') >= 0 {
+				dec2, ch2 := unescapePercentHexOnceCanaryGo(dec1)
+				if ch2 && s.scanAlnumRunsForTokenGo(strings.ToLower(dec2), trimmed, proto, remoteAddr) {
+					return true
+				}
 			}
 		}
 	}
@@ -617,12 +697,18 @@ func (s *EgressCanarySessionGo) handleHTTPRequestGo(w http.ResponseWriter, r *ht
 	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
 	_ = r.Body.Close()
 	matched := false
-	if s.inspectTextForTokenGo(r.URL.Path, "http", r.RemoteAddr) {
-		matched = true
-	} else if s.inspectTextForTokenGo(r.URL.RawQuery, "http", r.RemoteAddr) {
-		matched = true
-	} else if s.inspectTextForTokenGo(r.Host, "http", r.RemoteAddr) {
-		matched = true
+	for _, surf := range []string{
+		r.URL.EscapedPath(),
+		r.URL.Path,
+		r.URL.RawQuery,
+		r.Host,
+		r.Header.Get("Referer"),
+		r.Header.Get("X-Original-URL"),
+	} {
+		if surf != "" && s.inspectTextForTokenGo(surf, "http", r.RemoteAddr) {
+			matched = true
+			break
+		}
 	}
 	if !matched {
 		s.rejectedCount.Add(1)
@@ -1047,6 +1133,120 @@ func classifyParamCanaryChannelGo(paramName string) string {
 	}
 }
 
+func extractCanaryEndpointHeadersGo(ep ActiveDastEndpointInput) (map[string]string, []string) {
+	baseHdrs := make(map[string]string)
+	var egressHdrs []string
+	seen := make(map[string]bool)
+	isForbidden := func(hl string) bool {
+		switch hl {
+		case "authorization", "cookie", "host", "content-type", "content-length", "proxy-authorization":
+			return true
+		default:
+			return false
+		}
+	}
+	registerRaw := func(raw string) {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || strings.ContainsAny(trimmed, "\r\n") {
+			return
+		}
+		hName := trimmed
+		hVal := ""
+		hasExplicitVal := false
+		if k, v, hasCol := strings.Cut(trimmed, ":"); hasCol {
+			hName = strings.TrimSpace(k)
+			hVal = strings.TrimSpace(v)
+			hasExplicitVal = true
+		}
+		if len(hName) < 3 || len(hName) > 64 || strings.ContainsAny(hName, " \t:") {
+			return
+		}
+		hl := strings.ToLower(hName)
+		if isForbidden(hl) || seen[hl] {
+			return
+		}
+		seen[hl] = true
+		if !hasExplicitVal || hVal == "" {
+			if isSchemaIdentifierFieldGo(hName) {
+				hVal = "1"
+			} else {
+				hVal = "deadhand_diag"
+			}
+		}
+		baseHdrs[hName] = hVal
+		if isCandidateEgressParamGo(hName) && len(egressHdrs) < 6 {
+			egressHdrs = append(egressHdrs, hName)
+		}
+	}
+	for _, h := range ep.CustomHeaders {
+		registerRaw(h)
+	}
+	for _, rt := range ep.RiskTags {
+		if len(rt) > 4 && strings.EqualFold(rt[:4], "hdr:") {
+			registerRaw(rt[4:])
+		}
+	}
+	if len(baseHdrs) == 0 {
+		return nil, egressHdrs
+	}
+	return baseHdrs, egressHdrs
+}
+
+func assignCanaryJsonFieldGo(root map[string]any, fieldPath string, val any) {
+	f := strings.TrimSpace(fieldPath)
+	if f == "" {
+		return
+	}
+	segs := strings.Split(f, ".")
+	if len(segs) == 1 || len(segs) > 4 {
+		root[f] = val
+		return
+	}
+	cur := root
+	for i := 0; i < len(segs)-1; i++ {
+		k := strings.TrimSpace(segs[i])
+		if k == "" {
+			root[f] = val
+			return
+		}
+		nxt, ok := cur[k].(map[string]any)
+		if !ok {
+			nxt = make(map[string]any)
+			cur[k] = nxt
+		}
+		cur = nxt
+	}
+	leaf := strings.TrimSpace(segs[len(segs)-1])
+	if leaf == "" {
+		root[f] = val
+		return
+	}
+	cur[leaf] = val
+}
+
+func buildCanaryJsonPayloadGo(allFields []string, targetField string, probeVal string) ([]byte, bool) {
+	obj := make(map[string]any, len(allFields)+1)
+	for _, rawF := range allFields {
+		fn := strings.TrimSpace(rawF)
+		if fn == "" {
+			continue
+		}
+		defVal := "deadhand_diag"
+		if isSchemaIdentifierFieldGo(fn) {
+			defVal = "1"
+		}
+		assignCanaryJsonFieldGo(obj, fn, defVal)
+	}
+	if strings.TrimSpace(targetField) != "" {
+		assignCanaryJsonFieldGo(obj, targetField, probeVal)
+	}
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return nil, false
+	}
+	return raw, true
+}
+
 func VerifyEgressCanaryPostureGo(req EgressCanaryVerifyReqGo) EgressCanaryVerifyReportGo {
 	prevGC := debug.SetGCPercent(50)
 	defer func() {
@@ -1204,11 +1404,21 @@ func VerifyEgressCanaryPostureGo(req EgressCanaryVerifyReqGo) EgressCanaryVerify
 		if pErr != nil || baseU.Scheme == "" || baseU.Host == "" {
 			continue
 		}
+		svcAsset := baseU.String()
+		if origSvc := canonicalOriginKeyGo(baseU); origSvc != "" {
+			if baseU.Path != "" && baseU.Path != "/" {
+				svcAsset = origSvc + baseU.Path
+			} else {
+				svcAsset = origSvc
+			}
+		}
 		var hdrProbe map[string]string
 		if hdrTok, hErr := sess.MintTokenGo(EgressCanaryMintReqGo{
-			Asset:   baseU.String(),
-			CheckID: "hdrref",
-			Param:   "Header:Referer",
+			Asset:    svcAsset,
+			CheckID:  "hdrref",
+			Method:   "GET",
+			Delivery: "header",
+			Param:    "Header:Referer",
 		}); hErr == nil {
 			mintedCnt++
 			hdrProbe = map[string]string{"Referer": hdrTok.HTTPURL}
@@ -1247,7 +1457,12 @@ func VerifyEgressCanaryPostureGo(req EgressCanaryVerifyReqGo) EgressCanaryVerify
 		if err != nil || uParsed.Scheme == "" || uParsed.Host == "" {
 			continue
 		}
-		baseClean := uParsed.Scheme + "://" + uParsed.Host + uParsed.Path
+		origClean := canonicalOriginKeyGo(uParsed)
+		if origClean == "" {
+			origClean = uParsed.Scheme + "://" + uParsed.Host
+		}
+		baseClean := origClean + uParsed.Path
+		origQuery := uParsed.Query()
 		paramSet := make(map[string]bool)
 		var params []string
 		for _, pn := range ep.Params {
@@ -1257,10 +1472,66 @@ func VerifyEgressCanaryPostureGo(req EgressCanaryVerifyReqGo) EgressCanaryVerify
 				params = append(params, pt)
 			}
 		}
-		for qk := range uParsed.Query() {
+		for qk := range origQuery {
 			if qk != "" && !paramSet[qk] {
 				paramSet[qk] = true
 				params = append(params, qk)
+			}
+		}
+
+		baseHdrs, egressHdrs := extractCanaryEndpointHeadersGo(ep)
+		isBodyMethod := ep.Method == "POST" || ep.Method == "PUT" || ep.Method == "PATCH"
+		jsonFieldSet := make(map[string]bool)
+		var jsonFields []string
+		for _, bf := range ep.BodyFields {
+			bt := strings.TrimSpace(bf)
+			if bt != "" && !jsonFieldSet[bt] && len(jsonFields) < 12 {
+				jsonFieldSet[bt] = true
+				jsonFields = append(jsonFields, bt)
+			}
+		}
+		if isBodyMethod && len(jsonFields) == 0 {
+			for _, pn := range ep.Params {
+				pt := strings.TrimSpace(pn)
+				if pt != "" && origQuery.Get(pt) == "" && !jsonFieldSet[pt] && len(jsonFields) < 12 {
+					jsonFieldSet[pt] = true
+					jsonFields = append(jsonFields, pt)
+				}
+			}
+		}
+
+		mintProbeForName := func(paramLabel, rawName, reqMethod, delivery string) (string, bool) {
+			chanKind := classifyParamCanaryChannelGo(rawName)
+			checkTag := "urlfetch"
+			if chanKind == "dns" {
+				checkTag = "dnscheck"
+			} else if chanKind == "tls_sni" {
+				checkTag = "tlssni"
+			}
+			minted, mErr := sess.MintTokenGo(EgressCanaryMintReqGo{
+				Asset:    baseClean,
+				CheckID:  checkTag,
+				Method:   reqMethod,
+				Delivery: delivery,
+				Param:    paramLabel,
+			})
+			if mErr != nil {
+				return "", false
+			}
+			mintedCnt++
+			if chanKind == "dns" {
+				return minted.DNSURI, true
+			}
+			if chanKind == "tls_sni" {
+				return minted.TLSSNIURL, true
+			}
+			return minted.HTTPURL, true
+		}
+
+		defBody := []byte(`{}`)
+		if len(jsonFields) > 0 {
+			if jb, okJ := buildCanaryJsonPayloadGo(jsonFields, "", ""); okJ {
+				defBody = jb
 			}
 		}
 
@@ -1269,42 +1540,83 @@ func VerifyEgressCanaryPostureGo(req EgressCanaryVerifyReqGo) EgressCanaryVerify
 			if !isCandidateEgressParamGo(pn) {
 				continue
 			}
-			chanKind := classifyParamCanaryChannelGo(pn)
-			checkTag := "urlfetch"
-			if chanKind == "dns" {
-				checkTag = "dnscheck"
-			} else if chanKind == "tls_sni" {
-				checkTag = "tlssni"
-			}
-			minted, mErr := sess.MintTokenGo(EgressCanaryMintReqGo{
-				Asset:   baseClean,
-				CheckID: checkTag,
-				Param:   pn,
-			})
-			if mErr != nil {
+			if isBodyMethod && jsonFieldSet[pn] && origQuery.Get(pn) == "" {
 				continue
 			}
-			mintedCnt++
-			probeVal := minted.HTTPURL
-			if chanKind == "dns" {
-				probeVal = minted.DNSURI
-			} else if chanKind == "tls_sni" {
-				probeVal = minted.TLSSNIURL
+			qMethod := "GET"
+			if isBodyMethod {
+				qMethod = ep.Method
+			}
+			probeVal, okM := mintProbeForName(pn, pn, qMethod, "query")
+			if !okM {
+				continue
 			}
 			qCopy := uParsed.Query()
 			qCopy.Set(pn, probeVal)
 			uProbe := *uParsed
 			uProbe.RawQuery = qCopy.Encode()
-			_, _ = doSafeReq("GET", uProbe.String(), "", nil, nil)
+			if isBodyMethod {
+				_, _ = doSafeReq(qMethod, uProbe.String(), "application/json", defBody, baseHdrs)
+			} else {
+				_, _ = doSafeReq("GET", uProbe.String(), "", nil, baseHdrs)
+			}
+			epProbed = true
+		}
+
+		if len(jsonFields) > 0 {
+			jsonMethod := ep.Method
+			if !isBodyMethod {
+				jsonMethod = "POST"
+			}
+			for _, bf := range jsonFields {
+				if !isCandidateEgressParamGo(bf) {
+					continue
+				}
+				probeVal, okM := mintProbeForName(bf, bf, jsonMethod, "json")
+				if !okM {
+					continue
+				}
+				if jsonBytes, okJ := buildCanaryJsonPayloadGo(jsonFields, bf, probeVal); okJ {
+					_, _ = doSafeReq(jsonMethod, uParsed.String(), "application/json", jsonBytes, baseHdrs)
+					epProbed = true
+				}
+			}
+		}
+
+		for _, hn := range egressHdrs {
+			hMethod := "GET"
+			if isBodyMethod {
+				hMethod = ep.Method
+			}
+			probeVal, okM := mintProbeForName("Header:"+hn, hn, hMethod, "header")
+			if !okM {
+				continue
+			}
+			hdrProbe := make(map[string]string, len(baseHdrs)+1)
+			for k, v := range baseHdrs {
+				hdrProbe[k] = v
+			}
+			hdrProbe[hn] = probeVal
+			if isBodyMethod {
+				_, _ = doSafeReq(ep.Method, uParsed.String(), "application/json", defBody, hdrProbe)
+			} else {
+				_, _ = doSafeReq("GET", uParsed.String(), "", nil, hdrProbe)
+			}
 			epProbed = true
 		}
 
 		lowPath := strings.ToLower(uParsed.Path)
 		if strings.Contains(lowPath, "/xml") || strings.Contains(lowPath, "/schema") || strings.Contains(lowPath, "/soap") {
+			mthXml := ep.Method
+			if mthXml != "POST" && mthXml != "PUT" {
+				mthXml = "POST"
+			}
 			mintedXml, mErr := sess.MintTokenGo(EgressCanaryMintReqGo{
-				Asset:   baseClean,
-				CheckID: "xmlschema",
-				Param:   "xsi:noNamespaceSchemaLocation",
+				Asset:    baseClean,
+				CheckID:  "xmlschema",
+				Method:   mthXml,
+				Delivery: "xml",
+				Param:    "xsi:noNamespaceSchemaLocation",
 			})
 			if mErr == nil {
 				mintedCnt++
@@ -1312,11 +1624,7 @@ func VerifyEgressCanaryPostureGo(req EgressCanaryVerifyReqGo) EgressCanaryVerify
 				xmlDoc := `<?xml version="1.0" encoding="UTF-8"?>` +
 					`<dhPostureCheck xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" ` +
 					fmt.Sprintf(`xsi:noNamespaceSchemaLocation="%s"><status>ping</status></dhPostureCheck>`, schemaURL)
-				mthXml := ep.Method
-				if mthXml != "POST" && mthXml != "PUT" {
-					mthXml = "POST"
-				}
-				_, _ = doSafeReq(mthXml, baseClean, "application/xml; charset=utf-8", []byte(xmlDoc), nil)
+				_, _ = doSafeReq(mthXml, baseClean, "application/xml; charset=utf-8", []byte(xmlDoc), baseHdrs)
 				epProbed = true
 			}
 		}
@@ -1365,9 +1673,13 @@ func VerifyEgressCanaryPostureGo(req EgressCanaryVerifyReqGo) EgressCanaryVerify
 				QoD:         98,
 			})
 		} else {
+			titleLabel := strings.ToUpper(ev.Protocol)
+			if strings.TrimSpace(ev.Param) != "" {
+				titleLabel = fmt.Sprintf("%s, %s", titleLabel, strings.TrimSpace(ev.Param))
+			}
 			findings = append(findings, ActiveDastFinding{
 				Agent:    "DEADHAND-Canary",
-				Title:    fmt.Sprintf("Confirmed Outbound URL Fetch Discrepancy via Local Canary (%s)", strings.ToUpper(ev.Protocol)),
+				Title:    fmt.Sprintf("Confirmed Outbound URL Fetch Discrepancy via Local Canary (%s)", titleLabel),
 				Category: "Outbound Egress Posture (Canary Verified)",
 				Severity: "High",
 				CVSS:     8.6,
@@ -1376,8 +1688,24 @@ func VerifyEgressCanaryPostureGo(req EgressCanaryVerifyReqGo) EgressCanaryVerify
 				OWASP:    "A10:2021 - Server-Side Request Forgery (SSRF)",
 				Asset:    ev.Asset,
 				Evidence: fmt.Sprintf(
-					"Protocol=%s | Param=%s | VerifiedHMACToken=%s | Observed=%s | Remote=%s",
-					ev.Protocol, ev.Param, ev.Token, ev.ObservedTarget, ev.RemoteAddr,
+					"Protocol=%s | Method=%s | Delivery=%s | Param=%s | VerifiedHMACToken=%s | Observed=%s | Remote=%s",
+					ev.Protocol,
+					func() string {
+						if ev.Method != "" {
+							return ev.Method
+						}
+						return "GET"
+					}(),
+					func() string {
+						if ev.Delivery != "" {
+							return ev.Delivery
+						}
+						if strings.HasPrefix(ev.Param, "Header:") {
+							return "header"
+						}
+						return "query"
+					}(),
+					ev.Param, ev.Token, ev.ObservedTarget, ev.RemoteAddr,
 				),
 				RootCause: "Endpoint initiated an unrestricted outbound network connection to a caller-supplied URI confirmed via HMAC-SHA256 loopback telemetry.",
 				Remediation: "Enforce a strict outbound hostname allowlist and block loopback, RFC 1918, link-local, and cloud metadata IP ranges in the HTTP/DNS dialer.",

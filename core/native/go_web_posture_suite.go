@@ -84,14 +84,12 @@ func (e *webPostureBatchEngine) runWebSuiteChecksForTargetGo(
 	}
 
 	e.auditStaticSuffixCacheGo(baseURL)
-	e.auditUnkeyedCacheDiscrepancyGo(baseURL)
 	e.auditVcsMetadataGo(baseURL)
 	if !tgt.SkipArchive {
 		e.auditArchiveRangeHeadersGo(tgt, baseURL)
 	}
 	e.auditDiscoveredSensitiveEndpointsGo(tgt, baseURL)
-	e.auditProxyNormalizationGo(tgt, baseURL, stRoot, bRoot)
-	e.auditDeepOidcAndJwksPostureBatchGo(tgt, baseURL, hd)
+	e.auditDeepOidcAndJwksPostureBatchGo(tgt, baseURL, stRoot, bRoot, hd)
 	e.auditGraphqlAndSchemasGo(tgt, baseURL, hd)
 	e.runCorsChecksForTargetGo(baseURL, hd)
 	e.runExtendedWebSuiteChecksGo(tgt, baseURL, stRoot, hdrRoot, bRoot, hd)

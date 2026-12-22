@@ -1206,11 +1206,21 @@ class DeadHandVulnAuditor:
             if not u_s:
                 continue
             p_l, b_f, c_h, r_t = self._unpack_endpoint_schema_meta(ep)
+            m_up = str(ep.get("method") or "GET").upper()
+            u_clean = u_s.replace("{param}", "1")
+            if m_up in ("POST", "PUT", "PATCH") or "JS_AST_DTO" in r_t:
+                q_keys = list(dict.fromkeys(urllib.parse.parse_qs(urllib.parse.urlsplit(u_clean).query, keep_blank_values=True).keys()))
+                q_set = set(q_keys)
+                q_params = [str(x) for x in q_keys[:12]]
+                body_f = [str(x) for x in b_f if str(x) not in q_set][:12]
+            else:
+                q_params = [str(x) for x in p_l[:12]]
+                body_f = []
             ep_items.append({
-                "url": u_s.replace("{param}", "1"),
-                "method": str(ep.get("method") or "GET").upper(),
-                "params": [str(x) for x in p_l[:8]],
-                "body_fields": [str(x) for x in b_f[:8]],
+                "url": u_clean,
+                "method": m_up,
+                "params": q_params,
+                "body_fields": body_f,
                 "custom_headers": c_h,
                 "risk_tags": r_t[:16],
             })
@@ -1227,7 +1237,25 @@ class DeadHandVulnAuditor:
             self._store_native_dast_findings(project_id, rep["findings"], log_fn)
 
     def _audit_proxy_and_oidc_parity(self, project_id: int, http_svcs: list[dict], endpoints: list[dict], log_fn) -> None:
+        from agents.active_web_auditor import _get_session_cache_lock, canonicalize_web_origin_url
         from core.native_bridge import fast_go_audit_proxy_oidc_parity
+
+        def _orig_key(raw_u: str) -> str:
+            return canonicalize_web_origin_url(raw_u, keep_subpath=False)
+
+        def _clean_path(raw_u: str) -> str:
+            try:
+                p = (urllib.parse.urlsplit(str(raw_u or "").strip()).path or "").strip("/")
+            except Exception:
+                return "/"
+            return f"/{p}" if p else "/"
+
+        canon_base_paths = {
+            "/internal", "/admin", "/api/admin", "/actuator",
+            "/metrics", "/console", "/debug", "/swagger-ui.html",
+        }
+        realm_rx = re.compile(r"(?i)/realms/[a-z0-9_\-]+")
+
         svc_urls = [
             str(s.get("url") or "").strip()
             for s in (http_svcs or [])[:12]
@@ -1244,14 +1272,143 @@ class DeadHandVulnAuditor:
             })
         if not svc_urls and not ep_items:
             return
+
+        covered_origins: set[str] = set()
+        cache_done_origins: set[str] = set()
+        jwt_covered_origins: set[str] = set()
+        covered_paths: dict[str, set[str]] = {}
+
+        cand_origins = {_orig_key(u) for u in svc_urls} | {_orig_key(e["url"]) for e in ep_items}
+        cand_origins.discard("")
+        raw_cache = getattr(self.session, "_web_posture_cache", None)
+        sess_lk = _get_session_cache_lock(self.session)
+        if isinstance(raw_cache, dict):
+            with sess_lk:
+                for (k_pid, k_url), hd in list(raw_cache.items()):
+                    if int(k_pid) != int(project_id):
+                        continue
+                    orig = _orig_key(str(k_url))
+                    if orig not in cand_origins:
+                        continue
+                    if isinstance(hd, dict) and not hd.get("_failed"):
+                        done_list = hd.get("checks_completed") or []
+                        if isinstance(done_list, list):
+                            if "web_suite" in done_list or "proxy_oidc_parity" in done_list:
+                                covered_origins.add(orig)
+                                covered_paths.setdefault(orig, set()).update(canon_base_paths)
+                            if "cache" in done_list:
+                                cache_done_origins.add(orig)
+                            if "proxy_oidc_jwt" in done_list:
+                                jwt_covered_origins.add(orig)
+
+        bundle_cur = (self.db.get_project_bundle(project_id) if hasattr(self.db, "get_project_bundle") else None) or {}
+        for tl_row in (bundle_cur.get("task_logs") or []):
+            if str(tl_row.get("status") or "") != "COMPLETED":
+                continue
+            tool_n = str(tl_row.get("tool") or "")
+            cmd_s = str(tl_row.get("command") or "").strip()
+            if tool_n == "active_web_suite" and cmd_s.startswith("active_web_suite "):
+                o_tl = _orig_key(cmd_s[len("active_web_suite "):].strip())
+                if o_tl:
+                    covered_origins.add(o_tl)
+                    covered_paths.setdefault(o_tl, set()).update(canon_base_paths)
+            elif tool_n == "proxy_oidc_parity" and cmd_s.startswith("proxy_oidc_parity "):
+                o_tl = _orig_key(cmd_s[len("proxy_oidc_parity "):].strip())
+                if o_tl:
+                    covered_origins.add(o_tl)
+                    p_set = covered_paths.setdefault(o_tl, set())
+                    p_set.update(canon_base_paths)
+                    try:
+                        meta_o = json.loads(str(tl_row.get("summary") or "{}"))
+                    except Exception:
+                        meta_o = {}
+                    if isinstance(meta_o, dict):
+                        if meta_o.get("jwt") is True:
+                            jwt_covered_origins.add(o_tl)
+                        for kp in (meta_o.get("paths") or []):
+                            if isinstance(kp, str) and kp.startswith("/"):
+                                p_set.add(kp)
+
         ctx_base = self._build_native_dast_context(project_id)
-        rep = fast_go_audit_proxy_oidc_parity({
-            **ctx_base,
-            "http_services": svc_urls,
-            "endpoints": ep_items,
-        })
-        if isinstance(rep, dict) and rep.get("findings"):
-            self._store_native_dast_findings(project_id, rep["findings"], log_fn)
+        auth_val = next(
+            (str(v).strip() for k, v in (ctx_base.get("auth_headers") or {}).items() if str(k).lower() == "authorization"),
+            "",
+        )
+        raw_jwt = auth_val[7:].strip() if auth_val.lower().startswith("bearer ") else ""
+        has_bearer_jwt = raw_jwt.count(".") == 2
+
+        def _record_parity_completion(origins_done: set[str], eps_used: list[dict], jwt_ran: bool) -> None:
+            for o_done in sorted(origins_done):
+                if not o_done:
+                    continue
+                p_set = covered_paths.setdefault(o_done, set())
+                p_set.update(canon_base_paths)
+                for e_u in eps_used:
+                    if _orig_key(e_u["url"]) == o_done:
+                        cp_s = _clean_path(e_u["url"])
+                        if cp_s != "/":
+                            p_set.add(cp_s)
+                eff_jwt = jwt_ran or (o_done in jwt_covered_origins)
+                if isinstance(raw_cache, dict):
+                    with sess_lk:
+                        cur_hd = dict(raw_cache.get((int(project_id), o_done)) or {})
+                        cur_done = list(cur_hd.get("checks_completed") or [])
+                        for mk in ("web_suite", "proxy_oidc_parity"):
+                            if mk not in cur_done and (mk == "proxy_oidc_parity" or "web_suite" in cur_done):
+                                cur_done.append(mk)
+                        if eff_jwt and "proxy_oidc_jwt" not in cur_done:
+                            cur_done.append("proxy_oidc_jwt")
+                        cur_hd["checks_completed"] = cur_done
+                        raw_cache[(int(project_id), o_done)] = cur_hd
+                if hasattr(self.db, "log_task"):
+                    extra_p = sorted(p for p in p_set if p not in canon_base_paths)[:24]
+                    self.db.log_task(
+                        project_id, "DEADHAND-Protocol", "proxy_oidc_parity", "COMPLETED",
+                        f"proxy_oidc_parity {o_done}",
+                        json.dumps({"jwt": bool(eff_jwt), "paths": extra_p}),
+                    )
+
+        unseen_svcs = [u for u in svc_urls if _orig_key(u) and _orig_key(u) not in covered_origins]
+        unseen_eps = [e for e in ep_items if _orig_key(e["url"]) and _orig_key(e["url"]) not in covered_origins]
+        if unseen_svcs or unseen_eps:
+            unseen_origs = {_orig_key(u) for u in unseen_svcs} | {_orig_key(e["url"]) for e in unseen_eps}
+            skip_cache_unseen = bool(unseen_origs) and unseen_origs.issubset(cache_done_origins)
+            rep = fast_go_audit_proxy_oidc_parity({
+                **ctx_base,
+                "skip_unkeyed_cache": skip_cache_unseen,
+                "http_services": unseen_svcs,
+                "endpoints": unseen_eps,
+            })
+            if isinstance(rep, dict) and rep.get("ok"):
+                if rep.get("findings"):
+                    self._store_native_dast_findings(project_id, rep["findings"], log_fn)
+                _record_parity_completion(unseen_origs, unseen_eps, has_bearer_jwt)
+
+        for cov_orig in sorted(cand_origins & covered_origins):
+            known_p = covered_paths.setdefault(cov_orig, set(canon_base_paths))
+            orig_eps = [e for e in ep_items if _orig_key(e["url"]) == cov_orig]
+            delta_eps = [e for e in orig_eps if _clean_path(e["url"]) != "/" and _clean_path(e["url"]) not in known_p]
+            has_new_realm = any(bool(realm_rx.search(e["url"])) for e in delta_eps)
+            need_jwt = has_bearer_jwt and (cov_orig not in jwt_covered_origins)
+            if not delta_eps and not need_jwt:
+                continue
+            delta_ctx = dict(ctx_base)
+            if not need_jwt:
+                delta_ctx["auth_headers"] = {}
+                delta_ctx["bearer_token"] = ""
+            rep_delta = fast_go_audit_proxy_oidc_parity({
+                **delta_ctx,
+                "oidc_jwt_only": bool(need_jwt and not delta_eps and not has_new_realm),
+                "skip_unkeyed_cache": True,
+                "skip_oidc_discovery": not has_new_realm,
+                "candidate_paths_only": True,
+                "http_services": [cov_orig] if (need_jwt and not delta_eps) else [],
+                "endpoints": delta_eps if delta_eps else (orig_eps if need_jwt else []),
+            })
+            if isinstance(rep_delta, dict) and rep_delta.get("ok"):
+                if rep_delta.get("findings"):
+                    self._store_native_dast_findings(project_id, rep_delta["findings"], log_fn)
+                _record_parity_completion({cov_orig}, delta_eps or orig_eps, has_bearer_jwt)
 
     @staticmethod
     def _parse_tech_stack_items(raw_ts: Any) -> list[str]:
@@ -1351,7 +1508,7 @@ class DeadHandVulnAuditor:
                     seen_h.add(hn.lower())
                     cust_hdrs.append(hn)
         m_up = str(ep.get("method") or "GET").upper()
-        body_fields = p_list[:10] if ("JS_AST_DTO" in r_tags or m_up in ("POST", "PUT", "PATCH")) else []
+        body_fields = p_list[:12] if ("JS_AST_DTO" in r_tags or m_up in ("POST", "PUT", "PATCH")) else []
         return p_list, body_fields, cust_hdrs[:6], r_tags
 
     def _audit_safe_differential_verifiers(self, project_id: int, endpoints: list[dict], log_fn):

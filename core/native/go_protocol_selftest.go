@@ -31,6 +31,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -4008,6 +4009,34 @@ func runEgressCanaryHmacHttpDnsSniWireCheckGo() (bool, string) {
 			_, _ = w.Write([]byte(`{"queued":true}`))
 			return
 		}
+		if r.URL.Path == "/api/v1/json-webhook" && r.Method == "POST" {
+			if r.Header.Get("X-Tenant-ID") != "1" || !strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+				w.WriteHeader(400)
+				return
+			}
+			var payload map[string]any
+			if json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&payload) == nil {
+				if u, _ := payload["webhook_url"].(string); strings.HasPrefix(u, "http://127.0.0.1:") {
+					if pu, err := url.Parse(u); err == nil {
+						encCb := strings.ReplaceAll(u, ".", "%2E")
+						encCb = strings.ReplaceAll(encCb, "/", "%2F")
+						encCb = strings.ReplaceAll(encCb, ":", "%3A")
+						var padQ strings.Builder
+						for k := 1; k <= 20; k++ {
+							fmt.Fprintf(&padQ, "p%02d=v%02d&", k, k)
+						}
+						hopURL := fmt.Sprintf("http://%s/hop?%sdest=%s", pu.Host, padQ.String(), encCb)
+						go func(cb string) {
+							if rr, ee := hCli.Get(cb); ee == nil {
+								_ = rr.Body.Close()
+							}
+						}(hopURL)
+					}
+				}
+			}
+			_, _ = w.Write([]byte(`{"dispatched":true}`))
+			return
+		}
 		if r.URL.Path == "/xml/validate" {
 			rawB, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
 			s := string(rawB)
@@ -4030,12 +4059,20 @@ func runEgressCanaryHmacHttpDnsSniWireCheckGo() (bool, string) {
 	repVuln := VerifyEgressCanaryPostureGo(EgressCanaryVerifyReqGo{
 		ListenSpec:   "127.0.0.1:0,0,0",
 		HttpServices: []string{vulnSrv.URL},
-		WaitAfterMs:  220,
+		Endpoints: []ActiveDastEndpointInput{
+			{
+				URL:           vulnSrv.URL + "/api/v1/json-webhook",
+				Method:        "POST",
+				BodyFields:    []string{"tenant_id", "webhook_url"},
+				CustomHeaders: []string{"X-Tenant-ID"},
+			},
+		},
+		WaitAfterMs: 240,
 	})
-	if !repVuln.OK || len(repVuln.Findings) != 2 {
-		return false, fmt.Sprintf("expected 2 canary findings (CWE-918 + CWE-611), got %+v", repVuln)
+	if !repVuln.OK || len(repVuln.Findings) != 3 {
+		return false, fmt.Sprintf("expected 3 canary findings (GET + POST JSON %%2E + XML CWE-611), got %+v", repVuln)
 	}
-	return true, "Hmac96_HTTP204+DNS_UDP_TCP_NXDOMAIN+TLS_SNI+TTL_Tamper_Reject+KeyZeroize+5Decoy0FP+ProxyFailClosed OK"
+	return true, "Hmac96_HTTP204_PctEnc128+JsonBodyCustomHdr+DNS_UDP_TCP+TLS_SNI+KeyZeroize+5Decoy0FP+ProxyFailClosed OK"
 }
 
 func runProxyRoutingParityAndDeepOidcJwksWireCheckGo() (bool, string) {
@@ -4049,6 +4086,7 @@ func runProxyRoutingParityAndDeepOidcJwksWireCheckGo() (bool, string) {
 
 	var srvURL string
 	var targetHits int
+	var missingNoStoreOnCacheProbe atomic.Bool
 	vulnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		targetHits++
 		rawP := r.URL.EscapedPath()
@@ -4082,11 +4120,20 @@ func runProxyRoutingParityAndDeepOidcJwksWireCheckGo() (bool, string) {
 			w.WriteHeader(200)
 			_, _ = w.Write([]byte(`{"service":"internal-control-plane","workers":12,"sync":true}`))
 		case "/":
-			xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+			rawXfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+			rawXfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Prefix"))
+			if rawXfh != "" || rawXfp != "" {
+				cc := strings.ToLower(r.Header.Get("Cache-Control"))
+				pr := strings.ToLower(r.Header.Get("Pragma"))
+				if !strings.Contains(cc, "no-store") || !strings.Contains(cc, "private") || !strings.Contains(pr, "no-cache") {
+					missingNoStoreOnCacheProbe.Store(true)
+				}
+			}
+			xfh := rawXfh
 			if xfh == "" {
 				xfh = "portal.local"
 			}
-			xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Prefix"))
+			xfp := rawXfp
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "public, max-age=60")
 			w.Header().Set("X-Cache", "MISS")
@@ -4188,11 +4235,17 @@ func runProxyRoutingParityAndDeepOidcJwksWireCheckGo() (bool, string) {
 	if !rep.OK || rep.OIDCDocsAudited < 1 || rep.JWKSKeysAudited < 3 {
 		return false, fmt.Sprintf("unexpected parity report stats: %+v", rep)
 	}
+	if missingNoStoreOnCacheProbe.Load() {
+		return false, "unkeyed cache discrepancy probe omitted Cache-Control: no-store, private / Pragma: no-cache"
+	}
 	cweCounts := make(map[string]int)
 	for _, f := range rep.Findings {
 		cweCounts[f.CWE]++
 		if strings.Contains(f.Evidence, secretD[:16]) {
 			return false, "private JWK 'd' secret value leaked into finding evidence"
+		}
+		if f.CWE == "CWE-525" && f.Asset != srvURL {
+			return false, fmt.Sprintf("expected canonical CWE-525 asset %s without trailing slash, got %s", srvURL, f.Asset)
 		}
 	}
 	for _, reqCwe := range []string{"CWE-436", "CWE-525", "CWE-522", "CWE-295", "CWE-601", "CWE-326", "CWE-347"} {

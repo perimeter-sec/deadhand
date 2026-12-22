@@ -1438,13 +1438,21 @@ class DeadHandReconEngine:
         )
         from agents import recon_stage36_native
 
+        from agents.active_web_auditor import canonicalize_web_origin_url
+
         if not is_native_eligible_session(self.session) or get_go_indexer_bin() is None:
             return
-        norm_u = str(base_url or "").rstrip("/")
+        raw_trim_u = str(base_url or "").rstrip("/")
+        norm_u = canonicalize_web_origin_url(base_url, keep_subpath=True)
+        orig_u = canonicalize_web_origin_url(base_url, keep_subpath=False)
         if not norm_u:
             return
         with self._cache_lock:
-            if (project_id, norm_u) in self._web_posture_cache:
+            if (
+                (project_id, norm_u) in self._web_posture_cache
+                or (orig_u and (project_id, orig_u) in self._web_posture_cache)
+                or (raw_trim_u and (project_id, raw_trim_u) in self._web_posture_cache)
+            ):
                 return
         js_cdir = get_project_js_cache_dir(project_id)
         b_cur = self.db.get_project_bundle(project_id)
@@ -1554,12 +1562,20 @@ class DeadHandReconEngine:
         )
         if int(rep.get("abi") or 0) != 1000:
             with self._cache_lock:
-                self._web_posture_cache[(project_id, norm_u)] = {"_failed": True, "checks_completed": []}
+                fail_hd = {"_failed": True, "checks_completed": []}
+                self._web_posture_cache[(project_id, norm_u)] = fail_hd
+                if orig_u and orig_u != norm_u:
+                    self._web_posture_cache[(project_id, orig_u)] = fail_hd
             return
         persist_go_web_posture_report(self.db, project_id, rep)
-        hd = (rep.get("host_results") or {}).get(norm_u) or {"checks_completed": ["web_suite"]}
+        hr_map = rep.get("host_results") or {}
+        hd = hr_map.get(norm_u) or (hr_map.get(orig_u) if orig_u else None) or hr_map.get(raw_trim_u) or {"checks_completed": ["web_suite"]}
         with self._cache_lock:
             self._web_posture_cache[(project_id, norm_u)] = hd
+            if orig_u and orig_u != norm_u:
+                self._web_posture_cache[(project_id, orig_u)] = hd
+            if raw_trim_u and raw_trim_u not in (norm_u, orig_u):
+                self._web_posture_cache[(project_id, raw_trim_u)] = hd
             if need_apex_dns:
                 self._web_posture_cache[(project_id, f"apex:{apex_domain.lower()}")] = hd
 
