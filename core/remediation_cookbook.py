@@ -217,13 +217,22 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
         q_url = shlex.quote(asset)
         cwe_u = str(finding.get("cwe") or "").strip().upper()
         if cwe_u == "CWE-525" or "cache-key discrepancy" in title or "cache key" in cat:
+            if "static suffix" in title:
+                return f"curl -isk --max-time 8 -H 'Cache-Control: no-store' -- {q_url}"
             sep_c = "&" if "?" in asset else "?"
             q_cb = shlex.quote(f"{asset}{sep_c}_spck=diag1")
+            if "x-forwarded-prefix" in title:
+                hdr_c = "X-Forwarded-Prefix: /dh-pfx-diag"
+            elif "x-forwarded-scheme" in title:
+                hdr_c = "X-Forwarded-Scheme: http"
+            elif "vary: origin" in title:
+                hdr_c = "Origin: https://vary-check.deadhand.invalid"
+            else:
+                hdr_c = "X-Forwarded-Host: sp-ck-diag.invalid"
             return (
                 "curl -isk --max-time 8 "
                 "-H 'Cache-Control: no-store, no-cache, max-age=0, private' "
-                "-H 'X-Forwarded-Host: sp-ck-diag.invalid' "
-                f"-- {q_cb}"
+                f"-H {shlex.quote(hdr_c)} -- {q_cb}"
             )
         if "mcp" in title and "tool server" in title:
             return (
@@ -291,10 +300,20 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             return (
                 f"curl -i -s -k -m 8 -H 'Authorization: Bearer <LOW_PRIV_TOKEN>' -- {q_url}"
             )
-        if "oauth2 redirect_uri" in title:
+        if "oauth2 redirect_uri" in title or "unvalidated oauth2 redirect_uri" in title:
             sep = "&" if "?" in asset else "?"
-            q_oa = shlex.quote(f"{asset}{sep}response_type=code&client_id=web&redirect_uri=https://oauth-diag.deadhand.invalid/cb&state=spdiag1")
+            q_oa = shlex.quote(f"{asset}{sep}response_type=code&client_id=web&redirect_uri=https://oidc-diag.deadhand.invalid/cb&state=dhdiag1")
             return f"curl -i -s -k -m 8 -- {q_oa}"
+        if "proxy routing" in cat or cwe_u == "CWE-436":
+            q_pr = shlex.quote(f"{asset.rstrip('/')};dhp=1?_dh_cb=diag1")
+            return f"curl -isk --max-time 8 --path-as-is -H 'Cache-Control: no-store' -- {q_pr}"
+        if "jose / jwks" in cat or "public jwks" in title or "oauth2 / oidc" in cat or "openid-configuration" in asset:
+            return f"curl -isk --max-time 8 -H 'Accept: application/json' -H 'Cache-Control: no-store' -- {q_url}"
+        if "jwt / jose signature" in cat or "missing jwt cryptographic signature" in title:
+            return (
+                "curl -isk --max-time 8 -H 'Accept: application/json' "
+                f"-H 'Authorization: Bearer <CORRUPTED_SIG_JWT>' -- {q_url}"
+            )
         if "concurrent barrier" in title or str(finding.get("cwe") or "").upper() == "CWE-362":
             return (
                 f"seq 1 6 | xargs -n1 -P6 -I{{}} curl -s -o /dev/null -w '%{{http_code}}\\n' -k -m 8 -X POST "
@@ -697,11 +716,13 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             f"# RHEL/Rocky/Alma: sudo dnf upgrade --security {pkg_n}"
         )
 
-    if cwe == "CWE-525" or "cache-key discrepancy" in title or "vary: origin" in title or "static suffix" in title:
+    if cwe == "CWE-525" or "cache-key discrepancy" in title or "cache key discrepancy" in cat or "vary: origin" in title or "static suffix" in title:
         return (
-            "# Pin Canonical Host & Enforce Explicit Cache-Key Vary / Private Directives:\n"
+            "# Pin Canonical Forwarding Headers at Edge & Enforce Explicit Vary / Private Cache-Control:\n"
             "proxy_set_header Host $host;\n"
             "proxy_set_header X-Forwarded-Host $host;\n"
+            "proxy_set_header X-Forwarded-Prefix \"\";\n"
+            "proxy_set_header X-Forwarded-Scheme $scheme;\n"
             "add_header Vary \"Accept-Encoding, Origin, X-Forwarded-Host\" always;\n"
             "# Dynamic/authenticated routes: add_header Cache-Control \"private, no-store\" always;"
         )
@@ -862,6 +883,31 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "snmp-server group SECOPS v3 priv\n"
             "snmp-server user snmp_poller SECOPS v3 auth sha <STRONG_AUTH_KEY> priv aes 128 <STRONG_PRIV_KEY>"
         )
+    if cwe == "CWE-436" or "proxy routing" in cat or "path-normalization" in title:
+        return (
+            "# Align Edge Proxy & Upstream URI Canonicalization and Enforce AuthZ in Application Router:\n"
+            "merge_slashes on;\n"
+            "proxy_set_header X-Original-URL \"\";\n"
+            "proxy_set_header X-Rewrite-URL \"\";\n"
+            "if ($request_uri ~* \"(\\.\\.|;|%2e|%3b)\") { return 400; }"
+        )
+    if "jose / jwks" in cat or "public jwks" in title:
+        return (
+            "# Export Public-Only JWK Parameters (RSA >= 2048-bit or ES256/EdDSA; Never Serialize 'd'/'p'/'q'/'k'):\n"
+            "PUBLIC_JWK_ALLOW = {'kty', 'kid', 'use', 'alg', 'n', 'e', 'crv', 'x', 'y'}\n"
+            "safe_jwk = {k: v for k, v in jwk_dict.items() if k in PUBLIC_JWK_ALLOW}"
+        )
+    if cwe != "CWE-601" and "redirect_uri" not in title and (
+        "oauth2 / oidc configuration" in cat
+        or "oauth2 / oidc transport" in cat
+        or "pkce s256" in title
+        or "implicit flow" in title
+        or "cleartext http transport" in title
+    ):
+        return (
+            "# Enforce OAuth 2.1 Authorization Code + PKCE S256 Over HTTPS Only (Disable Implicit Token Flow):\n"
+            "OAUTH2_CONFIG = {'response_types_supported': ['code'], 'code_challenge_methods_supported': ['S256'], 'require_https': True}"
+        )
     if cwe in ("CWE-319", "CWE-326", "CWE-327", "CWE-328", "CWE-295", "CWE-522", "CWE-759", "CWE-916") or "tls" in title:
         return (
             "ssl_protocols TLSv1.2 TLSv1.3;\n"
@@ -959,23 +1005,23 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Enforce Enterprise Domain Password & Account Lockout Policy (GPO):\n"
             "Set-ADDefaultDomainPasswordPolicy -Identity <domain> -MinPasswordLength 14 -LockoutThreshold 5 -ComplexityEnabled $true"
         )
-    if cwe in ("CWE-306", "CWE-287") or "unauthenticated" in title or "oidc" in title:
+    if cwe == "CWE-601" or "redirect_uri" in title or "open redirect" in title:
         return (
-            "# Enforce Authentication Middleware & OAuth 2.1 PKCE S256:\n"
-            "@require_authenticated_role('member')\n"
-            "def protected_handler(request): ...\n"
-            "# OIDC: code_challenge_methods_supported = ['S256']"
+            "# Enforce Exact-Match Redirect URI Allowlist:\n"
+            "if redirect_uri not in client.registered_redirect_uris:\n"
+            "    return Response('invalid_redirect_uri', status=400)"
         )
     if cwe in ("CWE-347", "CWE-501", "CWE-613", "CWE-312") or "jwt" in title or "trust boundary" in title:
         return (
             "# Verify JWT with Strict Algorithm Allowlist, Trusted JWKS & Mandatory Expiration:\n"
             "jwt.decode(token, public_key, algorithms=['RS256', 'EdDSA'], options={'require': ['exp', 'iss', 'sub']})"
         )
-    if cwe == "CWE-601" or "redirect_uri" in title or "open redirect" in title:
+    if cwe in ("CWE-306", "CWE-287") or "unauthenticated" in title or "oidc" in title:
         return (
-            "# Enforce Exact-Match Redirect URI Allowlist:\n"
-            "if redirect_uri not in client.registered_redirect_uris:\n"
-            "    return Response('invalid_redirect_uri', status=400)"
+            "# Enforce Authentication Middleware & OAuth 2.1 PKCE S256:\n"
+            "@require_authenticated_role('member')\n"
+            "def protected_handler(request): ...\n"
+            "# OIDC: code_challenge_methods_supported = ['S256']"
         )
     if "iam" in title and cwe == "CWE-269":
         return (

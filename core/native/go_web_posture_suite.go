@@ -91,6 +91,7 @@ func (e *webPostureBatchEngine) runWebSuiteChecksForTargetGo(
 	}
 	e.auditDiscoveredSensitiveEndpointsGo(tgt, baseURL)
 	e.auditProxyNormalizationGo(tgt, baseURL, stRoot, bRoot)
+	e.auditDeepOidcAndJwksPostureBatchGo(tgt, baseURL, hd)
 	e.auditGraphqlAndSchemasGo(tgt, baseURL, hd)
 	e.runCorsChecksForTargetGo(baseURL, hd)
 	e.runExtendedWebSuiteChecksGo(tgt, baseURL, stRoot, hdrRoot, bRoot, hd)

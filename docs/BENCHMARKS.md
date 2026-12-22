@@ -49,6 +49,7 @@ python3 benchmarks/run_owasp_official_benchmark.py
 | **5 Soft-200 Decoy Personas (`SPA`, `Cloudflare 200`, `SSO`, `JSON 404`, `Nginx 200`)** | **`0` FPs** (across `5,858` active checks) | **`0` non-info FPs** |
 | **Live JWT 4-Role BOLA (`OWASP VAmPI` `/books/v1/*`, `Juice Shop` `/rest/basket/*` + 4-Role Org Routes)** | **`4/4` TP (`100%`), `0/6` FP (`0%`)** | Not Supported (`N/A`) |
 | **Air-Gapped Loopback Multi-Protocol Egress Canary (`M-07`: `HTTP` + `DNS UDP/TCP` + `TLS SNI` + `XML Schema`, `0` Cloud Bytes)** | **`4/4` TP (`QoD: 98%`), `0/5` Decoy FP (`31.69 MB` RSS)** | Requires Cloud Interactsh (`N/A` Air-Gapped) |
+| **RFC 3986 Proxy Routing Parity, Unkeyed Cache & Deep OAuth2/OIDC/JWKS/JWT Verifier (`M-08`: `CWE-436/525/522/295/601/326/347`)** | **`9/9` TP (`QoD: 92–99%`), `0/5` Decoy FP (`31.91 MB` RSS)** | Partial Static Templates Only (`0` JWT Sig / Proxy Parity) |
 | **Total Wall-Clock Execution Time** | **`2,267.2 ms`** | `20,570.6 ms` (`9.1x` slower) |
 
 ## 4. Battleground 3 — 216-Case 6-Language Polyglot SAST: Semgrep OSS `v1.104.0` vs DEADHAND `tree-sitter 0.25`

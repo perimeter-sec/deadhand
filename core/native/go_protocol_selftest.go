@@ -3801,6 +3801,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"multi_distro_debian_alas_wolfi_and_rpm_source_lsc", runMultiDistroDebianAlasWolfiAndRpmSourceWireCheckGo},
 		{"osv_8lang_oci_vfs_and_first_epss_v3_btree", runOsv8LangOciVfsAndFirstEpssV3WireCheckGo},
 		{"egress_canary_hmac_http_dns_sni_correlator", runEgressCanaryHmacHttpDnsSniWireCheckGo},
+		{"proxy_routing_parity_and_deep_oidc_jwks_posture", runProxyRoutingParityAndDeepOidcJwksWireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()
@@ -4036,4 +4037,207 @@ func runEgressCanaryHmacHttpDnsSniWireCheckGo() (bool, string) {
 	}
 	return true, "Hmac96_HTTP204+DNS_UDP_TCP_NXDOMAIN+TLS_SNI+TTL_Tamper_Reject+KeyZeroize+5Decoy0FP+ProxyFailClosed OK"
 }
+
+func runProxyRoutingParityAndDeepOidcJwksWireCheckGo() (bool, string) {
+	b64u := func(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
+	sampleJwt := b64u([]byte(`{"alg":"RS256","typ":"JWT","kid":"jwk-crt-1"}`)) + "." +
+		b64u([]byte(`{"sub":"usr-77","role":"auditor"}`)) + "." +
+		b64u([]byte("valid_signature_placeholder_32bytes_xyz"))
+	secretD := b64u(bytes.Repeat([]byte{0x7a}, 128))
+	mod1024 := b64u(append([]byte{0x93}, bytes.Repeat([]byte{0xab}, 127)...))
+	mod2048 := b64u(append([]byte{0xc5}, bytes.Repeat([]byte{0x5d}, 255)...))
+
+	var srvURL string
+	var targetHits int
+	vulnSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		rawP := r.URL.EscapedPath()
+		if rawP == "" {
+			rawP = r.URL.Path
+		}
+		if rawP == "/internal" || rawP == "/internal/" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(403)
+			_, _ = w.Write([]byte(`{"error":"proxy_acl_denied"}`))
+			return
+		}
+		var normSegs []string
+		for _, seg := range strings.Split(r.URL.Path, "/") {
+			base := strings.SplitN(seg, ";", 2)[0]
+			if base == "" || base == "." {
+				continue
+			}
+			if base == ".." {
+				if len(normSegs) > 0 {
+					normSegs = normSegs[:len(normSegs)-1]
+				}
+				continue
+			}
+			normSegs = append(normSegs, base)
+		}
+		normP := "/" + strings.Join(normSegs, "/")
+		switch normP {
+		case "/internal":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"service":"internal-control-plane","workers":12,"sync":true}`))
+		case "/":
+			xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+			if xfh == "" {
+				xfh = "portal.local"
+			}
+			xfp := strings.TrimSpace(r.Header.Get("X-Forwarded-Prefix"))
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Cache-Control", "public, max-age=60")
+			w.Header().Set("X-Cache", "MISS")
+			w.WriteHeader(200)
+			_, _ = fmt.Fprintf(w, `<html><head><title>Portal</title><link rel="canonical" href="https://%s%s/home"></head><body>Home</body></html>`, xfh, xfp)
+		case "/.well-known/openid-configuration":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(200)
+			doc := map[string]any{
+				"issuer":                                "http://idp.corp-internal.example",
+				"authorization_endpoint":                srvURL + "/oauth2/authorize",
+				"token_endpoint":                        "http://idp.corp-internal.example/oauth2/token",
+				"userinfo_endpoint":                     srvURL + "/api/v1/userinfo",
+				"jwks_uri":                              srvURL + "/.well-known/jwks.json",
+				"response_types_supported":              []string{"code", "token", "id_token token"},
+				"code_challenge_methods_supported":      []string{"plain"},
+				"token_endpoint_auth_methods_supported": []string{"none"},
+			}
+			_ = json.NewEncoder(w).Encode(doc)
+		case "/oauth2/authorize":
+			ru := r.URL.Query().Get("redirect_uri")
+			if ru != "" {
+				w.Header().Set("Location", ru+"?code=diag_code_1&state="+r.URL.Query().Get("state"))
+				w.WriteHeader(302)
+				return
+			}
+			w.WriteHeader(400)
+		case "/.well-known/jwks.json":
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(200)
+			jwks := map[string]any{
+				"keys": []map[string]any{
+					{"kty": "RSA", "kid": "weak-1024", "use": "sig", "alg": "RS256", "n": mod1024, "e": "AQAB"},
+					{"kty": "RSA", "kid": "jwk-crt-1", "use": "sig", "alg": "RS256", "n": mod2048, "e": "AQAB", "d": secretD},
+					{"kty": "RSA", "kid": "bad-alg", "use": "sig", "alg": "none", "n": mod2048, "e": "AQAB"},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(jwks)
+		case "/api/v1/userinfo":
+			auth := strings.TrimSpace(r.Header.Get("Authorization"))
+			if !strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(401)
+				_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+				return
+			}
+			parts := strings.Split(strings.TrimSpace(auth[7:]), ".")
+			if len(parts) != 3 || len(parts[2]) < 8 {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(401)
+				_, _ = w.Write([]byte(`{"error":"invalid_token"}`))
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte(`{"sub":"usr-77","role":"auditor","verified":true}`))
+		default:
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(404)
+			_, _ = w.Write([]byte(`{"error":"not_found"}`))
+		}
+	}))
+	defer vulnSrv.Close()
+	srvURL = vulnSrv.URL
+
+	// 1. Out-of-scope guard & unreachable proxy fail-closed verification
+	hitsBefore := targetHits
+	repOos := AuditProxyRoutingAndOidcPostureGo(ProxyOidcParityReqGo{
+		HttpServices: []string{srvURL},
+		InScopeHosts: []string{"allowed-only.example"},
+		TimeoutMs:    1000,
+	})
+	if len(repOos.Findings) != 0 || targetHits != hitsBefore {
+		return false, "out-of-scope target received requests"
+	}
+	repBadPx := AuditProxyRoutingAndOidcPostureGo(ProxyOidcParityReqGo{
+		HttpServices: []string{srvURL},
+		ProxyURL:     "://bad-proxy",
+		TimeoutMs:    800,
+	})
+	if repBadPx.OK || targetHits != hitsBefore {
+		return false, "malformed proxy URL did not fail closed"
+	}
+	repDeadPx := AuditProxyRoutingAndOidcPostureGo(ProxyOidcParityReqGo{
+		HttpServices: []string{srvURL},
+		ProxyURL:     "http://127.0.0.1:1",
+		TimeoutMs:    800,
+	})
+	if len(repDeadPx.Findings) != 0 || targetHits != hitsBefore {
+		return false, "unreachable proxy leaked direct target packets"
+	}
+
+	// 2. Full vulnerable gateway verification (CWE-436, CWE-525, CWE-522, CWE-295, CWE-601, CWE-326, CWE-347)
+	rep := AuditProxyRoutingAndOidcPostureGo(ProxyOidcParityReqGo{
+		HttpServices: []string{srvURL},
+		BearerToken:  sampleJwt,
+		TimeoutMs:    2000,
+	})
+	if !rep.OK || rep.OIDCDocsAudited < 1 || rep.JWKSKeysAudited < 3 {
+		return false, fmt.Sprintf("unexpected parity report stats: %+v", rep)
+	}
+	cweCounts := make(map[string]int)
+	for _, f := range rep.Findings {
+		cweCounts[f.CWE]++
+		if strings.Contains(f.Evidence, secretD[:16]) {
+			return false, "private JWK 'd' secret value leaked into finding evidence"
+		}
+	}
+	for _, reqCwe := range []string{"CWE-436", "CWE-525", "CWE-522", "CWE-295", "CWE-601", "CWE-326", "CWE-347"} {
+		if cweCounts[reqCwe] < 1 {
+			return false, fmt.Sprintf("missing expected %s finding in %+v", reqCwe, cweCounts)
+		}
+	}
+	if cweCounts["CWE-347"] < 2 {
+		return false, fmt.Sprintf("expected both JWKS alg=none and JWT signature bypass (2x CWE-347), got %d", cweCounts["CWE-347"])
+	}
+
+	// 3. 5 Soft-200 Decoy Personas -> 0% False Positive verification
+	for idx := 0; idx < 5; idx++ {
+		pIdx := idx
+		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			switch pIdx {
+			case 0:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<!doctype html><html><head><title>SPA</title></head><body><div id="app">Loading</div></body></html>`))
+			case 1:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok","code":404,"msg":"fallback"}`))
+			case 2:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = fmt.Fprintf(w, `<html><head><title>Fallback</title></head><body>trace=%s</body></html>`, randomHexNonceGo(8))
+			case 3:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"error":"not_found","ok":false}`))
+			default:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<html><head><title>Welcome</title></head><body>Catch-all router</body></html>`))
+			}
+		}))
+		dRep := AuditProxyRoutingAndOidcPostureGo(ProxyOidcParityReqGo{
+			HttpServices: []string{decSrv.URL},
+			BearerToken:  sampleJwt,
+			TimeoutMs:    1500,
+		})
+		decSrv.Close()
+		if len(dRep.Findings) != 0 {
+			return false, fmt.Sprintf("Soft-200 decoy #%d triggered %d FP(s): %+v", pIdx, len(dRep.Findings), dRep.Findings)
+		}
+	}
+
+	return true, "ProxyNormCWE436+UnkeyedCacheCWE525+OidcPkceImplicitHttpsRedir+JwksDRedactedWeakRsa+JwtSigParity+5Decoy0FP OK"
+}
+
 

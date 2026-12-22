@@ -1714,6 +1714,14 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		rep := VerifyEgressCanaryPostureGo(r)
 		return marshalRpcSuccessGo(req.ID, rep), false
 
+	case "audit_proxy_oidc_parity", "proxy_oidc_parity":
+		var r ProxyOidcParityReqGo
+		if err := json.Unmarshal(payload, &r); err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		rep := AuditProxyRoutingAndOidcPostureGo(r)
+		return marshalRpcSuccessGo(req.ID, rep), false
+
 	default:
 		return DaemonRpcResponse{
 			ABI:   1000,

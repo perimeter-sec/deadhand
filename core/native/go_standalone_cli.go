@@ -2597,6 +2597,40 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 		nvtFindings := runStandaloneWebNvtProbeWithTechGo(
 			httpURLs, cpeRep.DetectedTech, hostKB, *dbFlag, *plugDir, *pxFlag, *tMs,
 		)
+		var proxyOidcFindings []ActiveDastFinding
+		if len(httpURLs) > 0 {
+			runtime.GC()
+			kbBearer := strings.TrimSpace(hostKB["auth/bearer_token"])
+			if kbBearer == "" {
+				kbBearer = strings.TrimSpace(hostKB["auth/jwt"])
+			}
+			pRep := AuditProxyRoutingAndOidcPostureGo(ProxyOidcParityReqGo{
+				HttpServices: httpURLs,
+				BearerToken:  kbBearer,
+				ProxyURL:     *pxFlag,
+				TimeoutMs:    *tMs,
+			})
+			proxyOidcFindings = pRep.Findings
+			for _, pf := range proxyOidcFindings {
+				nvtFindings = append(nvtFindings, YamlPluginFinding{
+					PluginID:    ClassifyProxyOidcSarifRuleIdGo(pf),
+					Title:       pf.Title,
+					Category:    pf.Category,
+					Severity:    pf.Severity,
+					CVSS:        pf.CVSS,
+					CWE:         pf.CWE,
+					OWASP:       pf.OWASP,
+					QoD:         fmt.Sprintf("Confirmed (QoD: %d%%)", pf.QoD),
+					Asset:       pf.Asset,
+					Evidence:    pf.Evidence,
+					Remediation: pf.Remediation,
+					Confidence:  pf.QoD,
+				})
+			}
+		}
+		if proxyOidcFindings == nil {
+			proxyOidcFindings = []ActiveDastFinding{}
+		}
 		var canaryFindings []ActiveDastFinding
 		if strings.TrimSpace(*canaryListen) != "" && len(httpURLs) > 0 {
 			runtime.GC()
@@ -2637,6 +2671,7 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			"suppressed_by_lsc_count": cpeRep.SuppressedByLSC,
 			"socket_findings":         sockHits,
 			"web_findings":            nvtFindings,
+			"proxy_oidc_findings":     proxyOidcFindings,
 			"canary_findings":         canaryFindings,
 		}
 		if err := WriteStandaloneScanSarifGo(rawTarget, sockHits, nvtFindings, cpeRep.Vulnerabilities, *sarifOut); err != nil {

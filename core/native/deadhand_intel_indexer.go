@@ -202,6 +202,7 @@ func main() {
 	postgresWireRpc := flag.String("postgres-wire-rpc", "", "JSON input path (or '-') for Pure-Go PostgreSQL v3 TLS 1.3 + SCRAM-SHA-256 + Advisory Lock Wire RPC")
 	evalScanWindow := flag.String("eval-scan-window", "", "JSON input path (or '-') for Business-Hour Blackout Window Scheduler & Zone Relay CIDR Sharding")
 	verifyEgressCanary := flag.String("verify-egress-canary", "", "JSON input path (or '-') for Air-Gapped Loopback Egress Callback & HMAC-SHA256 Verifier")
+	auditProxyOidcParity := flag.String("audit-proxy-oidc-parity", "", "JSON input path (or '-') for RFC 3986 Proxy Routing Parity & Deep OIDC/JWKS Posture Verifier")
 	vaultSeal := flag.String("vault-seal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Sealer")
 	vaultUnseal := flag.String("vault-unseal", "", "JSON input path (or '-') for AES-256-GCM Credential Vault Envelope Unsealer")
 	syncCsafFeeds := flag.String("sync-csaf-feeds", "", "JSON input path (or '-') for OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT Feed Indexer")
@@ -326,6 +327,24 @@ func main() {
 			req.ProxyURL = getSocketProxyUrlGo()
 		}
 		res := VerifyEgressCanaryPostureGo(req)
+		b, _ := json.Marshal(res)
+		fmt.Println(string(b))
+		return
+	}
+
+	if *auditProxyOidcParity != "" {
+		raw, err := readJsonFileOrStdinGo(*auditProxyOidcParity)
+		if err != nil {
+			os.Exit(1)
+		}
+		var req ProxyOidcParityReqGo
+		if err := json.Unmarshal(raw, &req); err != nil {
+			os.Exit(1)
+		}
+		if req.ProxyURL == "" {
+			req.ProxyURL = getSocketProxyUrlGo()
+		}
+		res := AuditProxyRoutingAndOidcPostureGo(req)
 		b, _ := json.Marshal(res)
 		fmt.Println(string(b))
 		return

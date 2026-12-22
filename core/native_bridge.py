@@ -2013,6 +2013,7 @@ _DAEMON_SUPPORTED_JSON_FLAGS = frozenset({
     "-run-nvt-v3-dag",
     "-discover-subnet-alive",
     "-verify-egress-canary",
+    "-audit-proxy-oidc-parity",
 })
 
 
@@ -5555,6 +5556,18 @@ def fast_go_verify_egress_canary(
         return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "invalid_canary_payload", "findings": []}
     res = _call_go_json_mode("-verify-egress-canary", payload, timeout_s=float(timeout_s))
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_canary_unavailable", "findings": []}
+
+
+def fast_go_audit_proxy_oidc_parity(
+    payload: dict[str, Any],
+    *,
+    timeout_s: float = 20.0,
+) -> dict[str, Any]:
+    """Executes RFC 3986 reverse-proxy routing parity, unkeyed cache-key, and deep OAuth2/OIDC/JWKS posture verification."""
+    if not isinstance(payload, dict):
+        return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "invalid_parity_payload", "findings": []}
+    res = _call_go_json_mode("-audit-proxy-oidc-parity", payload, timeout_s=float(timeout_s))
+    return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_parity_unavailable", "findings": []}
 
 
 

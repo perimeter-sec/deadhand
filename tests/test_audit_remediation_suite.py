@@ -14535,6 +14535,258 @@ def test_m07_egress_canary_hmac_http_dns_sni_correlator_and_triad() -> None:
     mem_db.close()
 
 
+def test_m08_proxy_routing_parity_and_deep_oidc_jwks_posture() -> None:
+    import base64
+    import http.server
+    import json
+    import threading
+    import urllib.parse
+    from agents.vuln_agent import DeadHandVulnAuditor
+    from core.compliance_exporter import build_compliance_matrix, map_finding_compliance_controls
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_go_audit_proxy_oidc_parity
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    def _b64u(raw: bytes) -> str:
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    sample_jwt = (
+        _b64u(b'{"alg":"RS256","typ":"JWT","kid":"jwk-priv"}')
+        + "."
+        + _b64u(b'{"sub":"usr-88","role":"reader"}')
+        + "."
+        + _b64u(b"valid_signature_bytes_placeholder_32b_abc")
+    )
+    mod_1024 = _b64u(b"\x95" + (b"\xaa" * 127))
+    mod_2048 = _b64u(b"\xc7" + (b"\x5b" * 255))
+    secret_d = _b64u(b"\x4e" * 128)
+    port_box = [0]
+
+    class _M08GatewayHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, _fmt: str, *_args) -> None:
+            return
+
+        def _reply(self, code: int, ct: str, payload: bytes, hdrs: dict[str, str] | None = None) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", ct)
+            self.send_header("Content-Length", str(len(payload)))
+            if hdrs:
+                for hk, hv in hdrs.items():
+                    self.send_header(hk, hv)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_GET(self) -> None:
+            raw_p = self.path.split("?", 1)[0]
+            if raw_p in ("/internal", "/internal/"):
+                self._reply(403, "application/json", b'{"error":"edge_acl_denied"}')
+                return
+            segs: list[str] = []
+            for seg in urllib.parse.unquote(raw_p).split("/"):
+                b_seg = seg.split(";", 1)[0]
+                if b_seg in ("", "."):
+                    continue
+                if b_seg == "..":
+                    if segs:
+                        segs.pop()
+                    continue
+                segs.append(b_seg)
+            norm_p = "/" + "/".join(segs)
+            if norm_p == "/internal":
+                self._reply(200, "application/json", b'{"service":"internal-billing","active":true,"nodes":8}')
+                return
+            if norm_p == "/":
+                xfh = (self.headers.get("X-Forwarded-Host") or "portal.local").strip()
+                xfp = (self.headers.get("X-Forwarded-Prefix") or "").strip()
+                html = f'<html><head><title>Home</title><link rel="canonical" href="https://{xfh}{xfp}/app"></head><body>Home</body></html>'.encode()
+                self._reply(200, "text/html", html, {"Cache-Control": "public, max-age=90", "X-Cache": "MISS"})
+                return
+            if norm_p == "/.well-known/openid-configuration":
+                base = f"http://127.0.0.1:{port_box[0]}"
+                doc = {
+                    "issuer": "http://sso.corp-internal.example",
+                    "authorization_endpoint": f"{base}/oauth2/authorize",
+                    "token_endpoint": "http://sso.corp-internal.example/oauth2/token",
+                    "userinfo_endpoint": f"{base}/api/v1/userinfo",
+                    "jwks_uri": f"{base}/.well-known/jwks.json",
+                    "response_types_supported": ["code", "token", "id_token token"],
+                    "code_challenge_methods_supported": ["plain"],
+                }
+                self._reply(200, "application/json", json.dumps(doc).encode())
+                return
+            if norm_p == "/oauth2/authorize":
+                qs = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+                ru = (qs.get("redirect_uri") or [""])[0]
+                if ru:
+                    self._reply(302, "text/plain", b"", {"Location": f"{ru}?code=c1&state=dhdiag1"})
+                    return
+                self._reply(400, "text/plain", b"bad_request")
+                return
+            if norm_p == "/.well-known/jwks.json":
+                jwks = {
+                    "keys": [
+                        {"kty": "RSA", "kid": "weak-1024", "use": "sig", "alg": "RS256", "n": mod_1024, "e": "AQAB"},
+                        {"kty": "RSA", "kid": "jwk-priv", "use": "sig", "alg": "RS256", "n": mod_2048, "e": "AQAB", "d": secret_d},
+                        {"kty": "RSA", "kid": "alg-none", "use": "sig", "alg": "none", "n": mod_2048, "e": "AQAB"},
+                    ]
+                }
+                self._reply(200, "application/json", json.dumps(jwks).encode())
+                return
+            if norm_p == "/api/v1/userinfo":
+                auth = (self.headers.get("Authorization") or "").strip()
+                if not auth.lower().startswith("bearer "):
+                    self._reply(401, "application/json", b'{"error":"unauthorized"}')
+                    return
+                tok_parts = auth[7:].strip().split(".")
+                if len(tok_parts) != 3 or len(tok_parts[2]) < 8:
+                    self._reply(401, "application/json", b'{"error":"invalid_jwt"}')
+                    return
+                self._reply(200, "application/json", b'{"sub":"usr-88","role":"reader","status":"active"}')
+                return
+            self._reply(404, "application/json", b'{"error":"not_found"}')
+
+    class _M08SpaDecoyHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, _fmt: str, *_args) -> None:
+            return
+
+        def do_GET(self) -> None:
+            body = b'<!doctype html><html><head><title>SPA Shell</title></head><body><div id="root">App</div></body></html>'
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    gw_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _M08GatewayHandler)
+    port_box[0] = gw_srv.server_address[1]
+    dec_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _M08SpaDecoyHandler)
+    threading.Thread(target=gw_srv.serve_forever, daemon=True).start()
+    threading.Thread(target=dec_srv.serve_forever, daemon=True).start()
+    try:
+        gw_url = f"http://127.0.0.1:{port_box[0]}"
+        dec_url = f"http://127.0.0.1:{dec_srv.server_address[1]}"
+
+        bad_px = fast_go_audit_proxy_oidc_parity({"http_services": [gw_url], "proxy_url": "://bad-proxy"})
+        assert not bad_px.get("ok"), f"Expected fail-closed on invalid proxy_url: {bad_px}"
+
+        dec_rep = fast_go_audit_proxy_oidc_parity({"http_services": [dec_url], "bearer_token": sample_jwt})
+        assert dec_rep.get("ok") and len(dec_rep.get("findings") or []) == 0, f"Decoy triggered FP: {dec_rep}"
+
+        rep = fast_go_audit_proxy_oidc_parity({"http_services": [gw_url], "bearer_token": sample_jwt})
+        assert rep.get("ok"), f"Expected ok=True: {rep}"
+        findings = rep.get("findings") or []
+        found_cwes = {str(f.get("cwe")) for f in findings}
+        for req_cwe in ("CWE-436", "CWE-525", "CWE-522", "CWE-295", "CWE-601", "CWE-326", "CWE-347"):
+            assert req_cwe in found_cwes, f"Missing {req_cwe} in {found_cwes}"
+        for f_it in findings:
+            assert secret_d[:16] not in str(f_it.get("evidence") or ""), "Leaked raw JWK private 'd' value"
+
+        mem_db = DatabaseManager(":memory:")
+        pid = mem_db.create_project("m08-parity-test", gw_url, "127.0.0.1", "")
+        va = DeadHandVulnAuditor(mem_db)
+        va._store_native_dast_findings(pid, findings, lambda _m: None)
+        bundle = mem_db.get_project_bundle(pid)
+        assert len(bundle["findings"]) >= 8
+        saw_xfp = False
+        saw_redir = False
+        for row in bundle["findings"]:
+            repro = build_safe_reproducer(row)
+            patch = build_fix_patch_snippet(row)
+            ctrls = map_finding_compliance_controls(row)
+            assert repro.startswith("curl "), f"Expected curl reproducer for {row['title']}, got: {repro}"
+            assert len(patch) > 30
+            assert "MITRE ATT&CK v15" in ctrls["mitre_attack_v15"] and "NIST CSF 2.0" in ctrls["nist_csf_2"]
+            tl = str(row["title"]).lower()
+            if "x-forwarded-prefix" in tl:
+                saw_xfp = True
+                assert "X-Forwarded-Prefix: /dh-pfx-diag" in repro, f"Wrong XFP repro: {repro}"
+                assert "X-Forwarded-Prefix" in patch, f"Missing XFP strip in patch: {patch}"
+            if row["cwe"] == "CWE-601":
+                saw_redir = True
+                assert "registered_redirect_uris" in patch, f"Shadowed CWE-601 patch: {patch}"
+        assert saw_xfp and saw_redir
+
+        import subprocess
+        from core.native_bridge import get_go_indexer_bin
+
+        gobin = get_go_indexer_bin()
+        assert gobin is not None
+        sarif_cp = subprocess.run(
+            [str(gobin), "scan", gw_url, "--ports", str(port_box[0]), "--kb", f"auth/bearer_token={sample_jwt}", "--sarif", "-"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        assert sarif_cp.returncode == 0, sarif_cp.stderr
+        sarif_doc = json.loads(sarif_cp.stdout)
+        rules_by_id = {r["id"]: r for r in sarif_doc["runs"][0]["tool"]["driver"]["rules"]}
+        assert "JWKS-PRIVATE-KEY-EXPOSED-CWE-522" in rules_by_id
+        assert "OIDC-PKCE-S256-CWE-522" in rules_by_id
+        assert rules_by_id["JWKS-PRIVATE-KEY-EXPOSED-CWE-522"]["properties"]["security-severity"] == "9.8"
+        assert rules_by_id["OIDC-PKCE-S256-CWE-522"]["properties"]["security-severity"] == "6.5"
+        assert rules_by_id["JWT-SIG-VERIFY-BYPASSED-CWE-347"]["properties"]["security-severity"] == "9.4"
+
+        # Adversarial hostname substring anti-shadowing checks ('oidc' / 'jwt' in URL)
+        p_601_oidc = build_fix_patch_snippet({
+            "title": "[CONFIRMED] Unvalidated OAuth2 redirect_uri Redirect (https://oidc.jwt.example.org/oidc/authorize)",
+            "category": "OAuth2 / OIDC Redirect Validation (CWE-601)",
+            "cwe": "CWE-601",
+            "asset": "https://oidc.jwt.example.org/oidc/authorize",
+        })
+        assert "registered_redirect_uris" in p_601_oidc, f"CWE-601 shadowed by oidc/jwt URL: {p_601_oidc}"
+        p_347_oidc = build_fix_patch_snippet({
+            "title": "[CONFIRMED] Missing JWT Cryptographic Signature Verification (https://oidc.example.org/oidc/userinfo)",
+            "category": "JWT / JOSE Signature Verification (CWE-347)",
+            "cwe": "CWE-347",
+            "asset": "https://oidc.example.org/oidc/userinfo",
+        })
+        assert "jwt.decode" in p_347_oidc, f"CWE-347 shadowed by oidc URL: {p_347_oidc}"
+
+        # Live JSON URL reflection check for X-Forwarded-Scheme: http
+        json_port_box = [0]
+
+        class _JsonCacheSchemeHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path.split("?", 1)[0] != "/":
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                sch = (self.headers.get("X-Forwarded-Scheme") or "https").strip()
+                hst = (self.headers.get("X-Forwarded-Host") or f"127.0.0.1:{json_port_box[0]}").strip()
+                pfx = (self.headers.get("X-Forwarded-Prefix") or "").strip()
+                jb = json.dumps({"api_endpoint": f"{sch}://{hst}{pfx}/v1/resources"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Cache-Control", "public, max-age=120")
+                self.send_header("X-Cache", "MISS")
+                self.send_header("Content-Length", str(len(jb)))
+                self.end_headers()
+                self.wfile.write(jb)
+
+        j_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _JsonCacheSchemeHandler)
+        json_port_box[0] = j_srv.server_address[1]
+        threading.Thread(target=j_srv.serve_forever, daemon=True).start()
+        try:
+            j_rep = fast_go_audit_proxy_oidc_parity({"http_services": [f"http://127.0.0.1:{json_port_box[0]}"]})
+            j_titles = " | ".join(str(x.get("title")) for x in (j_rep.get("findings") or []))
+            assert "X-Forwarded-Scheme" in j_titles and "X-Forwarded-Host" in j_titles and "X-Forwarded-Prefix" in j_titles, j_titles
+        finally:
+            j_srv.shutdown()
+            j_srv.server_close()
+
+        cm = build_compliance_matrix(bundle)
+        assert cm["frameworks"].get("mitre_attack_v15") and cm["frameworks"].get("nist_csf_2")
+        mem_db.close()
+    finally:
+        gw_srv.shutdown()
+        gw_srv.server_close()
+        dec_srv.shutdown()
+        dec_srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -14660,4 +14912,5 @@ if __name__ == "__main__":
     test_law39_industry_6_gauntlet_kernel_refinements()
     test_m06_8lang_osv_oci_vfs_first_epss_v3_and_uds_binary_parity()
     test_m07_egress_canary_hmac_http_dns_sni_correlator_and_triad()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_124_OF_124")
+    test_m08_proxy_routing_parity_and_deep_oidc_jwks_posture()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_125_OF_125")

@@ -650,12 +650,12 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.PS-01 & PR.IR-01 (Cache Boundary & Header Key Integrity)"
         soc2 = "SOC 2 CC6.6 & CC7.1 (Shared Cache Isolation & Header Controls)"
         mitre = "MITRE ATT&CK v15 T1190 / T1557 (Public-Facing Cache Discrepancy & Delivery Manipulation)"
-    elif cwe == "CWE-444" or "framing" in cat or "desync" in cat:
-        api_ctrl = "API8:2023 - Security Misconfiguration (HTTP RFC 9112 Framing)"
-        pci = "PCI-DSS v4.0 Req 6.4.1 & Req 2.2 (Reverse Proxy Protocol Hygiene)"
-        iso = "ISO/IEC 27001:2022 A.8.20 (Networks Security)"
-        nist = "NIST CSF 2.0 PR.IR-01 (Protocol & Proxy Boundary Integrity)"
-        soc2 = "SOC 2 CC6.6 (Gateway Boundary Framing Enforcement)"
+    elif cwe in ("CWE-444", "CWE-436") or "framing" in cat or "desync" in cat or "proxy routing" in cat:
+        api_ctrl = "API8:2023 - Security Misconfiguration (HTTP RFC 9112 / RFC 3986 Proxy Boundary)"
+        pci = "PCI-DSS v4.0 Req 6.4.1 & Req 7.2.2 (Reverse Proxy Protocol & Routing Hygiene)"
+        iso = "ISO/IEC 27001:2022 A.8.20 & A.8.3 (Networks Security & Access Restriction)"
+        nist = "NIST CSF 2.0 PR.IR-01 & PR.AA-05 (Protocol & Proxy Boundary Integrity)"
+        soc2 = "SOC 2 CC6.6 & CC6.1 (Gateway Boundary Framing & Routing Enforcement)"
         mitre = "MITRE ATT&CK v15 T1190 / T1090 (HTTP Proxy Framing & Boundary Bypass)"
     elif cwe == "CWE-250" or "iac" in cat or "container" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (Container/Cloud)"

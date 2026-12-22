@@ -1226,6 +1226,33 @@ class DeadHandVulnAuditor:
         if isinstance(rep, dict) and rep.get("findings"):
             self._store_native_dast_findings(project_id, rep["findings"], log_fn)
 
+    def _audit_proxy_and_oidc_parity(self, project_id: int, http_svcs: list[dict], endpoints: list[dict], log_fn) -> None:
+        from core.native_bridge import fast_go_audit_proxy_oidc_parity
+        svc_urls = [
+            str(s.get("url") or "").strip()
+            for s in (http_svcs or [])[:12]
+            if str(s.get("url") or "").strip() and not self._is_redirect_or_stub_service(s)
+        ]
+        ep_items: list[dict] = []
+        for ep in (endpoints or [])[:32]:
+            u_s = str(ep.get("url") or "").strip()
+            if not u_s:
+                continue
+            ep_items.append({
+                "url": u_s.replace("{param}", "1"),
+                "method": str(ep.get("method") or "GET").upper(),
+            })
+        if not svc_urls and not ep_items:
+            return
+        ctx_base = self._build_native_dast_context(project_id)
+        rep = fast_go_audit_proxy_oidc_parity({
+            **ctx_base,
+            "http_services": svc_urls,
+            "endpoints": ep_items,
+        })
+        if isinstance(rep, dict) and rep.get("findings"):
+            self._store_native_dast_findings(project_id, rep["findings"], log_fn)
+
     @staticmethod
     def _parse_tech_stack_items(raw_ts: Any) -> list[str]:
         if isinstance(raw_ts, list):
@@ -2218,6 +2245,16 @@ class DeadHandVulnAuditor:
 
         if active_dast:
             orch.register("nvt_http_methods", ScanPhase.ACT_VERIFY, self._audit_http_methods_and_overrides, project_id, http_svcs, log_fn, require_keys=["Services/www"])
+            orch.register(
+                "nvt_proxy_oidc_parity",
+                ScanPhase.ACT_VERIFY,
+                self._audit_proxy_and_oidc_parity,
+                project_id,
+                http_svcs,
+                eps,
+                log_fn,
+                require_any_keys=["Services/www", "Endpoints/all"],
+            )
             orch.register("nvt_multi_role_bola", ScanPhase.ACT_VERIFY, self._audit_multi_role_access_control, project_id, eps, log_fn, require_keys=["Endpoints/api"])
             orch.register("nvt_differential_verifier", ScanPhase.ACT_VERIFY, self._audit_safe_differential_verifiers, project_id, eps, log_fn, require_keys=["Endpoints/parameterized"])
             if str(getattr(self, "canary_listen", "") or "").strip():
