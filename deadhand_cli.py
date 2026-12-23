@@ -37,74 +37,94 @@ FIND_RANK = {"Low": 1, "Medium": 2, "High": 3, "Critical": 4}
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="DEADHAND Headless Enterprise Recon, NVT & SARIF/SBOM CLI v0.1.0")
-    p.add_argument("-t", "--target", default="", help="Primary target domain, host, or URL (required unless --export-project/--retriage/--benchmark/--doctor/--intel-status/--rebuild-intel)")
-    p.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
-    p.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize DEADHAND-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
-    p.add_argument("--reevaluate-fleet", nargs="?", const="all", default="", help="Zero-traffic instant re-evaluation of cached mTLS fleet agent inventories ('all' or project ID)")
-    p.add_argument("--benchmark", action="store_true", help="Run live 1 MB C++17 + Rust + Go native kernel throughput benchmark and exit")
-    p.add_argument("--doctor", action="store_true", help="Verify C++17, Rust & Go kernels, UDS Daemon, Offline Threat Intel & Notus/CSAF LSC Pack, 2,355-NVT/681-CPE catalogs, 101 socket protocols, and 49/49 native capabilities")
-    p.add_argument("--intel-status", action="store_true", help="Inspect Offline Threat Intelligence, SecLists & Clean-Room NVT Pack status and SPDX compliance")
-    p.add_argument("--rebuild-intel", action="store_true", help="Compile/refresh intel/deadhand_intel.db, Go-indexed SecLists wordlists, and Clean-Room KEV NVTs")
-    p.add_argument("--mcp-server", action="store_true", help="Launch local read-only JSON-RPC 2.0 MCP server on stdio via Go native engine")
-    p.add_argument("--sync-feeds", nargs="?", const="auto", default="", help="Stream clean-room OSV/NVD advisories via Go native engine and rebuild intel DB")
-    p.add_argument("--sync-db", nargs="?", const="auto", default="", help="Download & SHA-256 verify precompiled Threat-Intel SQLite B-Tree bundle (.sqlite.gz) without compilers")
-    p.add_argument("--sync-db-sha256", default="", help="Optional expected 64-hex SHA-256 digest for --sync-db")
-    p.add_argument("--allow-loopback-db-mirror", action="store_true", help="Allow loopback http://127.0.0.1 or file:// mirror URL for --sync-db")
-    p.add_argument("--bundle-intel-db", default="", help="Package current intel/deadhand_intel.db into a SHA-256 manifested .sqlite.gz release bundle")
-    p.add_argument("--sync-csaf", default="", help="Sync official OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT JSON file or HTTPS URL into intel/deadhand_intel.db")
-    p.add_argument("--import-sarif", default="", help="Ingest external Semgrep/CodeQL/Trivy OASIS SARIF 2.1.0 report via 7-Gate Refuting Triage")
-    p.add_argument("-n", "--name", default="", help="Project name (defaults to target host)")
-    p.add_argument("--in-scope", default="", help="Comma/newline-separated in-scope rules")
-    p.add_argument("--out-of-scope", default="", help="Comma/newline-separated out-of-scope rules")
-    p.add_argument("--source-path", default="", help="Optional local source directory for White-Box SAST & SCA")
-    p.add_argument("--since-git-ref", default="", help="Incremental CI/CD differential scan since Git ref (e.g. HEAD, HEAD~1, origin/main, base..target)")
-    p.add_argument("--auth-a", default="", help="Primary Role-A header or Cookie")
-    p.add_argument("--auth-b", default="", help="Secondary Role-B header for Multi-Role BOLA matrix")
-    p.add_argument("--auth-admin", default="", help="Optional Admin header or Cookie for 4-Role Vertical BFLA matrix")
-    p.add_argument("--auth-config", default="", help="Optional JSON file path for stateful login & barrier specs")
-    p.add_argument("--bola-mode", choices=("readonly", "stateful-sandbox"), default="readonly", help="API BOLA lifecycle mode ('readonly' GET/GraphQL query default; 'stateful-sandbox' opt-in CRUD/BOPLA)")
-    p.add_argument("--openapi-spec", default="", help="Optional OpenAPI 3.0/3.1 JSON/YAML file path for Resource->ID BOLA DAG")
-    p.add_argument("--postman-spec", default="", help="Optional Postman v2.1 collection JSON path for Resource->ID BOLA DAG")
-    p.add_argument("--proxy-har", default="", help="Optional :8088 Live Proxy HAR JSON path for observed ID BOLA DAG")
-    p.add_argument("--proxy", default="", help="Outbound HTTP/SOCKS proxy URL")
-    p.add_argument("--canary-listen", "--oast-listen", dest="canary_listen", nargs="?", const="127.0.0.1:0,0,0", default="", help="Optional air-gapped loopback/self-hosted egress callback listener (e.g. auto or 127.0.0.1:0,0,0)")
-    p.add_argument("--ssh-audit", default="", help="Optional user@host[:port] for read-only SSH CIS/package audit")
-    p.add_argument("--ssh-key", default="", help="Optional SSH private key path for --ssh-audit")
-    p.add_argument("--profile", choices=("", *SCAN_PROFILES.keys()), default="", help="Enterprise scan profile preset")
-    p.add_argument("--resume-project", type=int, default=0, help="Resume a PAUSED/interrupted project ID from SQLite WAL checkpoint")
-    p.add_argument("--mode", choices=("full", "subdomains", "ports", "web_js"), default="full")
-    p.add_argument("--no-cli", action="store_true", help="Disable external CLI binaries (100%% standalone Rust/Go/C++17/Python mode)")
-    p.add_argument("--db", default=str(resolve_default_state_db_path(RUNTIME_DIR)), help="SQLite state DB path")
-    p.add_argument("--db-url", default="", help="Optional SQLite WAL database DSN (e.g. sqlite:////abs/path/to/deadhand_state.db)")
-    p.add_argument("--cis-level", choices=(0, 1, 2), type=int, default=0, help="CIS Benchmark evaluation level (1 or 2)")
-    p.add_argument("--enroll-agent", default="", help="Enroll an outbound mTLS 1.3 + Ed25519-pinned fleet sensor ID")
-    p.add_argument("--enroll-dir", default=str(RUNTIME_DIR / "workspaces" / "fleet_pki"), help="Directory for mTLS 1.3 fleet PKI bundle")
-    p.add_argument("--ui", nargs="?", const="127.0.0.1:8480", default="", help="Launch cross-platform Browser Studio UI on loopback HOST:PORT (default 127.0.0.1:8480, zero GTK3/WebKit2 required)")
-    p.add_argument("--ui-no-open", action="store_true", help="Do not auto-open the default web browser when starting --ui")
-    p.add_argument("--ui-allow-remote", action="store_true", help="Explicitly allow non-loopback bind host for --ui")
-    p.add_argument("--serve-https", default="", help="Launch Multi-User HTTPS Web-RBAC Control Plane on HOST:PORT (e.g. 127.0.0.1:8443)")
-    p.add_argument("--bootstrap-user", default="", help="Bootstrap Web-RBAC principal ('username:password:Role', e.g. secadmin:Pass#2026!:Admin)")
-    p.add_argument("--sla-report", type=int, default=0, help="Evaluate SLA compliance, MTTR, and Risk-Acceptance expiry for project ID")
-    p.add_argument("--discover-alive", default="", help="Run Boreas multi-probe CIDR/subnet alive & identity discovery (comma-separated CIDRs/hosts)")
-    p.add_argument("--asset-cmdb", nargs="?", const="all", default="", help="Inspect Asset-Centric CMDB inventory & cross-scan finding lifecycle ('all' or project ID)")
-    p.add_argument("--audit-benchmark", default="", help="Evaluate 360-control CIS/DISA STIG posture ('<platform>:<config_or_json_path>', e.g. linux_os:/etc/ssh/sshd_config)")
-    p.add_argument("--audit-manifest", default="", help="Run Unified 6-Layer Full-Spectrum Sieve from YAML/JSON manifest or target ('deadhand_cli.py audit <target|--manifest FILE>')")
-    p.add_argument("--json", action="store_true", help="Emit structured JSON summary on stdout for unified audit mode")
-    p.add_argument("--new-plugin", default="", help="Scaffold a schema-linked YAML v3 plugin template for a CVE or rule ID (e.g. CVE-2026-1001)")
-    p.add_argument("--plugin-kind", choices=("http-nvt", "tcp-udp-wire", "host-lsc", "cloud-cspm", "sast-treesitter"), default="http-nvt", help="Open YAML Plugin SDK v3 kind for --new-plugin")
-    p.add_argument("--plugin-out-dir", default="", help="Optional output directory for --new-plugin (defaults to plugins/)")
-    p.add_argument("--validate-plugin", default="", help="Validate a YAML plugin file or directory against schema, Law 21/34, and 5-persona Soft-200 decoy fuzzer")
-    p.add_argument("--test-plugin", default="", help="Execute a single YAML plugin file against --target")
-    p.add_argument("--debug-wire", action="store_true", help="Include step-by-step HTTP status/header/body wire trace during --test-plugin")
-    p.add_argument("--lang", choices=SUPPORTED_LANGUAGE_CODES, default=normalize_lang_code(None), help="Enterprise localization language (en, ru, fr, de, pt, ar, zh, ko, uz)")
-    p.add_argument("--list-languages", action="store_true", help="Print the 9 supported enterprise UI & report languages and exit")
-    p.add_argument("--export-cef", type=int, default=0, help="Export ArcSight CEF, RFC 5424 Syslog, and Jira v3 payloads for project ID")
-    p.add_argument("--control-plane", default="", help="JSON config path to launch Go Multi-User HTTPS Web-RBAC Control Plane")
-    p.add_argument("--reports-dir", default=str(RUNTIME_DIR / "reports"), help="Output directory for HTML/MD/SARIF/SBOM/JUnit")
-    p.add_argument("--diff-project", type=int, default=0, help="Compare attack-surface & finding drift against baseline project ID")
-    p.add_argument("--min-qod", type=int, default=0, help="Minimum QoD %% (e.g. 90) counted toward --fail-on CI exit gate")
-    p.add_argument("--fail-on-drift", action="store_true", help="Return exit code 3 if new High/Critical drift is detected vs --diff-project")
-    p.add_argument("--fail-on", choices=("none", "low", "medium", "high", "critical"), default="none", help="CI/CD exit code 2 gate")
+    p.add_argument(
+        "-V", "--version",
+        action="version",
+        version="DEADHAND Headless Enterprise CLI v0.1.0 (ABI=1000)",
+    )
+
+    g_target = p.add_argument_group("1. Target & Scope")
+    g_target.add_argument("-t", "--target", default="", help="Primary target domain, host, CIDR, oci://, or URL")
+    g_target.add_argument("-n", "--name", default="", help="Project name (defaults to target host)")
+    g_target.add_argument("--in-scope", default="", help="Comma/newline-separated in-scope rules")
+    g_target.add_argument("--out-of-scope", default="", help="Comma/newline-separated out-of-scope rules")
+    g_target.add_argument("--source-path", default="", help="Optional local source directory for White-Box SAST & SCA")
+    g_target.add_argument("--since-git-ref", default="", help="Incremental CI/CD differential scan since Git ref (e.g. HEAD, HEAD~1, origin/main, base..target)")
+    g_target.add_argument("--profile", choices=("", *SCAN_PROFILES.keys()), default="", help="Enterprise scan profile preset")
+    g_target.add_argument("--mode", choices=("full", "subdomains", "ports", "web_js"), default="full", help="Reconnaissance stage scope mode")
+    g_target.add_argument("--discover-alive", default="", help="Run Boreas multi-probe CIDR/subnet alive & identity discovery (comma-separated CIDRs/hosts)")
+    g_target.add_argument("--audit-manifest", default="", help="Run Unified 6-Layer Full-Spectrum Sieve from YAML/JSON manifest or target ('deadhand-cli audit <target|--manifest FILE>')")
+
+    g_auth = p.add_argument_group("2. Auth, Multi-Role BOLA & Proxy/Canary")
+    g_auth.add_argument("--auth-a", default="", help="Primary Role-A header or Cookie")
+    g_auth.add_argument("--auth-b", default="", help="Secondary Role-B header for Multi-Role BOLA matrix")
+    g_auth.add_argument("--auth-admin", default="", help="Optional Admin header or Cookie for 4-Role Vertical BFLA matrix")
+    g_auth.add_argument("--auth-config", default="", help="Optional JSON file path for stateful login & barrier specs")
+    g_auth.add_argument("--bola-mode", choices=("readonly", "stateful-sandbox"), default="readonly", help="API BOLA lifecycle mode ('readonly' GET/GraphQL query default; 'stateful-sandbox' opt-in CRUD/BOPLA)")
+    g_auth.add_argument("--openapi-spec", default="", help="Optional OpenAPI 3.0/3.1 JSON/YAML file path for Resource->ID BOLA DAG")
+    g_auth.add_argument("--postman-spec", default="", help="Optional Postman v2.1 collection JSON path for Resource->ID BOLA DAG")
+    g_auth.add_argument("--proxy-har", default="", help="Optional :8088 Live Proxy HAR JSON path for observed ID BOLA DAG")
+    g_auth.add_argument("--proxy", default="", help="Outbound HTTP/SOCKS proxy URL (fail-closed OPSEC)")
+    g_auth.add_argument("--canary-listen", "--oast-listen", dest="canary_listen", nargs="?", const="127.0.0.1:0,0,0", default="", help="Optional air-gapped loopback/self-hosted egress callback listener (e.g. auto or 127.0.0.1:0,0,0)")
+
+    g_cred = p.add_argument_group("3. Credentialed Host, CIS/STIG & Fleet")
+    g_cred.add_argument("--ssh-audit", default="", help="Optional user@host[:port] for read-only SSH CIS/package audit")
+    g_cred.add_argument("--ssh-key", default="", help="Optional SSH private key path for --ssh-audit")
+    g_cred.add_argument("--cis-level", choices=(0, 1, 2), type=int, default=0, help="CIS Benchmark evaluation level (1 or 2)")
+    g_cred.add_argument("--audit-benchmark", default="", help="Evaluate 360-control CIS/DISA STIG posture ('<platform>:<config_or_json_path>', e.g. linux_os:/etc/ssh/sshd_config)")
+    g_cred.add_argument("--enroll-agent", default="", help="Enroll an outbound mTLS 1.3 + Ed25519-pinned fleet sensor ID")
+    g_cred.add_argument("--enroll-dir", default=str(RUNTIME_DIR / "workspaces" / "fleet_pki"), help="Directory for mTLS 1.3 fleet PKI bundle")
+    g_cred.add_argument("--reevaluate-fleet", nargs="?", const="all", default="", help="Zero-traffic instant re-evaluation of cached mTLS fleet agent inventories ('all' or project ID)")
+    g_cred.add_argument("--asset-cmdb", nargs="?", const="all", default="", help="Inspect Asset-Centric CMDB inventory & cross-scan finding lifecycle ('all' or project ID)")
+
+    g_intel = p.add_argument_group("4. Threat Intel, Feeds & Plugin SDK v3")
+    g_intel.add_argument("--intel-status", action="store_true", help="Inspect Offline Threat Intelligence, SecLists & Clean-Room NVT Pack status and SPDX compliance")
+    g_intel.add_argument("--rebuild-intel", action="store_true", help="Compile/refresh intel/deadhand_intel.db, Go-indexed SecLists wordlists, and Clean-Room KEV NVTs")
+    g_intel.add_argument("--sync-feeds", nargs="?", const="auto", default="", help="Stream clean-room OSV/NVD/EPSS advisories via Go native engine and rebuild intel DB")
+    g_intel.add_argument("--sync-db", nargs="?", const="auto", default="", help="Download & SHA-256 verify precompiled Threat-Intel SQLite B-Tree bundle (.sqlite.gz) without compilers")
+    g_intel.add_argument("--sync-db-sha256", default="", help="Optional expected 64-hex SHA-256 digest for --sync-db")
+    g_intel.add_argument("--allow-loopback-db-mirror", action="store_true", help="Allow loopback http://127.0.0.1 or file:// mirror URL for --sync-db")
+    g_intel.add_argument("--bundle-intel-db", default="", help="Package current intel/deadhand_intel.db into a SHA-256 manifested .sqlite.gz release bundle")
+    g_intel.add_argument("--sync-csaf", default="", help="Sync official OASIS CSAF 2.0 / MSRC CVRF v3.0 & PSIRT JSON file or HTTPS URL into intel/deadhand_intel.db")
+    g_intel.add_argument("--new-plugin", default="", help="Scaffold a schema-linked YAML v3 plugin template for a CVE or rule ID (e.g. CVE-2026-1001)")
+    g_intel.add_argument("--plugin-kind", choices=("http-nvt", "tcp-udp-wire", "host-lsc", "cloud-cspm", "sast-treesitter"), default="http-nvt", help="Open YAML Plugin SDK v3 kind for --new-plugin")
+    g_intel.add_argument("--plugin-out-dir", default="", help="Optional output directory for --new-plugin (defaults to plugins/)")
+    g_intel.add_argument("--validate-plugin", default="", help="Validate a YAML plugin file or directory against schema, Law 21/34, and 5-persona Soft-200 decoy fuzzer")
+    g_intel.add_argument("--test-plugin", default="", help="Execute a single YAML plugin file against --target")
+    g_intel.add_argument("--debug-wire", action="store_true", help="Include step-by-step HTTP status/header/body wire trace during --test-plugin")
+
+    g_ui = p.add_argument_group("5. Studio UI, Web-RBAC & MCP")
+    g_ui.add_argument("--ui", nargs="?", const="127.0.0.1:8480", default="", help="Launch cross-platform Browser Studio UI on loopback HOST:PORT (default 127.0.0.1:8480, zero GTK3/WebKit2 required)")
+    g_ui.add_argument("--ui-no-open", action="store_true", help="Do not auto-open the default web browser when starting --ui")
+    g_ui.add_argument("--ui-allow-remote", action="store_true", help="Explicitly allow non-loopback bind host for --ui")
+    g_ui.add_argument("--serve-https", default="", help="Launch Multi-User HTTPS Web-RBAC Control Plane on HOST:PORT (e.g. 127.0.0.1:8443)")
+    g_ui.add_argument("--bootstrap-user", default="", help="Bootstrap Web-RBAC principal ('username:password:Role', e.g. secadmin:Pass#2026!:Admin)")
+    g_ui.add_argument("--control-plane", default="", help="JSON config path to launch Go Multi-User HTTPS Web-RBAC Control Plane")
+    g_ui.add_argument("--mcp-server", action="store_true", help="Launch local read-only JSON-RPC 2.0 MCP server on stdio via Go native engine")
+    g_ui.add_argument("--lang", choices=SUPPORTED_LANGUAGE_CODES, default=normalize_lang_code(None), help="Enterprise localization language (en, ru, fr, de, pt, ar, zh, ko, uz)")
+    g_ui.add_argument("--list-languages", action="store_true", help="Print the 9 supported enterprise UI & report languages and exit")
+
+    g_rep = p.add_argument_group("6. Reporting, SARIF/SBOM & CI/CD Gates")
+    g_rep.add_argument("--list-projects", action="store_true", help="List saved projects in the state database (supports --json)")
+    g_rep.add_argument("--export-project", type=int, default=0, help="Re-generate HTML/SARIF/SBOM/JUnit/Compliance artifacts for an existing project ID without re-scanning")
+    g_rep.add_argument("--export-cef", type=int, default=0, help="Export ArcSight CEF, RFC 5424 Syslog, and Jira v3 payloads for project ID")
+    g_rep.add_argument("--import-sarif", default="", help="Ingest external Semgrep/CodeQL/Trivy OASIS SARIF 2.1.0 report via 7-Gate Refuting Triage")
+    g_rep.add_argument("--reports-dir", default=str(RUNTIME_DIR / "reports"), help="Output directory for HTML/MD/SARIF/SBOM/JUnit")
+    g_rep.add_argument("--sla-report", type=int, default=0, help="Evaluate SLA compliance, MTTR, and Risk-Acceptance expiry for project ID")
+    g_rep.add_argument("--diff-project", type=int, default=0, help="Compare attack-surface & finding drift against baseline project ID")
+    g_rep.add_argument("--retriage", nargs="?", const="all", default="", help="Clean stale FPs, normalize DEADHAND-* tags, and re-run 7-Gate Triage & Attack Graph Chaining ('all' or project ID)")
+    g_rep.add_argument("--json", action="store_true", help="Emit structured JSON summary on stdout (routes progress logs to stderr)")
+    g_rep.add_argument("--min-qod", type=int, default=0, help="Minimum QoD %% (e.g. 90) counted toward --fail-on CI exit gate")
+    g_rep.add_argument("--fail-on-drift", action="store_true", help="Return exit code 3 if new High/Critical drift is detected vs --diff-project")
+    g_rep.add_argument("--fail-on", choices=("none", "low", "medium", "high", "critical"), default="none", help="CI/CD exit code 2 gate")
+
+    g_rt = p.add_argument_group("7. Runtime & State DB")
+    g_rt.add_argument("--doctor", action="store_true", help="Verify C++17, Rust & Go kernels, UDS Daemon, 527k+ NVD CPE 2.3, 1.72M+ Notus/OSV LSC, EPSS v3, 70/70+ Go Wire, and 58/58 Rust FFI")
+    g_rt.add_argument("--benchmark", action="store_true", help="Run live 1 MB C++17 + Rust + Go native kernel throughput benchmark and exit")
+    g_rt.add_argument("--resume-project", type=int, default=0, help="Resume a PAUSED/interrupted project ID from SQLite WAL checkpoint")
+    g_rt.add_argument("--no-cli", action="store_true", help="Disable external CLI binaries (100%% standalone Rust/Go/C++17/Python mode)")
+    g_rt.add_argument("--db", default=str(resolve_default_state_db_path(RUNTIME_DIR)), help="SQLite state DB path")
+    g_rt.add_argument("--db-url", default="", help="Optional SQLite WAL database DSN (e.g. sqlite:////abs/path/to/deadhand_state.db)")
     return p
 
 
@@ -676,17 +696,139 @@ def _run_doctor_diagnostics(db_path: str, db_url: str = "") -> int:
     ) else 1
 
 
+_KNOWN_CLI_SUBCOMMANDS = frozenset({
+    "audit", "doctor", "version", "benchmark", "intel-status",
+    "projects", "list-projects", "ui", "scan",
+    "ad-audit", "snmp-lsc", "passive", "diff", "import-rules",
+})
+
+
+def _is_local_directory_target(tok: str) -> bool:
+    s = str(tok or "").strip()
+    if not s or s.lower().startswith(("http://", "https://", "oci://", "oci-registry://", "ssh://", "ldaps://", "ldap://")):
+        return False
+    try:
+        pf = Path(s).expanduser()
+        return not pf.is_symlink() and pf.is_dir()
+    except Exception:
+        return False
+
+
+def _print_cli_quickstart() -> None:
+    lines = [
+        "DEADHAND CLI v0.1.0 (ABI=1000) — Enterprise AppSec, EASM & Compliance Quick-Start",
+        "",
+        "  Launch Studio UI      : deadhand                      (or: deadhand-studio / deadhand-cli --ui)",
+        "  System Diagnostics    : deadhand-cli --doctor         (or: deadhand-cli doctor)",
+        "  Saved Projects        : deadhand-cli --list-projects  (or: deadhand-cli projects)",
+        "  Web / Domain Audit    : deadhand-cli -t example.com   (or: deadhand-cli scan example.com)",
+        "  White-Box SAST / SCA  : deadhand-cli --source-path ./repo",
+        "  Container LSC / SBOM  : deadhand-cli -t oci://image.tar",
+        "  6-Layer Unified Sieve : deadhand-cli audit <target|--manifest deadhand.yaml>",
+        "  All 70+ CLI Flags     : deadhand-cli --help",
+    ]
+    print("\n".join(lines))
+
+
+def _load_validated_cli_spec_json(raw_arg: str, flag_name: str) -> tuple[bool, str]:
+    s = str(raw_arg or "").strip()
+    if not s:
+        return True, ""
+    pf = Path(s).expanduser()
+    if pf.is_symlink() or not pf.is_file():
+        print(f"[ERR] {flag_name} file not found or symlink: {raw_arg}", file=sys.stderr)
+        return False, ""
+    from core.unified_sieve_orchestrator import _load_spec_file_as_json_text
+    txt = _load_spec_file_as_json_text(str(pf), None)
+    if not txt.strip():
+        print(f"[ERR] {flag_name} could not be parsed as JSON/YAML: {raw_arg}", file=sys.stderr)
+        return False, ""
+    try:
+        parsed_obj = json.loads(txt)
+    except Exception as exc:
+        print(f"[ERR] Invalid {flag_name} JSON payload ({exc}): {raw_arg}", file=sys.stderr)
+        return False, ""
+    if not isinstance(parsed_obj, (dict, list)):
+        print(f"[ERR] {flag_name} root must be a JSON/YAML object or list: {raw_arg}", file=sys.stderr)
+        return False, ""
+    return True, txt
+
+
+def _build_project_json_summary(db: DatabaseManager, pid: int, target_lbl: str, artifacts: dict) -> dict:
+    bnd = db.get_project_bundle(pid)
+    proj_row = bnd.get("project") or {}
+    sev_counts = {"Critical": 0, "High": 0, "Medium": 0, "Low": 0}
+    act_count = 0
+    for f in (bnd.get("findings") or []):
+        if f.get("triage_status") in ("False-Positive", "Remediated", "Risk-Accepted"):
+            continue
+        sv = str(f.get("severity") or "").capitalize()
+        if sv in sev_counts:
+            sev_counts[sv] += 1
+            act_count += 1
+    return {
+        "ok": True,
+        "project_id": int(pid),
+        "target": str(proj_row.get("primary_target") or target_lbl or ""),
+        "findings_count": act_count,
+        "chains_count": len(bnd.get("bug_chains") or []),
+        "severity_counts": sev_counts,
+        "artifacts": dict(artifacts or {}),
+    }
+
+
 def _normalize_audit_subcommand_argv(raw_argv: list[str]) -> list[str]:
-    if not raw_argv or raw_argv[0] != "audit":
+    if not raw_argv:
         return raw_argv
+    cmd0 = raw_argv[0]
     rest = list(raw_argv[1:])
+    if cmd0 == "doctor":
+        return ["--doctor", *rest]
+    if cmd0 == "version":
+        return ["-h"] if any(t in ("-h", "--help") for t in rest) else ["--version"]
+    if cmd0 == "benchmark":
+        return ["--benchmark", *rest]
+    if cmd0 == "intel-status":
+        return ["--intel-status", *rest]
+    if cmd0 in ("projects", "list-projects"):
+        return ["--list-projects", *rest]
+    if cmd0 == "ui":
+        if any(t in ("-h", "--help") for t in rest):
+            return ["-h"]
+        if any(t == "--ui" or t.startswith("--ui=") for t in rest):
+            return rest
+        if not rest or rest[0].startswith("-"):
+            return ["--ui", "127.0.0.1:8480", *rest]
+        return ["--ui", rest[0], *rest[1:]]
+    if cmd0 == "scan":
+        if any(t in ("-h", "--help") for t in rest):
+            return ["-h"]
+        if not rest:
+            return ["-t", ""]
+        has_t = any(t in ("-t", "--target") or t.startswith("--target=") for t in rest)
+        has_sp = any(t == "--source-path" or t.startswith("--source-path=") for t in rest)
+        if not has_t and not rest[0].startswith("-"):
+            if not has_sp and _is_local_directory_target(rest[0]):
+                return ["--source-path", rest[0], *rest[1:]]
+            return ["-t", rest[0], *rest[1:]]
+        return rest
+    if not cmd0.startswith("-") and cmd0 not in _KNOWN_CLI_SUBCOMMANDS:
+        has_t0 = any(t in ("-t", "--target") or t.startswith("--target=") for t in raw_argv)
+        has_sp0 = any(t == "--source-path" or t.startswith("--source-path=") for t in raw_argv)
+        if not has_t0:
+            if not has_sp0 and _is_local_directory_target(cmd0):
+                return ["--source-path", cmd0, *rest]
+            return ["-t", cmd0, *rest]
+        return raw_argv
+    if cmd0 != "audit":
+        return raw_argv
     if any(t in ("-h", "--help") for t in rest):
         return ["-h"]
     bool_flags = {
         "--json", "--no-cli", "--debug-wire", "--fail-on-drift",
         "--ui-no-open", "--ui-allow-remote", "--allow-loopback-db-mirror",
         "--benchmark", "--doctor", "--intel-status", "--rebuild-intel",
-        "--mcp-server", "--list-languages",
+        "--mcp-server", "--list-languages", "--list-projects",
     }
     out: list[str] = []
     has_manifest = False
@@ -731,7 +873,11 @@ def _normalize_audit_subcommand_argv(raw_argv: list[str]) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     import subprocess as _sp
-    eff_argv = _normalize_audit_subcommand_argv(list(sys.argv[1:] if argv is None else argv))
+    raw_in = list(sys.argv[1:] if argv is None else argv)
+    if not raw_in:
+        _print_cli_quickstart()
+        return 0
+    eff_argv = _normalize_audit_subcommand_argv(raw_in)
     args = build_parser().parse_args(eff_argv)
     if args.list_languages:
         print(json.dumps({"default": "en", "languages": get_ordered_languages()}, indent=2, ensure_ascii=False))
@@ -963,8 +1109,10 @@ def main(argv: list[str] | None = None) -> int:
 
     from core.compliance_exporter import redact_export_credentials
 
+    log_out = sys.stderr if bool(args.json) else sys.stdout
+
     def _log(msg: str) -> None:
-        print(f"[{time.strftime('%H:%M:%S')}] {redact_export_credentials(msg)}", flush=True)
+        print(f"[{time.strftime('%H:%M:%S')}] {redact_export_credentials(msg)}", file=log_out, flush=True)
 
     try:
         db = _open_cli_db(args)
@@ -987,6 +1135,33 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
         )
     triage = DeadHandTriageEngine(db, args.reports_dir, lang=args.lang)
 
+    if bool(args.list_projects):
+        rows_lp = [
+            {
+                "id": int(p.get("id") or 0),
+                "name": str(p.get("name") or ""),
+                "primary_target": str(p.get("primary_target") or ""),
+                "scan_profile": str(p.get("scan_profile") or "external_easm"),
+                "status": str(p.get("status") or ""),
+                "created_at": str(p.get("created_at") or ""),
+            }
+            for p in db.get_projects()
+        ]
+        if bool(args.json):
+            print(json.dumps({"ok": True, "count": len(rows_lp), "projects": rows_lp}, indent=2, ensure_ascii=False))
+        elif not rows_lp:
+            print("No saved projects in DEADHAND state DB. Run 'deadhand-cli -t <target>' or 'deadhand-studio' to create one.")
+        else:
+            hdr_lp = f"{'ID':>4}  {'NAME':<24}  {'TARGET':<28}  {'PROFILE':<23}  {'STATUS':<22}  {'CREATED_AT'}"
+            print(hdr_lp)
+            print("-" * len(hdr_lp))
+            for r_lp in rows_lp:
+                print(
+                    f"{r_lp['id']:>4}  {r_lp['name'][:24]:<24}  {r_lp['primary_target'][:28]:<28}  "
+                    f"{r_lp['scan_profile'][:23]:<23}  {r_lp['status'][:22]:<22}  {r_lp['created_at']}"
+                )
+        return 0
+
     if args.sla_report > 0:
         from core.compliance_exporter import build_sla_executive_report
         if not db.get_project(int(args.sla_report)):
@@ -995,18 +1170,81 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
         print(json.dumps(build_sla_executive_report(db, int(args.sla_report)), indent=2, ensure_ascii=False))
         return 0
 
+    ok_oa, oa_json = _load_validated_cli_spec_json(args.openapi_spec, "--openapi-spec")
+    if not ok_oa:
+        return 1
+    ok_pm, pm_json = _load_validated_cli_spec_json(args.postman_spec, "--postman-spec")
+    if not ok_pm:
+        return 1
+    ok_har, har_json = _load_validated_cli_spec_json(args.proxy_har, "--proxy-har")
+    if not ok_har:
+        return 1
+
     if str(args.audit_manifest or "").strip():
-        from core.unified_sieve_orchestrator import run_unified_sieve_audit
+        from core.unified_sieve_orchestrator import (
+            _normalize_auth_header_map,
+            load_or_classify_sieve_manifest,
+            run_unified_sieve_audit,
+        )
         target_spec = str(args.audit_manifest).strip()
         p_chk = Path(target_spec).expanduser()
         if p_chk.is_symlink():
             print(json.dumps({"ok": False, "error": "symlink_manifest_blocked"}), file=sys.stderr)
             return 1
+        try:
+            plan_sv = load_or_classify_sieve_manifest(
+                target_spec,
+                bola_mode=str(args.bola_mode or "readonly"),
+                proxy_url=px_cli,
+            )
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}), file=sys.stderr)
+            return 1
+        if args.in_scope.strip():
+            plan_sv["in_scope"] = args.in_scope.strip()
+        if args.out_of_scope.strip():
+            plan_sv["out_of_scope"] = args.out_of_scope.strip()
+        if args.source_path.strip():
+            sp_sv = Path(args.source_path.strip()).expanduser()
+            if sp_sv.is_symlink() or not sp_sv.exists():
+                print(json.dumps({"ok": False, "error": "invalid_source_path"}), file=sys.stderr)
+                return 1
+            sp_res = str(sp_sv.resolve())
+            if sp_res not in plan_sv["source_targets"]:
+                plan_sv["source_targets"].append(sp_res)
+        cli_ra = _normalize_auth_header_map(args.auth_a) if args.auth_a.strip() else {}
+        cli_rb = _normalize_auth_header_map(args.auth_b) if args.auth_b.strip() else {}
+        cli_adm = _normalize_auth_header_map(args.auth_admin) if args.auth_admin.strip() else {}
+        if any((oa_json, pm_json, har_json, cli_ra, cli_rb, cli_adm)):
+            raw_bu = args.target.strip() or str(plan_sv.get("primary_target") or "").strip()
+            norm_bu = ""
+            if raw_bu and raw_bu != "sieve.local" and not raw_bu.lower().startswith(("oci://", "oci-registry://", "ssh://", "ldaps://", "ldap://")):
+                if raw_bu.lower().startswith(("http://", "https://")):
+                    norm_bu = raw_bu.rstrip("/")
+                elif not Path(raw_bu).expanduser().exists() and "/" not in raw_bu:
+                    norm_bu = f"https://{raw_bu}"
+            if not plan_sv["api_targets"]:
+                plan_sv["api_targets"].append({"base_url": norm_bu} if norm_bu else {})
+            for api_t in plan_sv["api_targets"]:
+                if norm_bu and not api_t.get("base_url"):
+                    api_t["base_url"] = norm_bu
+                if oa_json and not api_t.get("openapi_json"):
+                    api_t["openapi_json"] = oa_json
+                if pm_json and not api_t.get("postman_json"):
+                    api_t["postman_json"] = pm_json
+                if har_json and not api_t.get("proxy_har_json"):
+                    api_t["proxy_har_json"] = har_json
+                if cli_adm and not api_t.get("admin_auth"):
+                    api_t["admin_auth"] = cli_adm
+                if cli_ra and not api_t.get("role_a_auth"):
+                    api_t["role_a_auth"] = cli_ra
+                if cli_rb and not api_t.get("role_b_auth"):
+                    api_t["role_b_auth"] = cli_rb
         default_rep = str(RUNTIME_DIR / "reports")
         exp_rep_dir = args.reports_dir if (not args.json or str(args.reports_dir) != default_rep) else None
         rep_sv = run_unified_sieve_audit(
             db,
-            target_spec,
+            plan_sv,
             bola_mode=str(args.bola_mode or "readonly"),
             proxy_url=px_cli,
             resume_project_id=int(args.resume_project or 0),
@@ -1153,13 +1391,16 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
         triage.run_triage_and_chaining(pid, _log)
         rep = triage.generate_reports(pid)
         art = cli_orchestrator.export_project_artifacts(db, pid, reports_dir=args.reports_dir)
+        exp_arts = {"html_report": rep["html_path"], "markdown_report": rep["markdown_path"], **art}
         if int(args.cis_level) in (1, 2):
             from core.compliance_exporter import build_cis_benchmark_report
             cis_rep_e = build_cis_benchmark_report(db.get_project_bundle(pid), level=int(args.cis_level))
             cis_pf_e = Path(args.reports_dir) / f"project_{pid}_cis_l{int(args.cis_level)}.json"
             _write_secure_file(cis_pf_e, json.dumps(cis_rep_e, indent=2, ensure_ascii=False).encode("utf-8"), mode=0o644)
+            exp_arts["cis_report_json"] = str(cis_pf_e)
             _log(f"[CIS LEVEL-{args.cis_level}] Score={cis_rep_e.get('compliance_pct', 100.0)}% -> {cis_pf_e}")
         _log(f"[EXPORT-ONLY COMPLETE] HTML: {rep['html_path']} | SARIF: {art['sarif_json']} | Compliance: {art['compliance_matrix_json']}")
+        drift_exit_e = 0
         if args.diff_project > 0:
             from core.surface_diff_engine import compute_project_diff, format_diff_report_text
             diff_obj = compute_project_diff(
@@ -1169,9 +1410,14 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
             )
             diff_pf_e = Path(args.reports_dir) / f"project_{pid}_vs_{args.diff_project}_drift.json"
             _write_secure_file(diff_pf_e, json.dumps(diff_obj, indent=2, ensure_ascii=False).encode("utf-8"), mode=0o644)
+            exp_arts["drift_report_json"] = str(diff_pf_e)
             _log("\n" + format_diff_report_text(diff_obj))
             if args.fail_on_drift and diff_obj["drift_level"] in ("CRITICAL_DRIFT", "HIGH_DRIFT"):
-                return 3
+                drift_exit_e = 3
+        if bool(args.json):
+            print(json.dumps(_build_project_json_summary(db, pid, "", exp_arts), indent=2, ensure_ascii=False))
+        if drift_exit_e:
+            return drift_exit_e
         if args.fail_on != "none":
             db.evaluate_project_sla_and_mttr(pid)
             thresh = SEV_RANK[args.fail_on]
@@ -1292,6 +1538,10 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
         role_b_refresh=(auth_cfg_obj.get("role_b_refresh") or auth_cfg_obj.get("role_b_refresh_spec")) if isinstance(auth_cfg_obj, dict) else None,
         since_git_ref=eff_since_git_ref,
         canary_listen=args.canary_listen,
+        bola_mode=args.bola_mode,
+        openapi_json=oa_json,
+        postman_json=pm_json,
+        proxy_har_json=har_json,
     )
 
     cur_phase = "init"
@@ -1311,6 +1561,16 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
             post_rec_st = str((db.get_project(pid) or {}).get("status") or "").strip().upper()
             if post_rec_st in ("SCOPE_BLOCKED", "ABORTED"):
                 _log(f"[HALT] Razvedka pre-flight himoyasi tomonidan to'xtatildi ({post_rec_st}).")
+                if bool(args.json):
+                    print(json.dumps({
+                        "ok": False,
+                        "project_id": int(pid),
+                        "target": str((db.get_project(pid) or {}).get("primary_target") or ""),
+                        "status": post_rec_st,
+                        "findings_count": 0,
+                        "chains_count": 0,
+                        "error": f"preflight_halted_{post_rec_st.lower()}",
+                    }, indent=2, ensure_ascii=False))
                 return 2
             completed_phases.append("recon")
             db.save_scan_checkpoint(pid, cur_phase, completed_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
@@ -1348,16 +1608,19 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
         db.save_scan_checkpoint(pid, "completed", completed_phases, scan_profile=str(prof_spec["id"]), status="AUDIT_READY_FOR_REPORT")
         rep = triage.generate_reports(pid)
         art = cli_orchestrator.export_project_artifacts(db, pid, reports_dir=args.reports_dir)
+        scan_arts = {"html_report": rep["html_path"], "markdown_report": rep["markdown_path"], **art}
         if int(args.cis_level) in (1, 2):
             from core.compliance_exporter import build_cis_benchmark_report
             cis_rep = build_cis_benchmark_report(db.get_project_bundle(pid), level=int(args.cis_level))
             cis_pf = Path(args.reports_dir) / f"project_{pid}_cis_l{int(args.cis_level)}.json"
             _write_secure_file(cis_pf, json.dumps(cis_rep, indent=2, ensure_ascii=False).encode("utf-8"), mode=0o644)
+            scan_arts["cis_report_json"] = str(cis_pf)
             _log(f"[CIS LEVEL-{args.cis_level}] Score={cis_rep.get('compliance_pct', 100.0)}% -> {cis_pf}")
         _log(
             f"[COMPLETE] HTML: {rep['html_path']} | SARIF: {art['sarif_json']} "
             f"| SBOM: {art['cyclonedx_sbom_json']} | JUnit: {art['junit_xml']} | Compliance: {art['compliance_matrix_json']}"
         )
+        drift_exit_s = 0
         if args.diff_project > 0:
             from core.surface_diff_engine import compute_project_diff, format_diff_report_text
             base_b = db.get_project_bundle(args.diff_project)
@@ -1365,15 +1628,20 @@ def _run_main_with_db(args: argparse.Namespace, db: DatabaseManager, px_cli: str
             diff_obj = compute_project_diff(base_b, curr_b, min_qod=int(args.min_qod))
             diff_path = Path(args.reports_dir) / f"project_{pid}_vs_{args.diff_project}_drift.json"
             _write_secure_file(diff_path, json.dumps(diff_obj, indent=2, ensure_ascii=False).encode("utf-8"), mode=0o644)
+            scan_arts["drift_report_json"] = str(diff_path)
             _log("\n" + format_diff_report_text(diff_obj))
             if args.fail_on_drift and diff_obj["drift_level"] in ("CRITICAL_DRIFT", "HIGH_DRIFT"):
-                return 3
+                drift_exit_s = 3
     except KeyboardInterrupt:
         recon.abort_project(pid, _log)
         vuln.abort_project(pid)
         db.pause_project_scan(pid, current_phase=cur_phase, completed_phases=completed_phases, scan_profile=str(prof_spec["id"]))
         return 130
 
+    if bool(args.json):
+        print(json.dumps(_build_project_json_summary(db, pid, "", scan_arts), indent=2, ensure_ascii=False))
+    if drift_exit_s:
+        return drift_exit_s
     if args.fail_on != "none":
         db.evaluate_project_sla_and_mttr(pid)
         thresh = SEV_RANK[args.fail_on]

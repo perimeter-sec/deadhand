@@ -249,7 +249,7 @@ class DeadHandNativeWindow(Gtk.Window):
         hb = Gtk.HeaderBar()
         hb.set_show_close_button(True)
         hb.props.title = tr("win_title", self._lang)
-        hb.props.subtitle = "v0.1.0  •  Rust + Go UDS Daemon + C++17 Native Studio  •  Live Proxy :8088  •  641k+ Threat Intel & 330k+ Notus LSC"
+        hb.props.subtitle = "Enterprise AppSec & Posture Studio v0.1.0"
         self._headerbar = hb
         self.lang_combo = Gtk.ComboBoxText()
         for l_meta in get_ordered_languages():
@@ -257,7 +257,7 @@ class DeadHandNativeWindow(Gtk.Window):
         self.lang_combo.set_active_id(self._lang)
         self.lang_combo.set_tooltip_text(tr("tip_lang_select", self._lang))
         self.lang_combo.connect("changed", self._on_gtk_lang_changed)
-        hb.pack_end(self.lang_combo)
+        self.lang_combo.set_no_show_all(True)
         self.set_titlebar(hb)
 
         if WebKit2 is not None and STUDIO_HTML_PATH.is_file():
@@ -906,7 +906,7 @@ class DeadHandNativeWindow(Gtk.Window):
                         resume_skip_completed=bool(resume),
                     )
                     post_rec_st = str((self.db.get_project(pid) or {}).get("status") or "").strip().upper()
-                    if post_rec_st in ("SCOPE_BLOCKED", "ABORTED"):
+                    if post_rec_st == "SCOPE_BLOCKED" or (post_rec_st == "ABORTED" and not cancel_event.is_set()):
                         self.log_msg(f"[HALT] Razvedka pre-flight himoyasi tomonidan to'xtatildi ({post_rec_st}).")
                         update_prog(0.0, f"To'xtatildi: {post_rec_st}")
                         return

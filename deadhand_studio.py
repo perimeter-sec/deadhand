@@ -100,8 +100,10 @@ def main(argv: list[str] | None = None) -> int:
             return int(deadhand_cli.main() or 0)
         return launch_native_gtk_studio()
 
-    if any(a in ("--ui", "--browser", "--browser-ui") for a in args):
+    if any(a in ("--ui", "--browser", "--browser-ui") for a in args) or (args and args[0] == "ui"):
         cleaned = [a for a in args if a not in ("--browser", "--browser-ui")]
+        if cleaned and cleaned[0] == "ui":
+            cleaned = cleaned[1:]
         if "--ui" not in cleaned:
             cleaned.insert(0, "--ui")
         import deadhand_cli
@@ -109,7 +111,8 @@ def main(argv: list[str] | None = None) -> int:
         sys.argv = [str(BASE_DIR / "deadhand_cli.py"), *cleaned]
         return int(deadhand_cli.main() or 0)
 
-    if args and args[0].startswith("-"):
+    cli_subcmds = {"audit", "doctor", "version", "benchmark", "intel-status", "projects", "list-projects", "scan"}
+    if args and (args[0].startswith("-") or args[0] in cli_subcmds):
         import deadhand_cli
 
         sys.argv = [str(BASE_DIR / "deadhand_cli.py"), *args]

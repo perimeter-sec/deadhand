@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="color-scheme" content="dark">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-6sW6vm0qBKXiFKrmZd8txVXYMOolHU9Qpna+f69hTIY='; img-src data:; connect-src 'self';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-/VAJHAHKRmxZhgI6Blig+roST/1pUoMZBlqO9Ch2jRM='; img-src data:; connect-src 'self';">
 <title>DEADHAND Studio v0.1.0</title>
 <style>
 :root {
@@ -61,31 +61,47 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg);
 .pulse-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
 
 .main-col { display: flex; flex-direction: column; height: 100vh; min-width: 0; overflow: hidden; }
-.topbar { height: 54px; border-bottom: 1px solid var(--border); background: var(--rail); display: flex; align-items: center; gap: 6px; padding: 0 12px; flex-shrink: 0; }
-.input { background: #141419; color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; font-family: var(--sans); outline: none; transition: border-color 0.15s; }
+.topbar { height: 54px; border-bottom: 1px solid var(--border); background: linear-gradient(180deg, #0e0e13 0%, var(--rail) 100%); display: grid; grid-template-columns: auto minmax(190px, 1fr) auto; align-items: center; gap: 12px; padding: 0 14px; flex-shrink: 0; }
+.topbar-zone { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.topbar-ctx { justify-self: start; }
+.topbar-omni { justify-self: center; width: 100%; max-width: 390px; }
+.topbar-exec { justify-self: end; }
+.zone-sep { width: 1px; height: 20px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
+.input { background: #141419; color: var(--text); border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 10px; font-size: 12.5px; font-family: var(--sans); outline: none; transition: border-color 0.15s, box-shadow 0.15s; }
 .select { -webkit-appearance: none; appearance: none; background-color: #141419; color: #f4f4f5; border: 1px solid var(--border-strong); border-radius: 7px; padding: 6px 28px 6px 10px; font-size: 12.5px; font-family: var(--sans); cursor: pointer; outline: none; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23a1a1aa' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 9px center; transition: border-color 0.15s, background-color 0.15s; }
 .select:hover { background-color: #1a1a22; border-color: rgba(255,255,255,0.22); }
 .select option { background-color: #141419; color: #f4f4f5; }
 .select:focus, .input:focus { border-color: rgba(56,189,248,0.65); box-shadow: 0 0 0 2px rgba(56,189,248,0.18); }
 .btn:focus-visible, .nav-item:focus-visible, .seg-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px rgba(56,189,248,0.38); }
-#proj-select { width: 188px; max-width: 205px; font-weight: 600; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-#prof-select { max-width: 175px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
-.search-wrap { position: relative; flex: 1 1 195px; min-width: 180px; max-width: 340px; }
-.search-wrap input { width: 100%; padding-left: 30px; padding-right: 42px; background: #101014; }
-.search-wrap svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--dim); pointer-events: none; }
-.kbd-hint { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 10px; font-family: var(--mono); color: var(--dim); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; pointer-events: none; }
-.search-wrap:focus-within .kbd-hint { display: none; }
-.search-wrap:focus-within input { padding-right: 10px; }
-@media (max-width: 1480px) { .kbd-hint { display: none; } .search-wrap input { padding-right: 10px; } }
+#proj-select { width: 178px; max-width: 196px; font-weight: 600; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+#prof-select { max-width: 164px; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.search-wrap { position: relative; width: 100%; min-width: 170px; }
+.search-wrap input { width: 100%; padding-left: 30px; padding-right: 54px; background: #0e0e13; border-color: rgba(255,255,255,0.1); transition: border-color 0.16s, box-shadow 0.16s, background-color 0.16s; }
+.search-wrap:focus-within input { background: #121218; border-color: rgba(56,189,248,0.62); box-shadow: 0 0 0 3px rgba(56,189,248,0.15), 0 6px 18px rgba(0,0,0,0.38); }
+.search-wrap > svg { position: absolute; left: 9px; top: 50%; transform: translateY(-50%); width: 14px; height: 14px; color: var(--dim); pointer-events: none; transition: color 0.15s; }
+.search-wrap:focus-within > svg { color: var(--cyan); }
+.kbd-hint { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); font-size: 10px; font-family: var(--mono); color: var(--dim); border: 1px solid var(--border); background: rgba(255,255,255,0.03); border-radius: 4px; padding: 1px 5px; pointer-events: none; }
+.omni-clear { position: absolute; right: 7px; top: 50%; transform: translateY(-50%); width: 18px; height: 18px; border-radius: 50%; border: none; background: rgba(255,255,255,0.09); color: var(--muted); font-size: 13px; line-height: 1; display: none; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.omni-clear:hover { background: rgba(244,63,94,0.22); color: #fff; }
+.search-wrap.has-val .omni-clear { display: inline-flex; }
+.search-wrap.has-val .kbd-hint, .search-wrap:focus-within .kbd-hint { display: none; }
+.search-wrap:focus-within input, .search-wrap.has-val input { padding-right: 28px; }
+@media (max-width: 1480px) { .kbd-hint { display: none; } .search-wrap input { padding-right: 26px; } }
 .auth-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); box-shadow: 0 0 7px rgba(52,211,153,0.75); display: none; flex-shrink: 0; }
 .auth-dot.on { display: inline-block; }
 
-.btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 7px; font-size: 12px; font-weight: 500; border: 1px solid var(--border); background: var(--card-alt); color: var(--text); cursor: pointer; white-space: nowrap; transition: all 0.12s; }
+.btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 7px; font-size: 12px; font-weight: 500; border: 1px solid var(--border); background: var(--card-alt); color: var(--text); cursor: pointer; white-space: nowrap; transition: all 0.14s ease; }
 .btn:hover { background: var(--hover); border-color: var(--border-strong); }
 .btn-primary { background: var(--brand); color: var(--brand-fg); border-color: var(--brand); font-weight: 600; }
 .btn-primary:hover { background: #e4e4e7; border-color: #e4e4e7; }
 .btn-danger { color: var(--rose); border-color: rgba(244,63,94,0.25); background: rgba(244,63,94,0.08); }
 .btn-danger:hover { background: rgba(244,63,94,0.16); }
+.btn-ghost-del { color: var(--dim); border-color: transparent; background: transparent; padding: 6px 7px; }
+.btn-ghost-del:hover { color: var(--rose); border-color: rgba(244,63,94,0.28); background: rgba(244,63,94,0.09); }
+.btn-ghost-del.confirm-arm { color: #fff; background: rgba(244,63,94,0.24); border-color: rgba(251,113,133,0.72); box-shadow: 0 0 0 2px rgba(244,63,94,0.18); padding: 6px 10px; font-weight: 600; }
+.btn-ghost-del .del-arm-lbl { display: none; font-size: 11px; letter-spacing: 0.2px; }
+.btn-ghost-del.confirm-arm .del-arm-lbl { display: inline; }
+.btn-idle { opacity: 0.36; pointer-events: none; filter: saturate(0.3); }
 .btn-warn { color: var(--amber); border-color: rgba(251,191,36,0.25); background: rgba(251,191,36,0.08); }
 .btn-warn:hover { background: rgba(251,191,36,0.15); }
 .btn-verify { color: var(--emerald); border-color: rgba(52,211,153,0.34); background: rgba(16,185,129,0.11); font-weight: 600; }
@@ -105,16 +121,25 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg);
 .status-dot.running { background: var(--cyan); animation: blink 1s infinite; }
 @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
 
-.kpi-strip { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; padding: 12px 16px; flex-shrink: 0; }
-.kpi-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; display: flex; flex-direction: column; gap: 4px; }
-.kpi-lbl { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.6px; color: var(--dim); display: flex; justify-content: space-between; align-items: center; }
+.kpi-strip { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; padding: 11px 16px; flex-shrink: 0; transition: padding 0.16s ease; }
+.kpi-card { position: relative; overflow: hidden; background: linear-gradient(180deg, rgba(255,255,255,0.028) 0%, rgba(18,18,22,0.98) 100%); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; display: flex; flex-direction: column; gap: 4px; transition: border-color 0.15s, padding 0.15s; }
+.kpi-card::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 2px; background: linear-gradient(90deg, var(--kpi-accent, rgba(56,189,248,0.6)), transparent 85%); opacity: 0.9; }
+.kpi-card:hover { border-color: var(--border-strong); }
+.kpi-lbl { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.6px; color: var(--dim); display: flex; justify-content: space-between; align-items: center; gap: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .kpi-val { font-size: 20px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; letter-spacing: -0.3px; }
-.kpi-sub { font-size: 11.5px; color: var(--muted); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.kpi-sub { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; display: inline-flex; gap: 5px; align-items: center; flex-wrap: wrap; background: rgba(255,255,255,0.03); border: 1px solid rgba(255,255,255,0.05); border-radius: 99px; padding: 1px 8px; width: fit-content; max-width: 100%; }
+.kpi-strip.kpi-compact { padding: 6px 16px; gap: 8px; }
+.kpi-strip.kpi-compact .kpi-card { flex-direction: row; align-items: center; justify-content: space-between; padding: 5px 11px; border-radius: 8px; gap: 8px; }
+.kpi-strip.kpi-compact .kpi-val { font-size: 14.5px; }
+.kpi-strip.kpi-compact .kpi-sub { display: none; }
 
 .workspace { flex: 1; min-height: 0; padding: 0 16px 12px; display: flex; flex-direction: column; overflow: hidden; }
 .page { display: none; height: 100%; min-height: 0; }
 .page.active { display: flex; flex-direction: column; gap: 10px; }
-.split-view { display: grid; grid-template-columns: 1.45fr 1fr; gap: 12px; height: 100%; min-height: 0; }
+.split-view { display: grid; grid-template-columns: minmax(280px, var(--split-left, 58%)) 8px minmax(260px, 1fr); gap: 4px; height: 100%; min-height: 0; }
+.split-resizer { position: relative; cursor: col-resize; display: flex; align-items: center; justify-content: center; border-radius: 4px; user-select: none; }
+.split-resizer::after { content: ""; width: 2px; height: 38px; border-radius: 99px; background: rgba(255,255,255,0.1); transition: background 0.14s, height 0.14s; }
+.split-resizer:hover::after, .split-resizer.dragging::after { background: var(--cyan); height: 64px; box-shadow: 0 0 8px rgba(56,189,248,0.5); }
 .panel { background: var(--card); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; min-height: 0; min-width: 0; overflow: hidden; }
 .panel-hdr { padding: 9px 14px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; background: rgba(255,255,255,0.012); }
 .panel-title { font-size: 12px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 8px; }
@@ -151,9 +176,31 @@ tbody td { padding: 8px 12px; font-size: 12.5px; font-variant-numeric: tabular-n
 .chain-step { background: #0d0d11; border: 1px solid var(--border-strong); border-radius: 7px; padding: 5px 10px; font-family: var(--mono); font-size: 11.5px; color: var(--cyan); }
 .chain-arrow { color: var(--dim); font-weight: 700; }
 
-.console-drawer { border-top: 1px solid var(--border); background: #0a0a0d; height: 155px; display: none; flex-direction: column; flex-shrink: 0; }
+.console-drawer { border-top: 1px solid var(--border); background: #09090c; height: 165px; min-height: 130px; max-height: 420px; display: none; flex-direction: column; flex-shrink: 0; position: relative; }
 .console-drawer.open { display: flex; }
-.console-log { flex: 1; overflow: auto; padding: 8px 16px; font-family: var(--mono); font-size: 11.5px; line-height: 1.5; color: #a1a1aa; white-space: pre-wrap; }
+.console-resizer { height: 5px; cursor: row-resize; display: flex; align-items: center; justify-content: center; flex-shrink: 0; background: rgba(255,255,255,0.015); }
+.console-resizer::after { content: ""; width: 42px; height: 2px; border-radius: 99px; background: rgba(255,255,255,0.14); transition: background 0.14s, width 0.14s; }
+.console-resizer:hover::after, .console-resizer.dragging::after { background: var(--cyan); width: 72px; }
+.console-log { flex: 1; overflow: auto; padding: 6px 16px 10px; font-family: var(--mono); font-size: 11.5px; line-height: 1.52; color: #a1a1aa; }
+.log-ln { white-space: pre-wrap; word-break: break-word; padding: 1px 0; }
+.log-rose { color: var(--rose); font-weight: 500; }
+.log-emerald { color: var(--emerald); }
+.log-cyan { color: var(--cyan); }
+.log-amber { color: var(--amber); }
+
+.launchpad-wrap { padding: 26px 22px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; min-height: 270px; text-align: center; }
+.launchpad-head { display: flex; flex-direction: column; align-items: center; gap: 6px; max-width: 520px; }
+.launchpad-title { font-size: 14px; font-weight: 700; color: #fff; letter-spacing: 0.2px; }
+.launchpad-sub { font-size: 12px; color: var(--muted); line-height: 1.45; }
+.launchpad-grid { display: grid; grid-template-columns: repeat(3, minmax(150px, 215px)); gap: 10px; width: 100%; max-width: 680px; }
+.lp-card { background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(14,14,19,0.95)); border: 1px solid var(--border); border-radius: 10px; padding: 12px; text-align: left; cursor: pointer; display: flex; flex-direction: column; gap: 7px; transition: border-color 0.15s, transform 0.12s, background 0.15s; color: var(--text); }
+.lp-card:hover { border-color: rgba(56,189,248,0.48); background: #16161f; transform: translateY(-1px); }
+.lp-ico { width: 28px; height: 28px; border-radius: 7px; background: rgba(56,189,248,0.1); border: 1px solid rgba(56,189,248,0.24); display: grid; place-items: center; color: var(--cyan); }
+.lp-name { font-size: 12px; font-weight: 600; color: #fff; }
+.lp-desc { font-size: 11px; color: var(--dim); line-height: 1.38; }
+html[dir="rtl"] .lp-card { text-align: right; }
+html[dir="rtl"] .search-wrap > svg { left: auto; right: 9px; }
+html[dir="rtl"] .omni-clear { right: auto; left: 7px; }
 
 .modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,0.68); backdrop-filter: blur(4px); display: none; place-items: center; z-index: 50; }
 .modal-backdrop.open { display: grid; }
@@ -268,44 +315,50 @@ html[dir="rtl"] .topo-dot { margin-right: 0; margin-left: 5px; }
   </aside>
   <main class="main-col">
     <header class="topbar">
-      <select id="proj-select" class="select"></select>
-      <button class="btn btn-icon btn-danger" data-i18n-title="tip_delete_project" title="Delete current project" data-ipc-cmd="delete_project">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
-      </button>
-
-      <div class="search-wrap">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input id="global-q" class="input" data-i18n-placeholder="ph_global_search" placeholder="Search (host, port, route, CVE, CWE)...">
-        <span class="kbd-hint">Ctrl+K / /</span>
+      <div class="topbar-zone topbar-ctx">
+        <select id="proj-select" class="select"></select>
+        <button class="btn btn-icon btn-ghost-del" id="btn-del-proj" data-i18n-title="tip_delete_project" title="Delete current project" data-ui-act="arm_or_delete_project">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+          <span class="del-arm-lbl">Confirm?</span>
+        </button>
+        <span class="zone-sep"></span>
+        <select id="prof-select" class="select">
+          <option value="external_easm">External EASM</option>
+          <option value="passive_light">Safe Passive</option>
+          <option value="internal_lan">Internal LAN</option>
+          <option value="deep_web_dast">Deep Web/API</option>
+          <option value="credentialed_compliance">Compliance/LSC</option>
+          <option value="enterprise_deep">Enterprise Deep (49-Native)</option>
+        </select>
+        <button class="btn" data-open-modal="modal-auth">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span data-i18n="btn_auth_proxy">Auth / Proxy</span>
+          <span class="auth-dot" id="auth-cfg-dot" data-i18n-title="tip_auth_active" title="Auth or Proxy active"></span>
+        </button>
       </div>
 
-      <select id="prof-select" class="select">
-        <option value="external_easm">External EASM</option>
-        <option value="passive_light">Safe Passive</option>
-        <option value="internal_lan">Internal LAN</option>
-        <option value="deep_web_dast">Deep Web/API</option>
-        <option value="credentialed_compliance">Compliance/LSC</option>
-        <option value="enterprise_deep">Enterprise Deep (49-Native)</option>
-      </select>
+      <div class="topbar-zone topbar-omni">
+        <div class="search-wrap" id="omni-search-wrap">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="global-q" class="input" data-i18n-placeholder="ph_global_search" placeholder="Search (host, port, route, CVE, CWE)...">
+          <button type="button" class="omni-clear" id="btn-clear-q" data-ui-act="clear_global_q" aria-label="Clear">&times;</button>
+          <span class="kbd-hint">Ctrl+K</span>
+        </div>
+      </div>
 
-      <button class="btn" data-open-modal="modal-auth">
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        <span data-i18n="btn_auth_proxy">Auth / Proxy</span>
-        <span class="auth-dot" id="auth-cfg-dot" data-i18n-title="tip_auth_active" title="Auth or Proxy active"></span>
-      </button>
-      <select id="lang-select" class="select" data-i18n-title="tip_lang_select" title="Interface &amp; Report Language">
-        <option value="en">English</option>
-        <option value="ru">Русский</option>
-        <option value="fr">Français</option>
-        <option value="de">Deutsch</option>
-        <option value="pt">Português</option>
-        <option value="ar">العربية</option>
-        <option value="zh">简体中文</option>
-        <option value="ko">한국어</option>
-        <option value="uz">O'zbek</option>
-      </select>
-
-      <div style="margin-inline-start:auto;display:flex;align-items:center;gap:6px;">
+      <div class="topbar-zone topbar-exec">
+        <select id="lang-select" class="select" data-i18n-title="tip_lang_select" title="Interface &amp; Report Language">
+          <option value="en">English</option>
+          <option value="ru">Русский</option>
+          <option value="fr">Français</option>
+          <option value="de">Deutsch</option>
+          <option value="pt">Português</option>
+          <option value="ar">العربية</option>
+          <option value="zh">简体中文</option>
+          <option value="ko">한국어</option>
+          <option value="uz">O'zbek</option>
+        </select>
+        <span class="zone-sep"></span>
         <div class="seg-group">
           <button class="seg-btn" data-i18n="btn_phase_recon" data-trigger-run="recon">1·Recon</button>
           <button class="seg-btn" data-i18n="btn_phase_vuln" data-trigger-run="vuln">2·Audit</button>
@@ -315,8 +368,8 @@ html[dir="rtl"] .topo-dot { margin-right: 0; margin-left: 5px; }
           <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
           <span data-i18n="btn_full_scan">Full Scan</span>
         </button>
-        <button class="btn btn-warn" data-i18n="btn_pause" data-ipc-cmd="pause_resume">Pause</button>
-        <button class="btn btn-danger" data-i18n="btn_stop" data-ipc-cmd="abort">Stop</button>
+        <button class="btn btn-warn btn-idle" id="btn-top-pause" data-i18n="btn_pause" data-ipc-cmd="pause_resume">Pause</button>
+        <button class="btn btn-danger btn-idle" id="btn-top-stop" data-i18n="btn_stop" data-ipc-cmd="abort">Stop</button>
       </div>
     </header>
 
@@ -328,33 +381,33 @@ html[dir="rtl"] .topo-dot { margin-right: 0; margin-left: 5px; }
       <div class="prog-fill" id="prog-fill" style="width:0%"></div>
     </div>
 
-    <section class="kpi-strip">
-      <div class="kpi-card">
+    <section class="kpi-strip" id="kpi-strip">
+      <div class="kpi-card" style="--kpi-accent:rgba(56,189,248,0.68)">
         <div class="kpi-lbl" data-i18n="kpi_domains">Subdomains &amp; DNS</div>
         <div class="kpi-val" id="k-dom">0</div>
         <div class="kpi-sub" id="k-dom-sub">0 unique IP addresses</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card" style="--kpi-accent:rgba(129,140,248,0.68)">
         <div class="kpi-lbl" data-i18n="kpi_web">Web Services</div>
         <div class="kpi-val" id="k-http">0</div>
         <div class="kpi-sub" id="k-http-sub">0 open network ports</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card" style="--kpi-accent:rgba(56,189,248,0.58)">
         <div class="kpi-lbl" data-i18n="kpi_endpoints">APIs &amp; Endpoints</div>
         <div class="kpi-val" id="k-ep">0</div>
         <div class="kpi-sub" id="k-ep-sub">0 JS bundles analyzed</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card" style="--kpi-accent:rgba(251,113,133,0.72)">
         <div class="kpi-lbl" data-i18n="kpi_findings">Security Findings</div>
         <div class="kpi-val" id="k-find">0</div>
         <div class="kpi-sub" id="k-find-sub">0 chains</div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card" style="--kpi-accent:rgba(52,211,153,0.72)">
         <div class="kpi-lbl" data-i18n="kpi_posture">Posture Index</div>
         <div class="kpi-val" id="k-score">100<span style="font-size:13px;color:var(--dim)">/100</span></div>
         <div class="kpi-sub" id="k-sev-pills"></div>
       </div>
-      <div class="kpi-card">
+      <div class="kpi-card" style="--kpi-accent:rgba(251,191,36,0.7)">
         <div class="kpi-lbl" data-i18n="kpi_sieve_eps">6-Layer Sieve &amp; CVSS v4.0</div>
         <div class="kpi-val" id="k-sieve">0.0</div>
         <div class="kpi-sub" id="k-sieve-sub">0/6 layers · EPS</div>
@@ -379,7 +432,7 @@ html[dir="rtl"] .topo-dot { margin-right: 0; margin-left: 5px; }
             </div>
             <div class="scroll-area" id="surf-table-wrap"></div>
           </div>
-
+          <div class="split-resizer" data-split-resizer="1" role="separator" aria-orientation="vertical"></div>
           <div class="panel">
             <div class="panel-hdr">
               <div class="panel-title"><span data-i18n="hdr_target_dossier">Target Dossier</span> <span class="pill pill-info" id="dos-host-pill">-</span></div>
@@ -412,7 +465,7 @@ html[dir="rtl"] .topo-dot { margin-right: 0; margin-left: 5px; }
             <div id="proxy-ca-banner" style="display:none;padding:6px 12px;background:rgba(16,185,129,0.08);border-bottom:1px solid var(--border);font-size:11px;color:var(--emerald);"></div>
             <div class="scroll-area" id="ep-table-wrap"></div>
           </div>
-
+          <div class="split-resizer" data-split-resizer="1" role="separator" aria-orientation="vertical"></div>
           <div class="panel">
             <div class="panel-hdr">
               <div class="panel-title">HTTP Repeater</div>
@@ -464,7 +517,7 @@ html[dir="rtl"] .topo-dot { margin-right: 0; margin-left: 5px; }
             </div>
             <div class="scroll-area" id="vuln-table-wrap"></div>
           </div>
-
+          <div class="split-resizer" data-split-resizer="1" role="separator" aria-orientation="vertical"></div>
           <div class="panel">
             <div class="panel-hdr">
               <div class="panel-title" data-i18n="hdr_vuln_patch">Finding Analysis &amp; Fix Patch</div>
@@ -556,7 +609,7 @@ html[dir="rtl"] .topo-dot { margin-right: 0; margin-left: 5px; }
               </div>
             </div>
           </div>
-
+          <div class="split-resizer" data-split-resizer="1" role="separator" aria-orientation="vertical"></div>
           <div class="panel">
             <div class="panel-hdr"><div class="panel-title" data-i18n="hdr_export_out">Export &amp; Drift Output</div></div>
             <pre class="code-box selectable" id="report-preview" data-i18n="emp_report_hint" style="margin:12px;flex:1;overflow:auto;">Use the actions on the left to generate executive reports or compare surface drift...</pre>
@@ -580,6 +633,7 @@ html[dir="rtl"] .topo-dot { margin-right: 0; margin-left: 5px; }
     </div>
 
     <div class="console-drawer" id="console-drawer">
+      <div class="console-resizer" id="console-resizer" role="separator" aria-orientation="horizontal"></div>
       <div class="panel-hdr" style="padding:5px 14px;">
         <div class="panel-title" data-i18n="hdr_live_console" style="font-size:11px;color:var(--cyan);">LIVE TELEMETRY &amp; EXECUTION CONSOLE</div>
         <div style="display:flex;gap:6px;">
@@ -705,7 +759,8 @@ const S = {
   selectedHost: '', selectedEp: null, selectedFindId: null,
   logCount: 0, logLines: [], zoom: 1, panX: 0, panY: 0, briefText: '',
   findingDiffs: {}, lastRoleDiff: null, diffPairMode: 'ab', reverifyingId: 0,
-  hasRepOutput: false, hasReportOutput: false, isScanActive: false
+  hasRepOutput: false, hasReportOutput: false, isScanActive: false,
+  delArmed: false, delArmTimer: null
 };
 
 function normalizeStudioLang(raw) {
@@ -855,13 +910,133 @@ function ipc(action, payload = {}) {
 function openModal(id) { document.getElementById(id).classList.add('open'); }
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 function toggleConsole() { document.getElementById('console-drawer').classList.toggle('open'); }
-function clearConsole() { document.getElementById('console-log').textContent = ''; S.logLines = []; S.logCount = 0; document.getElementById('nb-logs').textContent = '0'; }
+
+function classifyConsoleLogClass(line) {
+  const s = String(line || '');
+  if (/\[(?:ERR|FAIL|HALT|PROXY-FAIL-CLOSED|SCOPE-BLOCKED|SSRF-BLOCKED|READ-ONLY-BLOCKED|READ-ONLY-GUARD)\b/i.test(s)) return 'log-ln log-rose';
+  if (/\[(?:CONFIRMED|COMPLETE|EXPORT-ONLY COMPLETE|OK|REMEDIATED)\b/i.test(s)) return 'log-ln log-emerald';
+  if (/\[(?:PROGRESS\b|INIT\b|RESUME\b|RE-TRIAGE\b|KEV-SYNC\b|JWT AUDIT\b)/i.test(s)) return 'log-ln log-cyan';
+  if (/\[(?:WARN|PAUSE|ABORT|BUSY)\b/i.test(s)) return 'log-ln log-amber';
+  return 'log-ln';
+}
+function renderConsoleLogs() {
+  const el = document.getElementById('console-log');
+  if (!el) return;
+  el.replaceChildren();
+  const frag = document.createDocumentFragment();
+  (S.logLines || []).forEach(ln => {
+    const row = document.createElement('div');
+    row.className = classifyConsoleLogClass(ln);
+    row.textContent = String(ln ?? '');
+    frag.appendChild(row);
+  });
+  el.appendChild(frag);
+  el.scrollTop = el.scrollHeight;
+}
+function appendConsoleLogLines(incoming) {
+  const el = document.getElementById('console-log');
+  if (!el || !Array.isArray(incoming) || !incoming.length) return;
+  S.logLines = (S.logLines || []).concat(incoming);
+  if (S.logLines.length > 600) {
+    S.logLines = S.logLines.slice(-600);
+    renderConsoleLogs();
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  incoming.forEach(ln => {
+    const row = document.createElement('div');
+    row.className = classifyConsoleLogClass(ln);
+    row.textContent = String(ln ?? '');
+    frag.appendChild(row);
+  });
+  el.appendChild(frag);
+  el.scrollTop = el.scrollHeight;
+}
+function clearConsole() {
+  const el = document.getElementById('console-log');
+  if (el) el.replaceChildren();
+  S.logLines = [];
+  S.logCount = 0;
+  document.getElementById('nb-logs').textContent = '0';
+}
+function disarmDeleteBtn() {
+  S.delArmed = false;
+  if (S.delArmTimer) { clearTimeout(S.delArmTimer); S.delArmTimer = null; }
+  const btn = document.getElementById('btn-del-proj');
+  if (btn) btn.classList.remove('confirm-arm');
+}
+function armOrDeleteProject() {
+  if (!S.currentProjectId || S.isScanActive) return;
+  const btn = document.getElementById('btn-del-proj');
+  if (!S.delArmed) {
+    S.delArmed = true;
+    if (btn) btn.classList.add('confirm-arm');
+    if (S.delArmTimer) clearTimeout(S.delArmTimer);
+    S.delArmTimer = setTimeout(() => disarmDeleteBtn(), 3000);
+    return;
+  }
+  disarmDeleteBtn();
+  ipc('delete_project');
+}
+function syncOmniboxState() {
+  const gq = document.getElementById('global-q');
+  const wrap = document.getElementById('omni-search-wrap');
+  if (gq && wrap) wrap.classList.toggle('has-val', gq.value.length > 0);
+}
+function clearGlobalQ() {
+  const gq = document.getElementById('global-q');
+  if (!gq) return;
+  gq.value = '';
+  syncOmniboxState();
+  renderAll();
+  gq.focus();
+}
+function syncExecControls() {
+  const pBtn = document.getElementById('btn-top-pause');
+  const sBtn = document.getElementById('btn-top-stop');
+  const curProj = (S.projects || []).find(x => x.id === S.currentProjectId) || (S.bundle && S.bundle.project) || null;
+  const isPaused = !!(curProj && String(curProj.status || '').toUpperCase().includes('PAUSED'));
+  const canPauseOrResume = !!(S.isScanActive || isPaused);
+  if (pBtn) pBtn.classList.toggle('btn-idle', !canPauseOrResume);
+  if (sBtn) sBtn.classList.toggle('btn-idle', !canPauseOrResume);
+}
+function buildLaunchpadHtml(subMsg) {
+  return `<div class="launchpad-wrap">` +
+    `<div class="launchpad-head">` +
+      `<div class="launchpad-title">DEADHAND Studio v0.1.0</div>` +
+      `<div class="launchpad-sub">${esc(subMsg || tr('st_ready'))}</div>` +
+    `</div>` +
+    `<div class="launchpad-grid">` +
+      `<div class="lp-card" data-quick-profile="external_easm">` +
+        `<div class="lp-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg></div>` +
+        `<div class="lp-name">External EASM</div>` +
+        `<div class="lp-desc">DNS · TLS · HTTP/2 · 101+ Native Sockets</div>` +
+      `</div>` +
+      `<div class="lp-card" data-quick-profile="deep_web_dast">` +
+        `<div class="lp-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg></div>` +
+        `<div class="lp-name">Deep Web &amp; API BOLA</div>` +
+        `<div class="lp-desc">Dual-Baseline Posture · OpenAPI · Role-A/B</div>` +
+      `</div>` +
+      `<div class="lp-card" data-quick-profile="credentialed_compliance">` +
+        `<div class="lp-ico"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg></div>` +
+        `<div class="lp-name">SAST, OCI &amp; CIS/STIG</div>` +
+        `<div class="lp-desc">12-Lang AST/SSA · 2-Hop VEX · Notus LSC</div>` +
+      `</div>` +
+    `</div>` +
+    `<button class="btn btn-primary" data-open-modal="modal-new">` +
+      `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>` +
+      `<span>${esc(tr('btn_new_target'))}</span>` +
+    `</button>` +
+  `</div>`;
+}
 
 function switchPage(page, btn) {
   document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
   document.getElementById('page-' + page).classList.add('active');
   document.querySelectorAll('.sidebar .nav-item[data-page]').forEach(b => b.classList.remove('active'));
   if (btn) btn.classList.add('active');
+  const ks = document.getElementById('kpi-strip') || document.querySelector('.kpi-strip');
+  if (ks) ks.classList.toggle('kpi-compact', ['endpoints', 'graph', 'reports', 'tools'].includes(page));
   if (page === 'graph') renderTopology();
 }
 const PROFILE_RECON_MODES = {
@@ -898,6 +1073,7 @@ function syncAuthDot() {
   dot.classList.toggle('on', active);
 }
 function onSelectProject(val) {
+  disarmDeleteBtn();
   const pid = parseInt(val, 10);
   if (pid && pid !== S.currentProjectId) {
     S.currentProjectId = pid;
@@ -1013,6 +1189,8 @@ function renderProjects() {
   dsel.innerHTML = peers.length
     ? peers.map(p => { const pid = parseInt(p.id, 10) || 0; return `<option value="${pid}">#${pid} · ${esc(p.name)} (${esc(p.primary_target)})</option>`; }).join('')
     : `<option value="">${esc(tr('emp_no_peer_project'))}</option>`;
+  disarmDeleteBtn();
+  syncExecControls();
 }
 
 function hostOfUrl(u) {
@@ -1082,8 +1260,19 @@ function renderKpis() {
 }
 function renderSurface() {
   const wrap = document.getElementById('surf-table-wrap');
-  const b = S.bundle; if (!b) { wrap.innerHTML = `<div class="empty-state">${esc(tr('emp_loading_project'))}</div>`; return; }
+  const b = S.bundle;
+  if (!b || !(S.projects && S.projects.length)) {
+    wrap.innerHTML = buildLaunchpadHtml(!(S.projects && S.projects.length) ? tr('emp_no_projects') : tr('emp_loading_project'));
+    renderDossier();
+    return;
+  }
   const q = document.getElementById('global-q').value.trim().toLowerCase();
+  const isZeroProj = !q && !(b.http_services||[]).length && !(b.domains||[]).length && !(b.ports||[]).length && !(b.findings||[]).length;
+  if (isZeroProj) {
+    wrap.innerHTML = buildLaunchpadHtml(S.surfTab === 'dns' ? tr('emp_no_dns') : S.surfTab === 'ports' ? tr('emp_no_ports') : tr('emp_no_web'));
+    renderDossier();
+    return;
+  }
   const domMap = {}; (b.domains||[]).forEach(d => { domMap[String(d.domain||'').toLowerCase()] = d; });
   if (S.surfTab === 'web') {
     const flt = document.getElementById('http-flt').value;
@@ -1209,7 +1398,7 @@ function renderEndpoints() {
     S._filteredProxy = pRows;
     return;
   }
-  if (!b) { wrap.innerHTML = `<div class="empty-state">${esc(tr('emp_ep_select_proj'))}</div>`; return; }
+  if (!b || !(S.projects && S.projects.length)) { wrap.innerHTML = buildLaunchpadHtml(tr('emp_ep_select_proj')); return; }
   if (S.epTab === 'routes') {
     const rows = (b.endpoints||[]).filter(e => !q || (e.method+' '+e.url+' '+e.params_json+' '+e.category).toLowerCase().includes(q));
     wrap.innerHTML = rows.length ? `<table><thead><tr><th style="width:74px">Method</th><th style="width:48%">Endpoint URL</th><th style="width:24%">${esc(tr('th_params'))}</th><th>${esc(tr('th_category'))}</th></tr></thead><tbody>` +
@@ -1245,12 +1434,26 @@ function pickProxyEntry(i) {
   document.getElementById('rep-out').textContent = p.resp_preview || '';
   S.hasRepOutput = !!(p.resp_preview);
 }
+function shQuoteJs(s) {
+  return "'" + String(s || '').replace(/'/g, "'\\''") + "'";
+}
 function copySelectedCurl() {
-  const m = document.getElementById('rep-method').value || 'GET';
-  const u = document.getElementById('rep-url').value.trim();
-  if (u) {
-    ipc('copy_curl', { method: m, url: u, auth: document.getElementById('cfg-auth-a').value });
+  const rawM = String(document.getElementById('rep-method').value || 'GET').trim().toUpperCase();
+  const m = ['GET', 'HEAD', 'OPTIONS', 'POST'].includes(rawM) ? rawM : 'GET';
+  const u = document.getElementById('rep-url').value.replace(/[\x00-\x1f\x7f]+/g, '').trim();
+  if (u && /^https?:\/\//i.test(u)) {
+    const rawAuth = document.getElementById('cfg-auth-a').value.replace(/[\x00-\x1f\x7f]+/g, '').trim();
+    let hFlag = '';
+    if (rawAuth) {
+      const hVal = /^(?:bearer|basic)\s+/i.test(rawAuth) ? ('Authorization: ' + rawAuth)
+        : (rawAuth.includes(':') ? rawAuth : (rawAuth.includes('=') ? ('Cookie: ' + rawAuth) : ('Authorization: Bearer ' + rawAuth)));
+      hFlag = ' -H ' + shQuoteJs(hVal);
+    }
+    copyTextLocal('curl -i -s -k -X ' + shQuoteJs(m) + hFlag + ' -- ' + shQuoteJs(u));
+    ipc('copy_curl', { method: m, url: u, auth: rawAuth });
     showStudioToast(tr('toast_curl_copied'), 'ok');
+  } else {
+    showStudioToast(tr('toast_select_ep_first'), 'warn');
   }
 }
 function sendRepeater() {
@@ -1571,7 +1774,7 @@ function isConfirmedFinding(f) {
 }
 function renderVulns() {
   const wrap = document.getElementById('vuln-table-wrap'), b = S.bundle;
-  if (!b) { wrap.innerHTML = `<div class="empty-state">${esc(tr('emp_vuln_select_proj'))}</div>`; renderFindingDetail(); return; }
+  if (!b || !(S.projects && S.projects.length)) { wrap.innerHTML = buildLaunchpadHtml(tr('emp_vuln_select_proj')); renderFindingDetail(); return; }
   const q = document.getElementById('global-q').value.trim().toLowerCase();
   let rows = (b.findings||[]).slice().sort((a,b2) => (parseFloat(b2.cvss_score)||0) - (parseFloat(a.cvss_score)||0));
   rows = rows.filter(f => {
@@ -1596,9 +1799,10 @@ function renderFindingDetail() {
   });
   if (!f) { el.innerHTML = `<div class="empty-state">${esc(tr('emp_select_finding'))}</div>`; return; }
   const hasPatch = !!(f.patch_snippet || f.remediation);
+  const hasEvid = !!(f.evidence);
   el.innerHTML = `<div class="insp-card"><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${sevPill(f.severity)} ${triagePill(f.triage_status)} <span class="pill pill-info">CVSS ${esc(f.cvss_score)}</span> <span class="pill pill-muted">${esc(f.cwe||'-')}</span> <span class="pill pill-muted">${esc(f.owasp||'-')}</span> <span class="pill pill-muted">${esc(f.agent||'-')}</span></div><div style="font-size:14px;font-weight:700;color:#fff;margin-top:4px">${esc(f.title)}</div><div class="mono" style="color:var(--cyan)">${esc(f.asset)}</div></div>` +
-    `<div class="insp-card"><div class="insp-sec-lbl">${esc(tr('sec_evidence'))}</div><pre class="code-box">${esc(f.evidence||'-')}</pre></div>` +
-    (f.reproducer ? `<div class="insp-card"><div class="insp-sec-lbl">${esc(tr('sec_reproducer'))}</div><pre class="code-box">${esc(f.reproducer)}</pre></div>` : '') +
+    `<div class="insp-card"><div class="insp-sec-lbl"><span>${esc(tr('sec_evidence'))}</span>${hasEvid?`<button class="btn" style="padding:2px 8px;font-size:11px;" data-copy-evidence="1">Copy</button>`:''}</div><pre class="code-box">${esc(f.evidence||'-')}</pre></div>` +
+    (f.reproducer ? `<div class="insp-card"><div class="insp-sec-lbl"><span>${esc(tr('sec_reproducer'))}</span><button class="btn" style="padding:2px 8px;font-size:11px;" data-ui-act="copy_repro">${esc(tr('btn_copy_repro'))}</button></div><pre class="code-box">${esc(f.reproducer)}</pre></div>` : '') +
     `<div class="insp-card"><div class="insp-sec-lbl"><span>${esc(tr('sec_remediation'))} (${esc(f.compliance_line||'MITRE v15 & NIST CSF 2.0')})</span>${hasPatch?`<button class="btn" style="padding:2px 8px;font-size:11px;" data-copy-patch="1">${esc(tr('btn_copy_patch'))}</button>`:''}</div><div style="font-size:12px;color:var(--muted)">${esc(f.remediation||'-')}</div>${f.patch_snippet?`<pre class="code-box">${esc(f.patch_snippet)}</pre>`:''}</div>`;
   const diffRep = S.findingDiffs[f.id];
   const diffSpec = diffRep ? buildDiffSpecFromReport(diffRep, 'ab') : extractEvidenceDiffFallback(f);
@@ -1636,7 +1840,18 @@ function copyCurrentPatch() {
   if (txt && copyTextLocal(txt)) showStudioToast(tr('toast_patch_copied'), 'ok');
   else showStudioToast(tr('toast_no_patch'), 'warn');
 }
-function copyCurrentReproducer() { if (S.selectedFindId) ipc('copy_reproducer', { finding_id: S.selectedFindId }); }
+function copyCurrentEvidence() {
+  const f = S.bundle ? (S.bundle.findings || []).find(x => x.id === S.selectedFindId) : null;
+  const txt = f ? String(f.evidence || '').trim() : '';
+  if (txt && copyTextLocal(txt)) showStudioToast(tr('rep_copied'), 'ok');
+}
+function copyCurrentReproducer() {
+  if (!S.selectedFindId) return;
+  const f = S.bundle ? (S.bundle.findings || []).find(x => x.id === S.selectedFindId) : null;
+  const txt = f ? String(f.reproducer || '').trim() : '';
+  if (txt) { copyTextLocal(txt); showStudioToast(tr('rep_copied'), 'ok'); }
+  ipc('copy_reproducer', { finding_id: S.selectedFindId });
+}
 function setTriage(st) {
   if (S.selectedFindId) {
     ipc('set_triage', { finding_id: S.selectedFindId, project_id: S.currentProjectId || 0, status: st });
@@ -1722,7 +1937,7 @@ function auditJwt() {
   showStudioToast(tr('toast_jwt_audited'), 'info');
 }
 
-function renderAll() { renderKpis(); renderSurface(); renderEndpoints(); renderVulns(); renderChains(); }
+function renderAll() { syncExecControls(); renderKpis(); renderSurface(); renderEndpoints(); renderVulns(); renderChains(); }
 
 window.__deadhandDispatch = function(ev, data) {
   const dObj = (data && typeof data === 'object') ? data : {};
@@ -1730,13 +1945,9 @@ window.__deadhandDispatch = function(ev, data) {
   else if (ev === 'bundle') { S.bundle = (data && typeof data === 'object') ? data : null; renderAll(); if (document.getElementById('page-graph').classList.contains('active')) renderTopology(); }
   else if (ev === 'tools') { S.tools = Array.isArray(data) ? data : []; document.getElementById('nb-tools').textContent = S.tools.length; renderTools(); }
   else if (ev === 'log' || ev === 'logs') {
-    const el = document.getElementById('console-log');
     const incoming = (ev === 'logs' && Array.isArray(dObj.lines)) ? dObj.lines : (dObj.line != null ? [String(dObj.line)] : []);
     if (!incoming.length) return;
-    S.logLines = (S.logLines || []).concat(incoming);
-    if (S.logLines.length > 600) S.logLines = S.logLines.slice(-600);
-    el.textContent = S.logLines.join('\n');
-    el.scrollTop = el.scrollHeight;
+    appendConsoleLogLines(incoming);
     S.logCount += incoming.length; document.getElementById('nb-logs').textContent = S.logCount;
   } else if (ev === 'progress') {
     const pct = Math.round((Number(dObj.frac) || 0) * 100);
@@ -1745,6 +1956,7 @@ window.__deadhandDispatch = function(ev, data) {
     document.getElementById('st-text').textContent = dObj.text || '';
     document.getElementById('st-pct').textContent = pct > 0 ? pct + '%' : '';
     document.getElementById('st-dot').classList.toggle('running', !!dObj.running);
+    syncExecControls();
   } else if (ev === 'repeater') { S.hasRepOutput = true; document.getElementById('rep-out').textContent = dObj.output || ''; }
   else if (ev === 'report_text') { S.hasReportOutput = true; document.getElementById('report-preview').textContent = dObj.text || ''; switchPage('reports', document.querySelector('[data-page=reports]')); }
   else if (ev === 'brief') { S.briefText = dObj.text || ''; renderDossier(); }
@@ -1805,6 +2017,15 @@ document.addEventListener('click', e => {
   if (e.target && e.target.classList && e.target.classList.contains('modal-backdrop')) { closeModal(e.target.id); return; }
   const tgt = (e.target && typeof e.target.closest === 'function') ? e.target : (e.target && e.target.parentElement && typeof e.target.parentElement.closest === 'function' ? e.target.parentElement : null);
   if (!tgt) return;
+  const qp = tgt.closest('[data-quick-profile]');
+  if (qp) {
+    const prof = qp.getAttribute('data-quick-profile') || 'external_easm';
+    onChangeProfile(prof);
+    openModal('modal-new');
+    const npT = document.getElementById('np-target');
+    if (npT) setTimeout(() => npT.focus(), 40);
+    return;
+  }
   const om = tgt.closest('[data-open-modal]');
   if (om) { openModal(om.getAttribute('data-open-modal') || ''); return; }
   const cm = tgt.closest('[data-close-modal]');
@@ -1832,6 +2053,8 @@ document.addEventListener('click', e => {
     const act = ua.getAttribute('data-ui-act') || '';
     if (act === 'toggle_console') toggleConsole();
     else if (act === 'clear_console') clearConsole();
+    else if (act === 'arm_or_delete_project') armOrDeleteProject();
+    else if (act === 'clear_global_q') clearGlobalQ();
     else if (act === 'deep_scan') deepScanSelected();
     else if (act === 'surface_brief') requestSurfaceBrief();
     else if (act === 'toggle_live_proxy') toggleLiveProxy();
@@ -1869,6 +2092,14 @@ document.addEventListener('click', e => {
   if (tt) { ipc('toggle_tool', { id: tt.getAttribute('data-toggle-tool') || '' }); return; }
   const cp = tgt.closest('[data-copy-patch]');
   if (cp) { copyCurrentPatch(); return; }
+  const ce = tgt.closest('[data-copy-evidence]');
+  if (ce) { copyCurrentEvidence(); return; }
+  const ct = tgt.closest('[data-copy-text]');
+  if (ct) {
+    const txt = ct.getAttribute('data-copy-text') || '';
+    if (txt && copyTextLocal(txt)) showStudioToast(tr('rep_copied'), 'ok');
+    return;
+  }
 });
 function isTypingTarget(el) {
   if (!el) return false;
@@ -1883,6 +2114,7 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape') {
+    disarmDeleteBtn();
     closeModal('modal-new'); closeModal('modal-auth'); closeModal('modal-role-diff');
     if (document.activeElement && document.activeElement.id === 'global-q') document.activeElement.blur();
     return;
@@ -1914,12 +2146,61 @@ document.addEventListener('keydown', e => {
   wrap.addEventListener('mousedown', e => { drag = true; sx = e.clientX - S.panX; sy = e.clientY - S.panY; });
   window.addEventListener('mousemove', e => { if (drag) { S.panX = e.clientX - sx; S.panY = e.clientY - sy; renderTopology(); } });
   window.addEventListener('mouseup', () => { drag = false; });
+
+  let activeSplit = null, activeSplitHandle = null;
+  document.addEventListener('mousedown', e => {
+    const h = e.target && e.target.closest ? e.target.closest('[data-split-resizer]') : null;
+    if (!h) return;
+    const sv = h.closest('.split-view');
+    if (!sv) return;
+    e.preventDefault();
+    activeSplit = sv;
+    activeSplitHandle = h;
+    h.classList.add('dragging');
+  });
+  window.addEventListener('mousemove', e => {
+    if (!activeSplit) return;
+    const rect = activeSplit.getBoundingClientRect();
+    if (!rect.width) return;
+    const rawPct = document.documentElement.dir === 'rtl'
+      ? ((rect.right - e.clientX) / rect.width) * 100
+      : ((e.clientX - rect.left) / rect.width) * 100;
+    const clamped = Math.max(36, Math.min(70, rawPct));
+    activeSplit.style.setProperty('--split-left', clamped.toFixed(1) + '%');
+  });
+  window.addEventListener('mouseup', () => {
+    if (activeSplitHandle) activeSplitHandle.classList.remove('dragging');
+    activeSplit = null;
+    activeSplitHandle = null;
+  });
+
+  const cRes = document.getElementById('console-resizer');
+  const cDrw = document.getElementById('console-drawer');
+  let cDrag = false, cStartY = 0, cStartH = 165;
+  if (cRes && cDrw) {
+    cRes.addEventListener('mousedown', e => {
+      e.preventDefault();
+      cDrag = true;
+      cStartY = e.clientY;
+      cStartH = cDrw.getBoundingClientRect().height || 165;
+      cRes.classList.add('dragging');
+    });
+    window.addEventListener('mousemove', e => {
+      if (!cDrag) return;
+      const nextH = Math.max(130, Math.min(420, Math.round(cStartH + (cStartY - e.clientY))));
+      cDrw.style.height = nextH + 'px';
+    });
+    window.addEventListener('mouseup', () => {
+      if (cDrag) cRes.classList.remove('dragging');
+      cDrag = false;
+    });
+  }
 })();
 window.addEventListener('DOMContentLoaded', () => {
   const ps = document.getElementById('proj-select');
   if (ps) ps.addEventListener('change', e => onSelectProject(e.target.value));
   const gq = document.getElementById('global-q');
-  if (gq) gq.addEventListener('input', () => renderAll());
+  if (gq) gq.addEventListener('input', () => { syncOmniboxState(); renderAll(); });
   const pfs = document.getElementById('prof-select');
   if (pfs) pfs.addEventListener('change', e => onChangeProfile(e.target.value));
   const ls = document.getElementById('lang-select');

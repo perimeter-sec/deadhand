@@ -285,6 +285,7 @@ type liveProxyServer struct {
 	mitm          bool
 	ca            *localProxyCA
 	transport     *http.Transport
+	onEvent       func(ProxyCaptureEvent)
 	emitMu        sync.Mutex
 	seq           atomic.Uint64
 }
@@ -327,6 +328,10 @@ func (p *liveProxyServer) isBlockedIP(ip net.IP, port string) bool {
 func (p *liveProxyServer) emit(ev ProxyCaptureEvent) {
 	p.emitMu.Lock()
 	defer p.emitMu.Unlock()
+	if p.onEvent != nil {
+		p.onEvent(ev)
+		return
+	}
 	if b, err := json.Marshal(ev); err == nil {
 		_, _ = os.Stdout.Write(append(b, '\n'))
 	}
@@ -711,13 +716,19 @@ func (p *liveProxyServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, 64*1024*1024))
 }
 
-func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProxy string) error {
+func buildLiveProxyInstanceGo(
+	addr string,
+	enableMitm bool,
+	caDir string,
+	upstreamProxy string,
+	onEvent func(ProxyCaptureEvent),
+) (net.Listener, *http.Server, *http.Transport, ProxyCaptureEvent, error) {
 	host, port, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err != nil {
-		return err
+		return nil, nil, nil, ProxyCaptureEvent{}, err
 	}
 	if host != "127.0.0.1" && host != "localhost" {
-		return errors.New("live proxy must bind strictly to 127.0.0.1 loopback")
+		return nil, nil, nil, ProxyCaptureEvent{}, errors.New("live proxy must bind strictly to 127.0.0.1 loopback")
 	}
 	bindAddr := net.JoinHostPort("127.0.0.1", port)
 	var ca *localProxyCA
@@ -725,13 +736,13 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProx
 	if enableMitm {
 		ca, err = loadOrCreateLocalProxyCA(caDir)
 		if err != nil {
-			return err
+			return nil, nil, nil, ProxyCaptureEvent{}, err
 		}
 		caCertPath = ca.certPath
 	}
 	ln, err := net.Listen("tcp", bindAddr)
 	if err != nil {
-		return err
+		return nil, nil, nil, ProxyCaptureEvent{}, err
 	}
 	srv := &liveProxyServer{
 		listenAddr:    ln.Addr().String(),
@@ -739,6 +750,7 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProx
 		upstreamProxy: strings.TrimSpace(upstreamProxy),
 		mitm:          enableMitm,
 		ca:            ca,
+		onEvent:       onEvent,
 	}
 	_, actualPort, _ := net.SplitHostPort(srv.listenAddr)
 	srv.listenPort = actualPort
@@ -747,7 +759,7 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProx
 		upstreamProxyHP = resolveProxyHostPortGo(srv.upstreamProxy)
 		if upstreamProxyHP == "" || sameCanonicalHostPortGo(upstreamProxyHP, srv.listenAddr) {
 			_ = ln.Close()
-			return errors.New("invalid or self-referential upstream proxy URL for live proxy (fail-closed)")
+			return nil, nil, nil, ProxyCaptureEvent{}, errors.New("invalid or self-referential upstream proxy URL for live proxy (fail-closed)")
 		}
 	}
 	tr := &http.Transport{
@@ -766,14 +778,13 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProx
 		IdleConnTimeout:       30 * time.Second,
 	}
 	configureTransportProxyFailClosedGo(tr, srv.upstreamProxy)
-	defer tr.CloseIdleConnections()
 	srv.transport = tr
-	srv.emit(ProxyCaptureEvent{
+	readyEv := ProxyCaptureEvent{
 		Type:       "proxy_ready",
 		Addr:       srv.listenAddr,
 		Mitm:       enableMitm,
 		CACertPath: caCertPath,
-	})
+	}
 	httpSrv := &http.Server{
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -781,6 +792,18 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProx
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    65536,
+	}
+	return ln, httpSrv, tr, readyEv, nil
+}
+
+func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProxy string) error {
+	ln, httpSrv, tr, readyEv, err := buildLiveProxyInstanceGo(addr, enableMitm, caDir, upstreamProxy, nil)
+	if err != nil {
+		return err
+	}
+	defer tr.CloseIdleConnections()
+	if srvH, ok := httpSrv.Handler.(*liveProxyServer); ok {
+		srvH.emit(readyEv)
 	}
 	sigCh := make(chan os.Signal, 1)
 	doneCh := make(chan struct{})
@@ -801,6 +824,105 @@ func RunLiveHttpProxyGo(addr string, enableMitm bool, caDir string, upstreamProx
 		return nil
 	}
 	return err
+}
+
+type DaemonLiveProxyStartReqGo struct {
+	ListenAddr    string `json:"listen_addr"`
+	Mitm          bool   `json:"mitm"`
+	CADir         string `json:"ca_dir"`
+	UpstreamProxy string `json:"upstream_proxy,omitempty"`
+}
+
+type daemonLiveProxyManagerGo struct {
+	mu      sync.Mutex
+	running bool
+	addr    string
+	mitm    bool
+	caCert  string
+	ln      net.Listener
+	tr      *http.Transport
+	events  []ProxyCaptureEvent
+}
+
+var GlobalDaemonLiveProxyGo = &daemonLiveProxyManagerGo{}
+
+func (m *daemonLiveProxyManagerGo) StartGo(req DaemonLiveProxyStartReqGo) (map[string]any, error) {
+	m.StopGo()
+	addr := strings.TrimSpace(req.ListenAddr)
+	if addr == "" {
+		addr = "127.0.0.1:8088"
+	}
+	ln, httpSrv, tr, readyEv, err := buildLiveProxyInstanceGo(addr, req.Mitm, req.CADir, req.UpstreamProxy, func(ev ProxyCaptureEvent) {
+		if ev.Type != "proxy_entry" {
+			return
+		}
+		m.mu.Lock()
+		m.events = append(m.events, ev)
+		if len(m.events) > 512 {
+			m.events = append([]ProxyCaptureEvent(nil), m.events[len(m.events)-512:]...)
+		}
+		m.mu.Unlock()
+	})
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.running = true
+	m.addr = readyEv.Addr
+	m.mitm = readyEv.Mitm
+	m.caCert = readyEv.CACertPath
+	m.ln = ln
+	m.tr = tr
+	m.events = nil
+	m.mu.Unlock()
+	go func() {
+		_ = httpSrv.Serve(ln)
+	}()
+	return map[string]any{
+		"running": true,
+		"addr":    readyEv.Addr,
+		"mitm":    readyEv.Mitm,
+		"ca_cert": readyEv.CACertPath,
+	}, nil
+}
+
+func (m *daemonLiveProxyManagerGo) PollGo() map[string]any {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := m.events
+	m.events = nil
+	if out == nil {
+		out = []ProxyCaptureEvent{}
+	}
+	return map[string]any{
+		"running": m.running,
+		"addr":    m.addr,
+		"mitm":    m.mitm,
+		"ca_cert": m.caCert,
+		"entries": out,
+	}
+}
+
+func (m *daemonLiveProxyManagerGo) StopGo() map[string]any {
+	m.mu.Lock()
+	wasRunning := m.running
+	ln := m.ln
+	tr := m.tr
+	m.running = false
+	m.addr = ""
+	m.mitm = false
+	m.caCert = ""
+	m.ln = nil
+	m.tr = nil
+	m.events = nil
+	m.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+	}
+	if tr != nil {
+		tr.CloseIdleConnections()
+	}
+	return map[string]any{"running": false, "was_running": wasRunning}
 }
 
 

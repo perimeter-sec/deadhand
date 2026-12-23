@@ -17,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import threading
 import time
 import urllib.parse
@@ -46,7 +47,13 @@ from core.models import (
     resolve_default_state_db_path,
     resolve_writable_runtime_dir,
 )
-from core.native_bridge import fast_go_daemon_ping, fast_go_verify_bola_live
+from core.native_bridge import (
+    fast_go_daemon_ping,
+    fast_go_live_proxy_poll,
+    fast_go_live_proxy_start,
+    fast_go_live_proxy_stop,
+    fast_go_verify_bola_live,
+)
 from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
 from core.scope_guard import ScopeGuard
 from core.surface_diff_engine import compute_project_diff, format_diff_report_text
@@ -135,7 +142,10 @@ class BrowserStudioBackend:
         projs = self.db.get_projects()
         self.current_project_id: int | None = int(projs[0]["id"]) if projs else None
         self.is_running_job = False
+        self._pause_requested = False
         self._active_cancel_event: threading.Event | None = None
+        self._live_proxy_active = False
+        self._live_proxy_stop_ev: threading.Event | None = None
         self._profile_id = "external_easm"
         self._recon_mode = "full"
         self._auth_a = ""
@@ -144,7 +154,23 @@ class BrowserStudioBackend:
         self._since_git_ref = ""
         self._lsc_target = ""
 
+    def stop_live_proxy(self, emit_ui: bool = True) -> None:
+        was_on = self._live_proxy_active
+        self._live_proxy_active = False
+        ev_lp = self._live_proxy_stop_ev
+        self._live_proxy_stop_ev = None
+        if ev_lp is not None:
+            ev_lp.set()
+        if was_on:
+            try:
+                fast_go_live_proxy_stop()
+            except Exception:
+                pass
+        if emit_ui:
+            self.emit("proxy_state", {"running": False, "addr": "", "mitm": False, "ca_cert": ""})
+
     def close(self) -> None:
+        self.stop_live_proxy(emit_ui=False)
         ev = self._active_cancel_event
         if ev is not None:
             ev.set()
@@ -281,7 +307,7 @@ class BrowserStudioBackend:
             self.recon_agent.osint_session.proxies.clear()
         self.vuln_agent.configure_context(primary_auth="", secondary_auth="", proxy_url="")
 
-    def _start_scan_worker(self, phase: str) -> None:
+    def _start_scan_worker(self, phase: str, *, resume: bool = False) -> None:
         with self._lock:
             if not self.current_project_id or self.is_running_job:
                 return
@@ -294,11 +320,15 @@ class BrowserStudioBackend:
             run_auth_b = self._auth_b
             run_git_ref = self._since_git_ref
             run_lsc = self._lsc_target
-            prof_spec = get_scan_profile(self._profile_id)
+            ckpt = self.db.get_scan_checkpoint(pid) if resume else {}
+            done_phases: list[str] = list(ckpt.get("completed_phases") or []) if resume else []
+            prof_id = str(ckpt.get("scan_profile") or self._profile_id or "external_easm") if resume else self._profile_id
+            prof_spec = get_scan_profile(prof_id)
             rec_mode = self._recon_mode or str(prof_spec.get("recon_mode") or "full")
             self._reset_sessions()
             cancel_ev = threading.Event()
             self._active_cancel_event = cancel_ev
+            self._pause_requested = False
             self.recon_agent.cancel_events[pid] = cancel_ev
             self.vuln_agent.cancel_events[pid] = cancel_ev
             parsed_a = _sanitize_auth_header(run_auth_a)
@@ -321,6 +351,7 @@ class BrowserStudioBackend:
             self.emit("progress", {"frac": clamped, "text": text, "running": 0.0 < clamped < 1.0})
 
         def _worker() -> None:
+            cur_phase = "init"
             try:
                 proj_row = self.db.get_project(pid) or {}
                 eff_enable_cli = bool(prof_spec.get("enable_cli", True))
@@ -337,7 +368,9 @@ class BrowserStudioBackend:
                 proj_tgt = str(proj_row.get("primary_target") or "").strip().lower()
                 skip_net_recon = proj_tgt in ("repo-audit.local", "oci-audit.local", "netos-audit.local") or eff_lsc.lower().startswith(("oci://", "oci-registry://"))
                 _prog(0.05, f"DEADHAND {phase.upper()} scan running...")
-                if (not skip_net_recon) and phase in ("all", "recon") and not cancel_ev.is_set():
+                if (not skip_net_recon) and phase in ("all", "recon") and not cancel_ev.is_set() and "recon" not in done_phases:
+                    cur_phase = "recon"
+                    self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_RECON")
                     self.recon_agent.run_full_recon(
                         pid,
                         active_tool_ids,
@@ -345,17 +378,26 @@ class BrowserStudioBackend:
                         recon_mode=rec_mode or "full",
                         progress_fn=_prog,
                         cancel_event=cancel_ev,
+                        resume_skip_completed=bool(resume),
                     )
                     post_rec_st = str((self.db.get_project(pid) or {}).get("status") or "").strip().upper()
-                    if post_rec_st in ("SCOPE_BLOCKED", "ABORTED"):
+                    if post_rec_st == "SCOPE_BLOCKED" or (post_rec_st == "ABORTED" and not cancel_ev.is_set()):
                         self.log_msg(f"[HALT] Scan stopped by pre-flight guard ({post_rec_st}).")
                         _prog(0.0, f"Stopped: {post_rec_st}")
                         return
-                if eff_lsc and phase in ("all", "vuln") and not cancel_ev.is_set():
+                    if not cancel_ev.is_set():
+                        done_phases.append("recon")
+                        self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RECON_COMPLETED")
+                if eff_lsc and phase in ("all", "vuln") and not cancel_ev.is_set() and "ssh_lsc" not in done_phases:
+                    cur_phase = "ssh_lsc"
                     from core.credentialed_auditor import run_credentialed_ssh_audit
 
                     run_credentialed_ssh_audit(self.db, pid, eff_lsc, self.log_msg, proxy_url=run_proxy)
-                if phase in ("all", "vuln") and not cancel_ev.is_set():
+                    if not cancel_ev.is_set():
+                        done_phases.append("ssh_lsc")
+                if phase in ("all", "vuln") and not cancel_ev.is_set() and "vuln" not in done_phases:
+                    cur_phase = "vuln"
+                    self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="RUNNING_VULN_AUDIT")
                     self.vuln_agent.run_assessment(
                         pid,
                         self.log_msg,
@@ -365,11 +407,27 @@ class BrowserStudioBackend:
                         active_dast=(not skip_net_recon) and bool(prof_spec.get("active_dast", True)),
                         socket_audit=(not skip_net_recon) and bool(prof_spec.get("socket_audit", True)),
                         active_tool_ids=active_tool_ids,
+                        resume_skip_completed=bool(resume),
                         since_git_ref=eff_git_ref,
                     )
+                    if not cancel_ev.is_set():
+                        done_phases.append("vuln")
+                        self.db.save_scan_checkpoint(pid, cur_phase, done_phases, scan_profile=str(prof_spec["id"]), status="VULN_AUDIT_COMPLETED")
                 if phase in ("all", "triage") and not cancel_ev.is_set():
+                    cur_phase = "triage"
                     self.triage_agent.run_triage_and_chaining(pid, self.log_msg)
-                _prog(1.0, "Scan completed.")
+                    if "triage" not in done_phases:
+                        done_phases.append("triage")
+                    self.db.save_scan_checkpoint(pid, "completed", done_phases, scan_profile=str(prof_spec["id"]), status="AUDIT_READY_FOR_REPORT")
+                if cancel_ev.is_set():
+                    if self._pause_requested:
+                        self.db.pause_project_scan(pid, current_phase=cur_phase, completed_phases=done_phases, scan_profile=str(prof_spec["id"]))
+                        _prog(0.0, "Scan paused (checkpoint saved).")
+                    else:
+                        self.db.update_project_status(pid, "ABORTED")
+                        _prog(0.0, "Scan stopped.")
+                else:
+                    _prog(1.0, "Scan completed.")
             except Exception as exc:
                 self.log_msg(f"[ERR] Scan worker exception: {exc}")
                 _prog(0.0, "Scan interrupted.")
@@ -485,7 +543,22 @@ class BrowserStudioBackend:
             req_phase = str(msg.get("phase") or "all").strip().lower()
             if req_phase in ("all", "recon", "vuln", "triage"):
                 self._start_scan_worker(req_phase)
-        elif act in ("abort", "pause_resume"):
+        elif act == "pause_resume":
+            if self.is_running_job and self.current_project_id:
+                self._pause_requested = True
+                ev = self._active_cancel_event
+                if ev is not None:
+                    ev.set()
+                self.recon_agent.abort_project(self.current_project_id, self.log_msg)
+                self.vuln_agent.abort_project(self.current_project_id)
+                self.log_msg("[PAUSE] Active job pause requested; saving SQLite WAL checkpoint...")
+            elif self.current_project_id and not self.is_running_job:
+                proj_pr = self.db.get_project(int(self.current_project_id)) or {}
+                if "PAUSED" in str(proj_pr.get("status") or "").upper():
+                    self.log_msg(f"[RESUME] Resuming paused project #{self.current_project_id}...")
+                    self._start_scan_worker("all", resume=True)
+        elif act == "abort":
+            self._pause_requested = False
             if self.is_running_job and self.current_project_id:
                 ev = self._active_cancel_event
                 if ev is not None:
@@ -493,6 +566,13 @@ class BrowserStudioBackend:
                 self.recon_agent.abort_project(self.current_project_id, self.log_msg)
                 self.vuln_agent.abort_project(self.current_project_id)
                 self.log_msg("[ABORT] Active job cancellation requested.")
+            elif self.current_project_id:
+                proj_ab = self.db.get_project(int(self.current_project_id)) or {}
+                st_ab = str(proj_ab.get("status") or "").upper()
+                if "PAUSED" in st_ab or st_ab.startswith("RUNNING_"):
+                    self.db.update_project_status(int(self.current_project_id), "ABORTED")
+                    _push("projects", {"projects": self.db.get_projects(), "current_id": self.current_project_id})
+                    _push("bundle", self._build_bundle_payload(self.current_project_id))
         elif act == "set_triage":
             try:
                 fid = int(msg.get("finding_id") or 0)
@@ -645,6 +725,184 @@ class BrowserStudioBackend:
                         if isinstance(res, dict):
                             res["finding_id"] = fid_b
                             _push("role_diff", res)
+        elif act == "add_manual":
+            if self.current_project_id:
+                title_m = str(msg.get("title") or "").strip()
+                asset_m = str(msg.get("asset") or "").strip()
+                if title_m and asset_m:
+                    sev_m = str(msg.get("severity") or "High").strip().capitalize()
+                    if sev_m not in ("Critical", "High", "Medium", "Low"):
+                        sev_m = "High"
+                    try:
+                        cvss_m = max(0.1, min(10.0, float(msg.get("cvss") or 8.2)))
+                    except (TypeError, ValueError):
+                        cvss_m = 8.2
+                    self.db.upsert_finding(
+                        int(self.current_project_id),
+                        "DEADHAND-Manual",
+                        title_m,
+                        "Manual Verified Finding",
+                        sev_m,
+                        cvss_m,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N",
+                        "CWE-200",
+                        "A01:2021",
+                        asset_m,
+                        str(msg.get("evidence") or "Manual verification telemetry")[:1800],
+                        "Manually verified finding recorded in Studio.",
+                        str(msg.get("remediation") or "Apply defensive remediation controls."),
+                        confidence="Confirmed-PoC (QoD: 98%)",
+                    )
+                    _push("bundle", self._build_bundle_payload(self.current_project_id))
+        elif act == "audit_jwt":
+            tok_j = str(msg.get("token") or "").strip()
+            if tok_j:
+                rep_j = self.vuln_agent.audit_jwt_token(tok_j)
+                self.log_msg(f"[JWT AUDIT] {json.dumps(rep_j, ensure_ascii=False)}")
+        elif act == "copy_reproducer":
+            fid_cr = int(msg.get("finding_id") or 0)
+            if fid_cr > 0 and self.current_project_id:
+                bnd_cr = self.db.get_project_bundle(int(self.current_project_id))
+                f_cr = next((x for x in (bnd_cr.get("findings") or []) if int(x.get("id") or 0) == fid_cr), None)
+                if f_cr:
+                    repro_s = build_safe_reproducer(f_cr)
+                    _push("studio_toast", {"text": "Safe reproducer copied", "kind": "ok"})
+                    self.log_msg(f"[REPRODUCER #{fid_cr}] {repro_s}")
+        elif act == "copy_curl":
+            raw_m = str(msg.get("method") or "GET").strip().upper()
+            m_cl = raw_m if raw_m in ("GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD") else "GET"
+            u_cl = re.sub(r"[\x00-\x1f\x7f]+", "", str(msg.get("url") or "").strip())
+            if u_cl and u_cl.lower().startswith(("http://", "https://")):
+                parsed_ca = _sanitize_auth_header(str(msg.get("auth") or self._auth_a or ""))
+                log_h = " -H '<REDACTED>'" if parsed_ca is not None else ""
+                _ = shlex.quote(m_cl)
+                self.log_msg(f"[CLIPBOARD] cURL prepared: curl -i -s -k -X {m_cl}{log_h} -- {u_cl}")
+        elif act == "reverify_finding":
+            try:
+                fid_rv = int(msg.get("finding_id") or 0)
+            except (TypeError, ValueError):
+                fid_rv = 0
+            bnd_rv = self.db.get_project_bundle(int(self.current_project_id)) if self.current_project_id else {}
+            owned_rv = next((x for x in (bnd_rv.get("findings") or []) if int(x.get("id") or 0) == fid_rv), None)
+            if not owned_rv:
+                _push("reverify_result", {"ok": False, "finding_id": fid_rv, "summary": "Finding not found in current project.", "unreachable": True})
+            else:
+                eff_a_rv = str(msg.get("auth_a") or self._auth_a or "").strip()
+                eff_b_rv = str(msg.get("auth_b") or self._auth_b or "").strip()
+                eff_px_rv = str(msg.get("proxy") or self._proxy_url or "").strip()
+                if eff_px_rv and not _is_valid_proxy_url(eff_px_rv):
+                    err_rv = "[PROXY-FAIL-CLOSED] Invalid proxy URL rejected during finding re-verification."
+                    _push("reverify_result", {"ok": False, "finding_id": fid_rv, "summary": err_rv, "unreachable": True})
+                    self.log_msg(err_rv)
+                else:
+                    def _rv_worker() -> None:
+                        res_rv = cli_orchestrator.reverify_single_finding(
+                            self.db, fid_rv, auth_a=eff_a_rv, auth_b=eff_b_rv, proxy_url=eff_px_rv
+                        )
+                        if isinstance(res_rv.get("diff"), dict):
+                            self.emit("role_diff", res_rv["diff"])
+                        self.emit("reverify_result", res_rv)
+                        self.emit("bundle", self._build_bundle_payload(self.current_project_id))
+
+                    threading.Thread(target=_rv_worker, daemon=True).start()
+        elif act == "deep_scan_host":
+            host_ds = str(msg.get("host") or "").strip()
+            if host_ds and self.current_project_id and not self.is_running_job:
+                pid_ds = int(self.current_project_id)
+                px_ds = str(self._proxy_url or "").strip()
+                if px_ds and not _is_valid_proxy_url(px_ds):
+                    self.log_msg("[PROXY-FAIL-CLOSED] Invalid proxy URL rejected for deep subdomain scan.")
+                else:
+                    with self._lock:
+                        self._reset_sessions()
+                        cancel_ds = threading.Event()
+                        self._active_cancel_event = cancel_ds
+                        self._pause_requested = False
+                        self.recon_agent.cancel_events[pid_ds] = cancel_ds
+                        parsed_ds = _sanitize_auth_header(self._auth_a)
+                        if parsed_ds is not None:
+                            self.recon_agent.session.headers[parsed_ds[0]] = parsed_ds[1]
+                        if px_ds:
+                            self.recon_agent.session.proxies.update({"http": px_ds, "https": px_ds})
+                            if hasattr(self.recon_agent, "osint_session"):
+                                self.recon_agent.osint_session.proxies.update({"http": px_ds, "https": px_ds})
+                        self.is_running_job = True
+
+                    def _prog_ds(frac: float, text: str) -> None:
+                        cl = max(0.0, min(1.0, float(frac)))
+                        self.emit("progress", {"frac": cl, "text": text, "running": 0.0 < cl < 1.0})
+
+                    def _ds_worker() -> None:
+                        try:
+                            if not cancel_ds.is_set():
+                                self.recon_agent.run_single_subdomain_deep_recon(pid_ds, host_ds, self.log_msg, progress_fn=_prog_ds)
+                        finally:
+                            with self._lock:
+                                self.is_running_job = False
+                            self.emit("projects", {"projects": self.db.get_projects(), "current_id": self.current_project_id})
+                            self.emit("bundle", self._build_bundle_payload(self.current_project_id))
+
+                    threading.Thread(target=_ds_worker, daemon=True).start()
+        elif act == "toggle_live_proxy":
+            if self._live_proxy_active:
+                self.stop_live_proxy()
+                self.log_msg("[LIVE-PROXY] Local HTTP/HTTPS loopback proxy stopped.")
+            else:
+                px_lp = str(self._proxy_url or "").strip()
+                if px_lp and not _is_valid_proxy_url(px_lp):
+                    self.log_msg("[PROXY-FAIL-CLOSED] Invalid upstream proxy URL rejected for Live Proxy.")
+                else:
+                    try:
+                        p_num = int(msg.get("port") or 8088)
+                    except (TypeError, ValueError):
+                        p_num = 8088
+                    safe_port = max(1024, min(65535, p_num))
+                    mitm = bool(msg.get("mitm", False))
+                    ca_dir = str(self.runtime_dir / "workspaces")
+                    st_lp = fast_go_live_proxy_start(
+                        f"127.0.0.1:{safe_port}",
+                        mitm=mitm,
+                        ca_dir=ca_dir,
+                        upstream_proxy=px_lp,
+                    )
+                    if not st_lp.get("running"):
+                        self.log_msg(f"[ERR] Live Proxy startup failed: {st_lp.get('error', 'bind_failed')}")
+                    else:
+                        stop_ev_lp = threading.Event()
+                        self._live_proxy_stop_ev = stop_ev_lp
+                        self._live_proxy_active = True
+                        _push("proxy_state", {
+                            "running": True,
+                            "addr": st_lp.get("addr"),
+                            "mitm": bool(st_lp.get("mitm")),
+                            "ca_cert": st_lp.get("ca_cert") or "",
+                        })
+                        self.log_msg(f"[LIVE-PROXY] Listening on http://{st_lp.get('addr')} (TLS-MITM={bool(st_lp.get('mitm'))})")
+
+                        def _proxy_poller() -> None:
+                            cached_pid = 0
+                            cached_sg: ScopeGuard | None = None
+                            while not stop_ev_lp.wait(0.4):
+                                poll_res = fast_go_live_proxy_poll()
+                                if not poll_res.get("running"):
+                                    break
+                                for ev in (poll_res.get("entries") or []):
+                                    if not isinstance(ev, dict):
+                                        continue
+                                    self.emit("proxy_entry", ev)
+                                    pid_p = self.current_project_id
+                                    u_s = str(ev.get("url") or "")
+                                    m_s = str(ev.get("method") or "GET").upper()
+                                    if pid_p and m_s != "CONNECT" and u_s.startswith(("http://", "https://")):
+                                        if pid_p != cached_pid or cached_sg is None:
+                                            proj_p = self.db.get_project(int(pid_p)) or {}
+                                            cached_sg = ScopeGuard(str(proj_p.get("in_scope") or ""), str(proj_p.get("out_of_scope") or ""))
+                                            cached_pid = int(pid_p)
+                                        if cached_sg.is_in_scope(u_s, proxy_active=True)[0]:
+                                            cat = "api_endpoint" if ("/api/" in u_s.lower() or "json" in str(ev.get("content_type") or "").lower()) else "live_proxy"
+                                            self.db.upsert_endpoint(int(pid_p), u_s, method=m_s, params=list(ev.get("params") or []), category=cat, status_code=int(ev.get("status") or 0), source="live_proxy")
+
+                        threading.Thread(target=_proxy_poller, daemon=True).start()
         elif act == "sync_kev":
             px = str(self._proxy_url or "").strip()
             if px and not _is_valid_proxy_url(px):

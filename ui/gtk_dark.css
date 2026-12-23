@@ -22,8 +22,8 @@ headerbar {
     background-image: none;
     background-color: #09090b;
     color: #f4f4f5;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.075);
-    padding: 4px 14px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    padding: 2px 12px;
     box-shadow: none;
 }
 headerbar .title {
@@ -51,14 +51,14 @@ headerbar button.titlebutton:hover {
 }
 
 .sidebar {
-    background-color: #0f172a;
-    border-right: 1px solid #1e293b;
+    background-color: #0c0c10;
+    border-right: 1px solid rgba(255, 255, 255, 0.075);
     padding: 14px 10px;
 }
 .nav-btn {
     background-image: none;
     background-color: transparent;
-    color: #94a3b8;
+    color: #a1a1aa;
     border: 1px solid transparent;
     border-radius: 8px;
     padding: 9px 12px;
@@ -67,14 +67,14 @@ headerbar button.titlebutton:hover {
     box-shadow: none;
 }
 .nav-btn:hover {
-    background-color: #1e293b;
-    color: #f8fafc;
+    background-color: #1e1e26;
+    color: #f4f4f5;
 }
 .nav-btn-active {
     background-image: none;
-    background-color: #172554;
+    background-color: #18181f;
     color: #38bdf8;
-    border: 1px solid #1d4ed8;
+    border: 1px solid rgba(56, 189, 248, 0.35);
     border-radius: 8px;
     padding: 9px 12px;
     font-weight: 700;
@@ -83,66 +83,66 @@ headerbar button.titlebutton:hover {
 }
 
 .toolbar-bar {
-    background-color: #111827;
-    border: 1px solid #1e293b;
+    background-color: #0c0c10;
+    border: 1px solid rgba(255, 255, 255, 0.075);
     border-radius: 10px;
     padding: 6px 10px;
 }
 .stat-card {
-    background-color: #111827;
-    border: 1px solid #1e293b;
-    border-top: 2px solid #2563eb;
+    background-color: #141419;
+    border: 1px solid rgba(255, 255, 255, 0.075);
+    border-top: 2px solid #38bdf8;
     border-radius: 10px;
     padding: 8px 14px;
 }
 .stat-title {
     font-size: 10px;
-    color: #94a3b8;
+    color: #a1a1aa;
     font-weight: 700;
     letter-spacing: 0.7px;
 }
 .stat-val {
     font-size: 14.5px;
     font-weight: 800;
-    color: #f8fafc;
+    color: #fafafa;
 }
 
 treeview {
-    background-color: #0d1322;
-    color: #e2e8f0;
+    background-color: #0c0c10;
+    color: #e4e4e7;
     font-size: 12.5px;
     border: none;
 }
 treeview:hover {
-    background-color: #131c31;
+    background-color: #18181f;
 }
 treeview:selected {
-    background-color: #1e3a8a;
+    background-color: #24242e;
     color: #ffffff;
 }
 treeview header button {
     background-image: none;
-    background-color: #111827;
-    color: #94a3b8;
+    background-color: #141419;
+    color: #a1a1aa;
     font-weight: 700;
     font-size: 10.5px;
     letter-spacing: 0.4px;
     border: none;
-    border-bottom: 1px solid #1e293b;
-    border-right: 1px solid #162032;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    border-right: 1px solid rgba(255, 255, 255, 0.04);
     padding: 8px 10px;
     box-shadow: none;
 }
 treeview header button:hover {
-    background-color: #1e293b;
+    background-color: #1e1e26;
     color: #38bdf8;
 }
 
 entry, combobox button {
     background-image: none;
-    background-color: #0b0f19;
-    color: #f8fafc;
-    border: 1px solid #334155;
+    background-color: #141419;
+    color: #f4f4f5;
+    border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 8px;
     padding: 5px 10px;
     font-size: 12px;
@@ -152,21 +152,21 @@ entry:focus, combobox button:hover {
     border-color: #38bdf8;
 }
 popover, popover.background {
-    background-color: #111827;
-    color: #f8fafc;
-    border: 1px solid #334155;
+    background-color: #141419;
+    color: #f4f4f5;
+    border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 10px;
     padding: 10px;
 }
 textview, textview text {
-    background-color: #0c1220;
-    color: #e2e8f0;
+    background-color: #09090b;
+    color: #e4e4e7;
     font-family: "JetBrains Mono", "Ubuntu Mono", "Fira Code", monospace;
     font-size: 12px;
 }
 .panel-box {
-    background-color: #111827;
-    border: 1px solid #1e293b;
+    background-color: #141419;
+    border: 1px solid rgba(255, 255, 255, 0.075);
     border-radius: 10px;
     padding: 4px;
 }
@@ -177,41 +177,41 @@ textview, textview text {
     letter-spacing: 0.6px;
 }
 progressbar text {
-    color: #cbd5e1;
+    color: #d4d4d8;
     font-weight: 600;
     font-size: 11px;
 }
 progressbar trough {
     min-height: 18px;
-    background-color: #0f172a;
-    border: 1px solid #1e293b;
+    background-color: #0c0c10;
+    border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 7px;
 }
 progressbar progress {
     min-height: 18px;
     background-image: none;
-    background-color: #2563eb;
+    background-color: #38bdf8;
     border-radius: 6px;
 }
 paned > separator {
-    background-color: #1e293b;
+    background-color: #1e1e26;
     min-width: 2px;
     min-height: 2px;
 }
 
 .act-btn {
     background-image: none;
-    background-color: #1e293b;
-    color: #e2e8f0;
+    background-color: #18181f;
+    color: #e4e4e7;
     font-weight: 600;
     font-size: 12px;
     border-radius: 8px;
     padding: 5px 11px;
-    border: 1px solid #334155;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     box-shadow: none;
 }
 .act-btn:hover {
-    background-color: #334155;
+    background-color: #24242e;
     border-color: #38bdf8;
     color: #ffffff;
 }
@@ -275,4 +275,3 @@ paned > separator {
     color: #ffffff;
     border-color: #818cf8;
 }
-

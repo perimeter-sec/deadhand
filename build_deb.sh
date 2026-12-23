@@ -27,8 +27,8 @@ Suggests: g++, rustc, golang-go, libssl-dev
 Maintainer: Perimeter Security <perimeter-sec@users.noreply.github.com>
 Homepage: https://github.com/perimeter-sec/deadhand
 Description: DEADHAND Sovereign Polyglot C++17/Rust/Go/Python AppSec, EASM & Compliance Studio
- Native Linux 9-Language WebKit2/GTK3 (EN/RU/FR/DE/PT/AR/ZH/KO/UZ), Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (58 exports) & Go UDS Daemon (ABI 1000, 63/63 wire self-tests),
- 5,858 authentic declarative, HostKB NVT v3 DAG, Defensive MIT & YAML NVTs, 641k+ Offline Threat Intel, CSAF 2.0 + 12-OS Notus + 126-App Software + Windows MSRC + NetOS LSC & 360-control CIS/STIG DSL,
+ Native Linux 9-Language WebKit2/GTK3 (EN/RU/FR/DE/PT/AR/ZH/KO/UZ), Multi-User HTTPS Web-RBAC Control Plane & CLI with C++17, Rust FFI (58 exports) & Go UDS Daemon (ABI 1000, 70/70+ wire self-tests),
+ 5,858 authentic declarative, HostKB NVT v3 DAG, Defensive MIT & YAML NVTs, 2.49M+ Offline Threat Intel (527k+ NVD CPE 2.3, 1.72M+ 12-OS Notus & 8-Lang OSV LSC, 431k+ FIRST EPSS v3, 2,626-App Software CPE, 44k+ Windows MSRC DAG) & 360-control CIS/STIG DSL,
  Boreas v2 discovery, Cloud CSPM, 127 TCP/UDP/OT/ICS/Medical socket verifiers, Kerberos v5/SSHv2/SMB2 winreg/SNMPv3 vault, PostgreSQL v3 HA, CVSS v4.0, 2-hop VEX SCA, and 12-language Hybrid SAST (260 YAML rules).
 EOF
 
@@ -62,7 +62,9 @@ GO_BIN="$(command -v go || true)"
 (cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/deadhand-agent" ./cmd/deadhand-agent)
 (cd "${ROOT_DIR}/core/native" && CGO_ENABLED=0 GOOS=windows GOARCH=amd64 "${GO_BIN}" build -ldflags="-s -w" -o "${ROOT_DIR}/core/native/deadhand-agent-windows-amd64.exe" ./cmd/deadhand-agent)
 
-if [ -f "${ROOT_DIR}/intel/cleanroom_osv_nvd_stream.tsv" ]; then
+if [ -s "${ROOT_DIR}/intel/deadhand_intel.db" ] && python3 "${ROOT_DIR}/deadhand_cli.py" --intel-status >/dev/null 2>&1; then
+    true
+elif [ -f "${ROOT_DIR}/intel/cleanroom_osv_nvd_stream.tsv" ]; then
     python3 "${ROOT_DIR}/deadhand_cli.py" --rebuild-intel >/dev/null
 else
     python3 "${ROOT_DIR}/deadhand_cli.py" --intel-status >/dev/null
@@ -119,7 +121,7 @@ Version=1.0
 Type=Application
 Name=DEADHAND Recon Studio
 GenericName=Enterprise AppSec, EASM & SAST/SCA Studio
-Comment=DEADHAND v0.1.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 641k+ Threat Intel & 330k+ 12-OS Notus LSC, 5,858-NVT, 127-Protocol & 12-Language SAST Studio
+Comment=DEADHAND v0.1.0 Sovereign Polyglot Rust/Go/C++17/Python AppSec, UDS Daemon, Live Proxy (:8088), 2.49M+ Threat Intel (527k+ CPE 2.3, 1.72M+ Notus/OSV LSC, 431k+ EPSS v3), 5,858-NVT, 127-Protocol & 12-Language SAST Studio
 Exec=/bin/bash /opt/deadhand/launch_deadhand.sh
 Path=/opt/deadhand
 Icon=/opt/deadhand/ui/deadhand-icon.svg

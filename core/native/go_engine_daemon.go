@@ -1131,6 +1131,7 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 
 	case "shutdown":
 		GlobalEgressCanaryManagerGo.StopSessionGo("")
+		GlobalDaemonLiveProxyGo.StopGo()
 		return marshalRpcSuccessGo(req.ID, map[string]any{
 			"shutting_down": true,
 			"pid":           os.Getpid(),
@@ -1721,6 +1722,28 @@ func (srv *EngineDaemonServer) dispatchRpcGo(req *DaemonRpcRequest) (DaemonRpcRe
 		}
 		rep := AuditProxyRoutingAndOidcPostureGo(r)
 		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "live_proxy_start":
+		var r DaemonLiveProxyStartReqGo
+		if len(payload) > 0 {
+			if err := json.Unmarshal(payload, &r); err != nil {
+				return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+			}
+		}
+		if strings.TrimSpace(r.UpstreamProxy) == "" && strings.TrimSpace(req.ProxyURL) != "" {
+			r.UpstreamProxy = strings.TrimSpace(req.ProxyURL)
+		}
+		rep, err := GlobalDaemonLiveProxyGo.StartGo(r)
+		if err != nil {
+			return DaemonRpcResponse{ABI: 1000, ID: req.ID, OK: false, Error: err.Error()}, false
+		}
+		return marshalRpcSuccessGo(req.ID, rep), false
+
+	case "live_proxy_poll":
+		return marshalRpcSuccessGo(req.ID, GlobalDaemonLiveProxyGo.PollGo()), false
+
+	case "live_proxy_stop":
+		return marshalRpcSuccessGo(req.ID, GlobalDaemonLiveProxyGo.StopGo()), false
 
 	default:
 		return DaemonRpcResponse{

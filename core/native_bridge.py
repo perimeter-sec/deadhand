@@ -2232,6 +2232,13 @@ class DeadHandNativeDaemonClient:
                         with self._pool_lock:
                             self._idle_conns.append(ext_s)
                         return True, ext_uds, ext_tok
+                    if ext_resp.get("ok") is True:
+                        with contextlib.suppress(Exception):
+                            _exchange_uds_rpc_frame(
+                                ext_s,
+                                {"id": "ext_shutdown", "method": "shutdown", "token": ext_tok},
+                                timeout_s=1.0,
+                            )
                     self._rejected_ext_addr = f"{ext_raw_addr}|{cur_sha256}"
                 except Exception:
                     self._rejected_ext_addr = f"{ext_raw_addr}|{cur_sha256}"
@@ -2454,6 +2461,38 @@ def get_go_daemon_client() -> DeadHandNativeDaemonClient:
 def fast_go_daemon_ping(timeout_s: float = 5.0) -> dict[str, Any]:
     handled, res = _GO_DAEMON_CLIENT.call_rpc("ping", timeout_s=timeout_s)
     return res if (handled and isinstance(res, dict)) else {}
+
+
+def fast_go_live_proxy_start(
+    listen_addr: str = "127.0.0.1:8088",
+    *,
+    mitm: bool = False,
+    ca_dir: str = "",
+    upstream_proxy: str = "",
+    timeout_s: float = 8.0,
+) -> dict[str, Any]:
+    handled, res = _GO_DAEMON_CLIENT.call_rpc(
+        "live_proxy_start",
+        payload={
+            "listen_addr": str(listen_addr or "127.0.0.1:8088"),
+            "mitm": bool(mitm),
+            "ca_dir": str(ca_dir or ""),
+            "upstream_proxy": str(upstream_proxy or ""),
+        },
+        proxy_url=str(upstream_proxy or ""),
+        timeout_s=timeout_s,
+    )
+    return res if (handled and isinstance(res, dict)) else {"running": False, "error": "daemon_rpc_failed"}
+
+
+def fast_go_live_proxy_poll(timeout_s: float = 5.0) -> dict[str, Any]:
+    handled, res = _GO_DAEMON_CLIENT.call_rpc("live_proxy_poll", timeout_s=timeout_s)
+    return res if (handled and isinstance(res, dict)) else {"running": False, "entries": []}
+
+
+def fast_go_live_proxy_stop(timeout_s: float = 5.0) -> dict[str, Any]:
+    handled, res = _GO_DAEMON_CLIENT.call_rpc("live_proxy_stop", timeout_s=timeout_s)
+    return res if (handled and isinstance(res, dict)) else {"running": False}
 
 
 def fast_go_daemon_kb_upsert(

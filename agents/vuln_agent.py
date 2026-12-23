@@ -149,6 +149,10 @@ class DeadHandVulnAuditor:
         role_b_refresh_spec: dict | None = None,
         since_git_ref: str = "",
         canary_listen: str = "",
+        bola_mode: str = "readonly",
+        openapi_json: str = "",
+        postman_json: str = "",
+        proxy_har_json: str = "",
     ) -> None:
         from core.http_engine import _SENSITIVE_AUTH_HEADERS
         self.admin_headers = self._parse_auth_header(admin_auth)
@@ -172,6 +176,11 @@ class DeadHandVulnAuditor:
         self.race_candidates = list(race_candidates) if isinstance(race_candidates, list) else []
         self.since_git_ref = str(since_git_ref or "").strip()
         self.canary_listen = str(canary_listen or "").strip()
+        bm_clean = str(bola_mode or "readonly").strip().lower()
+        self.bola_mode = "stateful-sandbox" if bm_clean == "stateful-sandbox" else "readonly"
+        self.openapi_json = str(openapi_json or "")
+        self.postman_json = str(postman_json or "")
+        self.proxy_har_json = str(proxy_har_json or "")
         self.proxy_url = proxy_url.strip()
         self.session.proxies.clear()
         if self.proxy_url:
@@ -1622,51 +1631,122 @@ class DeadHandVulnAuditor:
                 or "race_candidate" in (e.get("risk_tags_json") or "").lower()
             )
         ][:max_bola_cap]
-        if not api_cands and not self.race_candidates:
+        has_crud_spec = bool(
+            getattr(self, "openapi_json", "")
+            or getattr(self, "postman_json", "")
+            or getattr(self, "proxy_har_json", "")
+        )
+        has_multi_role = bool(
+            (self.role_a_headers and self.role_b_headers)
+            or self.admin_headers
+        )
+        if not api_cands and not self.race_candidates and not has_crud_spec:
             return
         proxy_str = self._extract_fail_closed_proxy_url()
         ctx_base = self._build_native_dast_context(project_id)
         b_cur = self.db.get_project_bundle(project_id)
         svc_urls = [str(s.get("url") or "") for s in b_cur.get("http_services", [])[:8] if s.get("url")]
-        ep_inputs: list[dict] = []
-        for e in api_cands:
-            if not e.get("url"):
-                continue
-            p_l, b_f, c_h, r_t = self._unpack_endpoint_schema_meta(e)
-            ep_inputs.append({
-                "url": str(e.get("url") or ""),
-                "method": str(e.get("method") or "GET").upper(),
-                "category": str(e.get("category") or "API"),
-                "params": p_l[:10],
-                "body_fields": b_f[:10],
-                "custom_headers": c_h,
-                "risk_tags": r_t[:24],
+        if api_cands or self.race_candidates:
+            ep_inputs: list[dict] = []
+            for e in api_cands:
+                if not e.get("url"):
+                    continue
+                p_l, b_f, c_h, r_t = self._unpack_endpoint_schema_meta(e)
+                ep_inputs.append({
+                    "url": str(e.get("url") or ""),
+                    "method": str(e.get("method") or "GET").upper(),
+                    "category": str(e.get("category") or "API"),
+                    "params": p_l[:10],
+                    "body_fields": b_f[:10],
+                    "custom_headers": c_h,
+                    "risk_tags": r_t[:24],
+                })
+            auto_races = list(self.race_candidates or [])
+            rep_az = fast_go_run_stateful_authz({
+                "vhost_ip_map": ctx_base["vhost_ip_map"],
+                "proxy_url": proxy_str,
+                "in_scope_hosts": ctx_base["in_scope_hosts"],
+                "out_of_scope": ctx_base["out_of_scope"],
+                "admin_auth": dict(self.admin_headers or {}),
+                "role_a_auth": dict(self.role_a_headers or {}),
+                "role_b_auth": dict(self.role_b_headers or {}),
+                "admin_login": self.admin_login_spec,
+                "role_a_login": self.role_a_login_spec,
+                "role_b_login": self.role_b_login_spec,
+                "admin_refresh": self.admin_refresh_spec,
+                "role_a_refresh": self.role_a_refresh_spec,
+                "role_b_refresh": self.role_b_refresh_spec,
+                "race_candidates": auto_races,
+                "http_services": svc_urls,
+                "max_endpoints": max_bola_cap,
+                "endpoints": ep_inputs,
             })
-        auto_races = list(self.race_candidates or [])
-        rep_az = fast_go_run_stateful_authz({
-            "vhost_ip_map": ctx_base["vhost_ip_map"],
-            "proxy_url": proxy_str,
-            "in_scope_hosts": ctx_base["in_scope_hosts"],
-            "out_of_scope": ctx_base["out_of_scope"],
-            "admin_auth": dict(self.admin_headers or {}),
-            "role_a_auth": dict(self.role_a_headers or {}),
-            "role_b_auth": dict(self.role_b_headers or {}),
-            "admin_login": self.admin_login_spec,
-            "role_a_login": self.role_a_login_spec,
-            "role_b_login": self.role_b_login_spec,
-            "admin_refresh": self.admin_refresh_spec,
-            "role_a_refresh": self.role_a_refresh_spec,
-            "role_b_refresh": self.role_b_refresh_spec,
-            "race_candidates": auto_races,
-            "http_services": svc_urls,
-            "max_endpoints": max_bola_cap,
-            "endpoints": ep_inputs,
-        })
-        if int(rep_az.get("abi") or rep_az.get("ABI") or 0) == 1000:
-            self._store_native_dast_findings(project_id, rep_az.get("findings") or [], log_fn)
-            mad_v = float(rep_az.get("mad_latency_us") or 0.0)
-            if mad_v > 0.0:
-                log_fn(f"  [CPP-TELEMETRY] Authz Matrix MAD Latency Spread: {mad_v:.1f} us")
+            if int(rep_az.get("abi") or rep_az.get("ABI") or 0) == 1000:
+                self._store_native_dast_findings(project_id, rep_az.get("findings") or [], log_fn)
+                mad_v = float(rep_az.get("mad_latency_us") or 0.0)
+                if mad_v > 0.0:
+                    log_fn(f"  [CPP-TELEMETRY] Authz Matrix MAD Latency Spread: {mad_v:.1f} us")
+
+        if has_crud_spec or (has_multi_role and (svc_urls or api_cands)):
+            from core.native_bridge import fast_go_audit_api_crud_bola
+            sc_g = self.http_engine.scope
+            cand_origins: list[str] = []
+            seen_crud_orig: set[str] = set()
+            proj_pt = str((b_cur.get("project") or {}).get("primary_target") or "").strip()
+            raw_origin_sources = list(svc_urls) + [str(e.get("url") or "") for e in api_cands]
+            if proj_pt.lower().startswith(("http://", "https://")):
+                raw_origin_sources.append(proj_pt)
+            for raw_ou in raw_origin_sources:
+                pu_o = urllib.parse.urlparse(raw_ou.strip())
+                if pu_o.scheme.lower() in ("http", "https") and pu_o.netloc:
+                    orig_u = f"{pu_o.scheme.lower()}://{pu_o.netloc.lower()}"
+                    if orig_u not in seen_crud_orig and (
+                        sc_g is None or not sc_g.in_scope or sc_g.is_in_scope(orig_u, proxy_active=bool(proxy_str))[0]
+                    ):
+                        seen_crud_orig.add(orig_u)
+                        cand_origins.append(orig_u)
+                if len(cand_origins) >= 4:
+                    break
+            if not cand_origins and has_crud_spec:
+                cand_origins.append("")
+            for base_u in cand_origins:
+                crud_rep = fast_go_audit_api_crud_bola({
+                    "base_url": base_u,
+                    "bola_mode": str(getattr(self, "bola_mode", "readonly") or "readonly"),
+                    "openapi_json": str(getattr(self, "openapi_json", "") or ""),
+                    "postman_json": str(getattr(self, "postman_json", "") or ""),
+                    "proxy_har_json": str(getattr(self, "proxy_har_json", "") or ""),
+                    "admin_auth": dict(self.admin_headers or {}),
+                    "role_a_auth": dict(self.role_a_headers or {}),
+                    "role_b_auth": dict(self.role_b_headers or {}),
+                    "proxy_url": proxy_str,
+                    "in_scope_hosts": ctx_base["in_scope_hosts"],
+                    "out_of_scope": ctx_base["out_of_scope"],
+                    "vhost_ip_map": ctx_base["vhost_ip_map"],
+                })
+                for af in (crud_rep.get("findings") or []):
+                    if not isinstance(af, dict) or not af.get("title"):
+                        continue
+                    ast_u = str(af.get("asset") or base_u or proj_pt)
+                    if ast_u.startswith(("http://", "https://")):
+                        self.db.upsert_endpoint(project_id, ast_u, "GET", category="api_endpoint", source="deadhand_api_crud_bola")
+                    qod_n = max(80, min(99, int(af.get("qod") or 96)))
+                    self.db.upsert_finding(
+                        project_id,
+                        str(af.get("agent") or "DEADHAND-Schema"),
+                        str(af.get("title") or ""),
+                        str(af.get("category") or "Broken Object Level Authorization (BOLA)"),
+                        str(af.get("severity") or "High").capitalize(),
+                        float(af.get("cvss") or 8.6),
+                        "CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:N",
+                        str(af.get("cwe") or "CWE-639").upper(),
+                        str(af.get("owasp") or "API1:2023 - Broken Object Level Authorization"),
+                        ast_u,
+                        str(af.get("evidence") or "")[:1800],
+                        str(af.get("root_cause") or "Ob'ekt va maydon darajasida rol/mulkdorlik tekshirilmagan."),
+                        str(af.get("remediation") or "Enforce object-level owner and role authorization checks."),
+                        confidence=f"Confirmed-PoC (QoD: {qod_n}%)",
+                    )
 
     @staticmethod
     def _derive_nvt_tech_tags(http_services: list[dict], deep_mode: bool = False) -> str:
@@ -2412,7 +2492,30 @@ class DeadHandVulnAuditor:
                 log_fn,
                 require_any_keys=["Services/www", "Endpoints/all"],
             )
-            orch.register("nvt_multi_role_bola", ScanPhase.ACT_VERIFY, self._audit_multi_role_access_control, project_id, eps, log_fn, require_keys=["Endpoints/api"])
+            has_bola_spec_cfg = bool(
+                getattr(self, "openapi_json", "")
+                or getattr(self, "postman_json", "")
+                or getattr(self, "proxy_har_json", "")
+            )
+            if has_bola_spec_cfg:
+                orch.register(
+                    "nvt_multi_role_bola",
+                    ScanPhase.ACT_VERIFY,
+                    self._audit_multi_role_access_control,
+                    project_id,
+                    eps,
+                    log_fn,
+                )
+            else:
+                orch.register(
+                    "nvt_multi_role_bola",
+                    ScanPhase.ACT_VERIFY,
+                    self._audit_multi_role_access_control,
+                    project_id,
+                    eps,
+                    log_fn,
+                    require_keys=["Endpoints/api"],
+                )
             orch.register("nvt_differential_verifier", ScanPhase.ACT_VERIFY, self._audit_safe_differential_verifiers, project_id, eps, log_fn, require_keys=["Endpoints/parameterized"])
             if str(getattr(self, "canary_listen", "") or "").strip():
                 orch.register(

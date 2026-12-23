@@ -15055,6 +15055,214 @@ def test_m08_1_post_audit_pipeline_dedup_cache_hygiene_and_canary_json() -> None
         srv.server_close()
 
 
+def test_m08_2_cli_ux_wiring_antigravity_studio_v2_and_daemon_cutover() -> None:
+    import contextlib
+    import http.server
+    import io
+    import json
+    import socketserver
+    import threading
+    import deadhand_cli
+
+    # A1: Zero-arg Quick-Start returns 0 without opening SQLite; explicit empty -t returns 1
+    out_q = io.StringIO()
+    err_q = io.StringIO()
+    with contextlib.redirect_stdout(out_q), contextlib.redirect_stderr(err_q):
+        rc_zero = deadhand_cli.main([])
+    assert rc_zero == 0 and "Quick-Start" in out_q.getvalue() and "--list-projects" in out_q.getvalue(), out_q.getvalue()
+
+    with tempfile.TemporaryDirectory() as td:
+        tp = Path(td)
+        db_pf = str(tp / "m082.db")
+        rep_dir = str(tp / "reports")
+        src_repo = tp / "sample_repo"
+        src_repo.mkdir()
+        (src_repo / "app.py").write_text("def ok(x: int) -> int:\n    return x + 1\n", encoding="utf-8")
+
+        err_emp = io.StringIO()
+        with contextlib.redirect_stderr(err_emp):
+            assert deadhand_cli.main(["-t", "   ", "--db", db_pf]) == 1
+            assert deadhand_cli.main(["scan", "--db", db_pf]) == 1
+        assert "Invalid --target specified" in err_emp.getvalue()
+
+        # A2 + Guard 3: -V/--version, subcommands, bare targets, and local directory -> --source-path
+        out_ver = io.StringIO()
+        with contextlib.redirect_stdout(out_ver):
+            try:
+                deadhand_cli.main(["version"])
+            except SystemExit as exc_v:
+                assert exc_v.code == 0
+        assert "DEADHAND Headless Enterprise CLI v0.1.0 (ABI=1000)" in out_ver.getvalue()
+        assert deadhand_cli._normalize_audit_subcommand_argv(["doctor"]) == ["--doctor"]
+        assert deadhand_cli._normalize_audit_subcommand_argv(["projects", "--json"]) == ["--list-projects", "--json"]
+        assert deadhand_cli._normalize_audit_subcommand_argv(["ui"]) == ["--ui", "127.0.0.1:8480"]
+        assert deadhand_cli._normalize_audit_subcommand_argv(["scan", "example.org"]) == ["-t", "example.org"]
+        assert deadhand_cli._normalize_audit_subcommand_argv(["example.org", "--json"]) == ["-t", "example.org", "--json"]
+        assert deadhand_cli._normalize_audit_subcommand_argv([str(src_repo)]) == ["--source-path", str(src_repo)]
+        assert deadhand_cli._normalize_audit_subcommand_argv(["scan", str(src_repo)]) == ["--source-path", str(src_repo)]
+
+        # A5: 7 logical argument groups in build_parser()
+        p_test = deadhand_cli.build_parser()
+        grp_titles = [g.title for g in p_test._action_groups if g.title]
+        for idx_g in ("1. Target & Scope", "2. Auth", "3. Credentialed", "4. Threat Intel", "5. Studio UI", "6. Reporting", "7. Runtime"):
+            assert any(t.startswith(idx_g) for t in grp_titles), grp_titles
+
+        # A3 + A4: Fail-closed missing spec, live OpenAPI BOLA wiring, --list-projects, and universal --json
+        err_bad_oa = io.StringIO()
+        with contextlib.redirect_stderr(err_bad_oa):
+            assert deadhand_cli.main(["-t", "example.org", "--openapi-spec", str(tp / "missing.json"), "--db", db_pf]) == 1
+
+        class _BolaSpecHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *a: object) -> None:
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                auth_h = self.headers.get("Authorization", "")
+                if self.path.startswith("/api/v1/invoices/101"):
+                    if auth_h in ("Bearer tok_role_a_EXAMPLE", "Bearer tok_role_b_EXAMPLE"):
+                        body = json.dumps({
+                            "id": 101,
+                            "owner_id": "acct_alice_01",
+                            "email": "alice@corp.example",
+                            "iban": "DE89370400440532013000",
+                            "amount": 9450,
+                        }).encode("utf-8")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "application/json")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+                        return
+                    self.send_response(401)
+                    self.end_headers()
+                    self.wfile.write(b'{"error":"unauthorized"}')
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"status":"ok"}')
+
+        class _ReuseSrv(socketserver.TCPServer):
+            allow_reuse_address = True
+
+        srv_b = _ReuseSrv(("127.0.0.1", 0), _BolaSpecHandler)
+        port_b = srv_b.server_address[1]
+        th_b = threading.Thread(target=srv_b.serve_forever, daemon=True)
+        th_b.start()
+        try:
+            base_u = f"http://127.0.0.1:{port_b}"
+            oa_pf = tp / "openapi.json"
+            oa_pf.write_text(json.dumps({
+                "openapi": "3.0.3",
+                "info": {"title": "InvoiceAPI", "version": "1.0"},
+                "servers": [{"url": base_u}],
+                "paths": {
+                    "/api/v1/invoices/{id}": {
+                        "get": {
+                            "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}, "example": 101}],
+                            "responses": {"200": {"description": "ok"}},
+                        }
+                    }
+                },
+            }), encoding="utf-8")
+
+            out_scan_j = io.StringIO()
+            err_scan_j = io.StringIO()
+            with contextlib.redirect_stdout(out_scan_j), contextlib.redirect_stderr(err_scan_j):
+                rc_s = deadhand_cli.main([
+                    "-t", base_u,
+                    "--in-scope", "127.0.0.1",
+                    "--openapi-spec", str(oa_pf),
+                    "--auth-a", "Bearer tok_role_a_EXAMPLE",
+                    "--auth-b", "Bearer tok_role_b_EXAMPLE",
+                    "--bola-mode", "readonly",
+                    "--db", db_pf,
+                    "--reports-dir", rep_dir,
+                    "--json",
+                ])
+            assert rc_s == 0, err_scan_j.getvalue()
+            rep_sj = json.loads(out_scan_j.getvalue())
+            assert rep_sj["ok"] is True and rep_sj["findings_count"] >= 1, rep_sj
+
+            out_aud_j = io.StringIO()
+            with contextlib.redirect_stdout(out_aud_j), contextlib.redirect_stderr(io.StringIO()):
+                rc_a = deadhand_cli.main([
+                    "audit", base_u,
+                    "--in-scope", "127.0.0.1",
+                    "--openapi-spec", str(oa_pf),
+                    "--auth-a", "Bearer tok_role_a_EXAMPLE",
+                    "--auth-b", "Bearer tok_role_b_EXAMPLE",
+                    "--db", db_pf,
+                    "--reports-dir", rep_dir,
+                    "--json",
+                ])
+            assert rc_a == 0
+            rep_aj = json.loads(out_aud_j.getvalue())
+            assert rep_aj["ok"] is True and int(rep_aj["findings_count"]) >= 1, rep_aj
+
+            out_lp = io.StringIO()
+            with contextlib.redirect_stdout(out_lp):
+                assert deadhand_cli.main(["projects", "--db", db_pf, "--json"]) == 0
+            lp_doc = json.loads(out_lp.getvalue())
+            assert lp_doc["ok"] is True and lp_doc["count"] >= 2
+
+            out_lp_tbl = io.StringIO()
+            with contextlib.redirect_stdout(out_lp_tbl):
+                assert deadhand_cli.main(["--list-projects", "--db", db_pf]) == 0
+            assert "PROFILE" in out_lp_tbl.getvalue() and "127.0.0.1" in out_lp_tbl.getvalue()
+
+            # Verify --mode ports (no Recon HTTP services) still executes explicit --openapi-spec BOLA
+            out_ports_j = io.StringIO()
+            with contextlib.redirect_stdout(out_ports_j), contextlib.redirect_stderr(io.StringIO()):
+                rc_p = deadhand_cli.main([
+                    "-t", base_u,
+                    "--in-scope", "127.0.0.1",
+                    "--mode", "ports",
+                    "--openapi-spec", str(oa_pf),
+                    "--auth-a", "Bearer tok_role_a_EXAMPLE",
+                    "--auth-b", "Bearer tok_role_b_EXAMPLE",
+                    "--db", db_pf,
+                    "--reports-dir", rep_dir,
+                    "--json",
+                ])
+            assert rc_p == 0 and json.loads(out_ports_j.getvalue())["findings_count"] >= 1
+
+            # Verify BrowserStudioBackend IPC parity (reverify_finding, copy_curl, paused->abort)
+            from core.browser_studio_server import BrowserStudioBackend
+            bs_back = BrowserStudioBackend(db_path=db_pf, reports_dir=rep_dir)
+            try:
+                rv_miss = bs_back.handle_ipc({"action": "reverify_finding", "finding_id": 999999})
+                assert any(e.get("ev") == "reverify_result" for e in rv_miss["events"]), rv_miss
+                cc_res = bs_back.handle_ipc({"action": "copy_curl", "method": "GET", "url": f"{base_u}/api/v1/invoices/101"})
+                assert cc_res["ok"] is True
+                pid_cur = int(bs_back.current_project_id or 1)
+                bs_back.db.pause_project_scan(pid_cur, current_phase="recon", completed_phases=[], scan_profile="external_easm")
+                ab_res = bs_back.handle_ipc({"action": "abort"})
+                assert ab_res["ok"] is True and str((bs_back.db.get_project(pid_cur) or {}).get("status")) == "ABORTED"
+            finally:
+                bs_back.close()
+        finally:
+            srv_b.shutdown()
+            srv_b.server_close()
+
+    # B1..B6 + Guard 4 static contract checks
+    gtk_src = (ROOT / "deadhand_gtk_app.py").read_text(encoding="utf-8")
+    assert "self.lang_combo.set_no_show_all(True)" in gtk_src
+    assert "hb.pack_end(self.lang_combo)" not in gtk_src
+    css_src = (ROOT / "ui" / "gtk_dark.css").read_text(encoding="utf-8").lower()
+    for banned_navy in ("#0f172a", "#111827", "#172554"):
+        assert banned_navy not in css_src, banned_navy
+    html_src = (ROOT / "ui" / "studio_app.html").read_text(encoding="utf-8")
+    for req_ui in (
+        "topbar-ctx", "topbar-omni", "topbar-exec", "armOrDeleteProject", "confirm-arm",
+        "btn-idle", "kpi-compact", "buildLaunchpadHtml", "data-quick-profile",
+        "split-resizer", "console-resizer", "data-copy-evidence", "appendConsoleLogLines",
+    ):
+        assert req_ui in html_src, req_ui
+    nb_src = (ROOT / "core" / "native_bridge.py").read_text(encoding="utf-8")
+    assert '{"method": "shutdown"}' in nb_src or "'method': 'shutdown'" in nb_src or '"method": "shutdown"' in nb_src
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -15182,4 +15390,5 @@ if __name__ == "__main__":
     test_m07_egress_canary_hmac_http_dns_sni_correlator_and_triad()
     test_m08_proxy_routing_parity_and_deep_oidc_jwks_posture()
     test_m08_1_post_audit_pipeline_dedup_cache_hygiene_and_canary_json()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_126_OF_126")
+    test_m08_2_cli_ux_wiring_antigravity_studio_v2_and_daemon_cutover()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_127_OF_127")
