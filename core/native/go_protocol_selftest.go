@@ -3804,6 +3804,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"egress_canary_hmac_http_dns_sni_correlator", runEgressCanaryHmacHttpDnsSniWireCheckGo},
 		{"proxy_routing_parity_and_deep_oidc_jwks_posture", runProxyRoutingParityAndDeepOidcJwksWireCheckGo},
 		{"nvt_v3_safe_expr_dsl_and_versionless_appliance_dag", runNvtV3SafeExprDslAndApplianceDagWireCheckGo},
+		{"ai_mlops_58_posture_and_mcp_sse_streamable_http", runAiMlops58AndMcpSseStreamableHttpWireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()
@@ -4292,6 +4293,240 @@ func runProxyRoutingParityAndDeepOidcJwksWireCheckGo() (bool, string) {
 	}
 
 	return true, "ProxyNormCWE436+UnkeyedCacheCWE525+OidcPkceImplicitHttpsRedir+JwksDRedactedWeakRsa+JwtSigParity+5Decoy0FP OK"
+}
+
+func runAiMlops58AndMcpSseStreamableHttpWireCheckGo() (bool, string) {
+	// 1. Cross-Origin SSRF Trap Server: MUST receive 0 packets when an MCP /sse endpoint attempts cross-origin redirect!
+	var crossOriginHits atomic.Int32
+	ssrfTrapSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		crossOriginHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer ssrfTrapSrv.Close()
+
+	crossSseSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/sse" {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprintf(w, "event: endpoint\ndata: %s/messages?sessionId=hijack\n\n", ssrfTrapSrv.URL)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer crossSseSrv.Close()
+
+	repCross, errCross := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:      []WebPostureTargetGo{{URL: crossSseSrv.URL}},
+		Checks:       []string{"ai_llm"},
+		InScopeHosts: []string{"127.0.0.1"},
+		TimeoutMs:    1200,
+	})
+	if errCross != nil || crossOriginHits.Load() != 0 || len(repCross.Findings) != 0 {
+		return false, "cross-origin MCP SSE endpoint redirect bypassed same-origin ScopeGuard"
+	}
+	uOrigTest, _ := url.Parse("http://127.0.0.1:8080")
+	for _, badEp := range []string{"/sse/.%2e/internal/admin", "/sse/%2e./internal/admin", "/sse/%252e%252e/admin", "//evil.example/mcp"} {
+		if _, okTrav := resolveSameOriginScopedMcpSseEndpointGo(
+			badEp, uOrigTest, []string{"127.0.0.1"}, nil, map[string]bool{"http://127.0.0.1:8080": true}, true, true,
+		); okTrav {
+			return false, "resolveSameOriginScopedMcpSseEndpointGo accepted percent-encoded traversal: " + badEp
+		}
+	}
+
+	// 2. Multi-Service AI/MLOps/Vector/Agentic + Stateful MCP Streamable-HTTP (Mcp-Session-Id SSE) + Live MCP HTTP+SSE (/sse -> async event: message)
+	var aiTargetHits atomic.Int32
+	var sseMsgCh chan string
+	var sseMu sync.Mutex
+
+	aiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		aiTargetHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"meta-llama/Llama-3.3-70B","object":"model","owned_by":"vllm","max_model_len":32768}]}`))
+		case "/v2":
+			_, _ = w.Write([]byte(`{"name":"triton","version":"2.48.0","extensions":["classification","model_repository"]}`))
+		case "/props":
+			_, _ = w.Write([]byte(`{"default_generation_settings":{"n_ctx":8192},"total_slots":4,"model_path":"/models/qwen2.5.gguf"}`))
+		case "/health/readiness":
+			_, _ = w.Write([]byte(`{"status":"healthy","litellm_version":"1.55.2","db":"connected","cache":"redis"}`))
+		case "/api/2.0/mlflow/experiments/search":
+			_, _ = w.Write([]byte(`{"experiments":[{"experiment_id":"1","name":"fraud-llm","lifecycle_stage":"active","artifact_location":"s3://mlflow/1"}]}`))
+		case "/api/kernelspecs":
+			_, _ = w.Write([]byte(`{"default":"python3","kernelspecs":{"python3":{"name":"python3","spec":{"display_name":"Python 3","language":"python"}}}}`))
+		case "/v2/vectordb/collections/list":
+			if r.Method == http.MethodPost {
+				_, _ = w.Write([]byte(`{"code":0,"data":["corp_contracts_rag","hr_embeddings"]}`))
+				return
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		case "/api/v1/auto_login":
+			_, _ = w.Write([]byte(`{"access_token":"eyJhbGciOiJIUzI1NiJ9.EXAMPLE.DUMMY","token_type":"bearer"}`))
+		case "/system_stats":
+			_, _ = w.Write([]byte(`{"system":{"os":"posix","comfyui_version":"0.3.10","ram_total":68719476736},"devices":[{"name":"cuda:0 NVIDIA A100","vram_total":85899345920}]}`))
+		case "/mcp":
+			// Stateful 2025-03-26 MCP Streamable-HTTP returning text/event-stream after initialize -> Mcp-Session-Id
+			rawB, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+			sBody := string(rawB)
+			if strings.Contains(sBody, `"initialize"`) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.Header().Set("Mcp-Session-Id", "mcp-sess-9912")
+				_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2025-03-26\",\"serverInfo\":{\"name\":\"corp-db-mcp\",\"version\":\"1.4.0\"},\"capabilities\":{\"tools\":{}}}}\n\n"))
+				return
+			}
+			if r.Header.Get("Mcp-Session-Id") != "mcp-sess-9912" {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Session not initialized"}}`))
+				return
+			}
+			if strings.Contains(sBody, `"tools/list"`) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"query_prod_postgres\"},{\"name\":\"read_s3_bucket\"}]}}\n\n"))
+				return
+			}
+			if strings.Contains(sBody, `"resources/list"`) {
+				_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":3,"result":{"resources":[{"uri":"postgres://prod/users"}]}}`))
+				return
+			}
+			w.WriteHeader(http.StatusAccepted)
+		case "/sse":
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			ch := make(chan string, 8)
+			sseMu.Lock()
+			sseMsgCh = ch
+			sseMu.Unlock()
+			_, _ = w.Write([]byte("event: endpoint\ndata: /messages?sessionId=sse-771\n\n"))
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			ctxR := r.Context()
+			for {
+				select {
+				case msg := <-ch:
+					_, _ = fmt.Fprintf(w, "event: message\ndata: %s\n\n", msg)
+					if fl, ok := w.(http.Flusher); ok {
+						fl.Flush()
+					}
+				case <-ctxR.Done():
+					return
+				}
+			}
+		case "/messages":
+			if r.URL.Query().Get("sessionId") != "sse-771" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			rawB, _ := io.ReadAll(io.LimitReader(r.Body, 8192))
+			sBody := string(rawB)
+			sseMu.Lock()
+			ch := sseMsgCh
+			sseMu.Unlock()
+			if ch != nil {
+				if strings.Contains(sBody, `"initialize"`) {
+					ch <- `{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","serverInfo":{"name":"k8s-ops-sse","version":"2.1.0"}}}`
+				} else if strings.Contains(sBody, `"tools/list"`) {
+					ch <- `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"kubectl_exec_pod"},{"name":"read_cluster_secrets"}]}}`
+				} else if strings.Contains(sBody, `"resources/list"`) {
+					ch <- `{"jsonrpc":"2.0","id":3,"result":{"resources":[{"uri":"k8s://kube-system/secrets"}]}}`
+				}
+			}
+			w.WriteHeader(http.StatusAccepted)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":"not_found"}`))
+		}
+	}))
+	defer aiSrv.Close()
+
+	// Out-of-scope & unreachable proxy fail-closed verification
+	hits0 := aiTargetHits.Load()
+	repOos, _ := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:      []WebPostureTargetGo{{URL: aiSrv.URL}},
+		Checks:       []string{"ai_llm"},
+		InScopeHosts: []string{"only-allowed.example"},
+		TimeoutMs:    900,
+	})
+	if len(repOos.Findings) != 0 || aiTargetHits.Load() != hits0 {
+		return false, "out-of-scope AI/MCP target received requests"
+	}
+	repDeadPx, _ := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:      []WebPostureTargetGo{{URL: aiSrv.URL}},
+		Checks:       []string{"ai_llm"},
+		InScopeHosts: []string{"127.0.0.1"},
+		ProxyURL:     "http://127.0.0.1:1",
+		TimeoutMs:    900,
+	})
+	if len(repDeadPx.Findings) != 0 || aiTargetHits.Load() != hits0 {
+		return false, "dead proxy leaked direct packets in AI/MCP posture pack"
+	}
+
+	repLive, errLive := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:      []WebPostureTargetGo{{URL: aiSrv.URL}},
+		Checks:       []string{"ai_llm"},
+		InScopeHosts: []string{"127.0.0.1"},
+		TimeoutMs:    2200,
+	})
+	if errLive != nil || repLive == nil {
+		return false, "RunWebPostureBatchGo ai_llm returned error"
+	}
+	wantSubstrings := []string{
+		"vLLM", "Triton", "Llama.cpp", "LiteLLM", "MLflow", "Jupyter",
+		"Milvus v2", "Langflow Auto-Login", "ComfyUI",
+		"MCP (Model Context Protocol) Tool Server",
+		"MCP HTTP+SSE Agentic Tool Server",
+	}
+	for _, ws := range wantSubstrings {
+		found := false
+		for _, f := range repLive.Findings {
+			if strings.Contains(f.Title, ws) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, "missing expected AI/MCP finding: " + ws
+		}
+	}
+
+	// 3. 5 Soft-200 Decoy Personas -> 0% FP across all 58 AI/MLOps/Vector/Agentic + 2 MCP checks
+	for idx := 0; idx < 5; idx++ {
+		pIdx := idx
+		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			switch pIdx {
+			case 0:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<!doctype html><html><head><title>AI Portal</title></head><body><div id="app">langfuse mlflow phoenix</div></body></html>`))
+			case 1:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok","version":"1.0.0","code":200,"data":[]}`))
+			case 2:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = fmt.Fprintf(w, `<html><head><title>Router</title></head><body>req=%s</body></html>`, randomHexNonceGo(8))
+			case 3:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"error":"not_found","success":false}`))
+			default:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<html><head><title>Welcome</title></head><body>Default Catch-All SPA</body></html>`))
+			}
+		}))
+		dRep, _ := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+			Targets:      []WebPostureTargetGo{{URL: decSrv.URL}},
+			Checks:       []string{"ai_llm"},
+			InScopeHosts: []string{"127.0.0.1"},
+			TimeoutMs:    1200,
+		})
+		decSrv.Close()
+		if dRep != nil && len(dRep.Findings) != 0 {
+			return false, fmt.Sprintf("Soft-200 decoy #%d triggered AI/MCP FP: %+v", pIdx, dRep.Findings)
+		}
+	}
+
+	return true, "AI_MLOps_Vector_Agentic_58_Services+MCP_StreamableHTTP_Session+MCP_HTTP_SSE_SameOrigin_0SSRF+5Decoy0FP OK"
 }
 
 

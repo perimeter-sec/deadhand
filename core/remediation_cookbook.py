@@ -303,11 +303,21 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 f"-H {shlex.quote(hdr_c)} -- {q_cb}"
             )
         if "mcp" in title and "tool server" in title:
+            if "http+sse" in title or asset.rstrip("/").lower().endswith("/sse"):
+                return (
+                    "curl -iskN --max-time 5 -H 'Accept: text/event-stream' "
+                    f"-H 'Cache-Control: no-store' -- {q_url}"
+                )
             return (
-                f"curl -i -s -k -m 8 -X POST "
-                "-H 'Content-Type: application/json' "
+                "curl -i -s -k -m 8 -X POST "
+                "-H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' "
                 "-d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}' "
                 f"-- {q_url}"
+            )
+        if "/v2/vectordb/collections/list" in asset.lower() or ("milvus" in title and "vectordb" in title):
+            return (
+                "curl -isk --max-time 8 -X POST -H 'Content-Type: application/json' "
+                f"-H 'Cache-Control: no-store' -d '{{}}' -- {q_url}"
             )
         if cwe_u == "CWE-1385" or "websocket" in title:
             return (
@@ -792,12 +802,59 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "sudo chown root:root /etc/ssh/ssh_host_*_key 2>/dev/null && sudo chmod 0600 /etc/ssh/ssh_host_*_key 2>/dev/null || true"
         )
 
+    owasp_u = str(finding.get("owasp") or "").strip().upper()
+    if (
+        cwe != "CWE-74"
+        and "indirect prompt" not in title
+        and (
+            bool(re.search(r"\b(?:ai|llm|llmops|mlops|mcp|rag|agentic)\b", cat))
+            or owasp_u.startswith("LLM")
+            or "ollama" in title
+            or "qdrant" in title
+        )
+    ):
+        if "mcp" in title or "mcp" in cat:
+            return (
+                "# Bind Local AI/MCP Runtime to Loopback + Enforce OAuth 2.1 Bearer Auth & Strict Origin Validation:\n"
+                "OLLAMA_HOST=127.0.0.1:11434\n"
+                "# MCP HTTP+SSE (/sse) & Streamable-HTTP (/mcp): validate Origin allowlist & require Authorization: Bearer <OAUTH21_JWT>"
+            )
+        if "vector" in cat or any(vk in title for vk in ("qdrant", "chroma", "weaviate", "milvus", "meilisearch", "typesense", "vespa", "marqo", "lancedb")):
+            return (
+                "# Enforce Mandatory RAG Vector Store Authentication & TLS Transport (OWASP LLM08:2025):\n"
+                "OLLAMA_HOST=127.0.0.1:11434\n"
+                "# Qdrant: service.api_key | ChromaDB: CHROMA_SERVER_AUTHN_CREDENTIALS | Weaviate: AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED=false\n"
+                "# Milvus: common.security.authorizationEnabled=true | Meilisearch: MEILI_MASTER_KEY | Typesense: --api-key"
+            )
+        if "airflow" in title:
+            return (
+                "# Enforce Authenticated Session / OAuth2 Backend on Apache Airflow REST API (airflow.cfg):\n"
+                "[api]\n"
+                "auth_backends = airflow.api.auth.backend.session,airflow.api.auth.backend.kerberos_auth"
+            )
+        if "agentic" in cat or any(ak in title for ak in ("langflow", "flowise", "comfyui", "autogen", "anythingllm", "dify")):
+            return (
+                "# Lock Down Agentic Workflow Builder & Disable Unauthenticated Auto-Login (OWASP LLM06:2025):\n"
+                "LANGFLOW_AUTO_LOGIN=false\n"
+                "FLOWISE_USERNAME=<ADMIN_USER>\n"
+                "FLOWISE_PASSWORD=<STRONG_SECRET>\n"
+                "# ComfyUI / AutoGen Studio: --listen 127.0.0.1 behind corporate SSO / mTLS proxy"
+            )
+        return (
+            "# Bind AI / MLOps / Inference Runtime to Loopback + Enforce API-Key / OAuth2 Ingress (OWASP LLM06/LLM10:2025):\n"
+            "OLLAMA_HOST=127.0.0.1:11434  # vLLM / SGLang / Llama.cpp: --api-key <STRONG_TOKEN> --host 127.0.0.1\n"
+            "# Nginx / Envoy AI Gateway Guard: if ($http_authorization = '') { return 401; }"
+        )
+
     sys_daemons = (
-        "openssh", "apache", "httpd", "nginx", "exim", "postfix", "dovecot",
+        "openssh", "apache2", "apache http", "httpd", "nginx", "exim", "postfix", "dovecot",
         "vsftpd", "proftpd", "mariadb", "postgresql", "redis", "memcached",
         "bind9", "haproxy", "passive host ip cve",
     )
-    if any(sd in title for sd in sys_daemons):
+    if any(sd in title for sd in sys_daemons) or (
+        bool(re.search(r"\bapache\b", title))
+        and not any(non_h in title for non_h in ("airflow", "activemq", "ofbiz", "solr", "kafka", "spark", "flink", "superset"))
+    ):
         pkg_n = (
             "openssh-server"
             if "openssh" in title
@@ -862,7 +919,7 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "if not hmac.compare_digest(expected_sig.encode(), provided_sig.encode()):\n"
             "    raise PermissionError('Invalid signature')"
         )
-    if cwe == "CWE-362" or "toctou" in title or "race" in title:
+    if cwe == "CWE-362" or "toctou" in title or bool(re.search(r"\brace\b", title)):
         return (
             "-- Atomic Row-Level Balance Guard (Prevents Double-Spend Race):\n"
             "UPDATE wallets SET balance = balance - :amt WHERE user_id = :uid AND balance >= :amt;"
@@ -917,13 +974,6 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
         return (
             "# Isolate Untrusted Event Data & Enforce Read-Only Agent Permissions:\n"
             "permissions:\n  contents: read\n# Never interpolate ${{ github.event.issue.body }} into AI prompt inputs"
-        )
-    import re as _re
-    if _re.search(r"\b(?:ai|llm|mcp|rag)\b", cat) or "ollama" in title or "qdrant" in title:
-        return (
-            "# Bind AI/MCP Runtime to Loopback + Enforce Bearer Auth:\n"
-            "OLLAMA_HOST=127.0.0.1:11434\n"
-            "# Nginx Guard: if ($http_authorization = '') { return 401; }"
         )
     if "clusterrolebinding" in title or "rbac" in cat:
         return (

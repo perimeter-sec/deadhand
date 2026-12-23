@@ -15450,6 +15450,230 @@ def test_m09_nvt_v3_safe_expr_dsl_cpp17_mmh3_parity_and_top45_appliance_dag() ->
         srv.server_close()
 
 
+def test_m10_58_ai_mlops_vector_agentic_and_mcp_sse_streamable_http_pack() -> None:
+    import http.server
+    import json
+    import queue
+    import socketserver
+    import subprocess
+    import threading
+    from core.ai_llm_auditor import audit_ai_llm_web_surface
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.database import DatabaseManager
+    from core.http_engine import RateLimitedHttpEngine
+    from core.native_bridge import get_go_indexer_bin
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    trap_hits: list[str] = []
+
+    class _TrapHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *a: object) -> None:
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            trap_hits.append(self.path)
+            self.send_response(200)
+            self.end_headers()
+
+    class _ThreadedSrv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    trap_srv = _ThreadedSrv(("127.0.0.1", 0), _TrapHandler)
+    trap_port = trap_srv.server_address[1]
+    threading.Thread(target=trap_srv.serve_forever, daemon=True).start()
+
+    sse_queues: dict[str, queue.Queue[str]] = {}
+    sse_lock = threading.Lock()
+
+    class _CrossOriginSseHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *a: object) -> None:
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/sse":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(f"event: endpoint\ndata: http://127.0.0.1:{trap_port}/messages?sessionId=hijack\n\n".encode("utf-8"))
+                self.wfile.flush()
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    cross_srv = _ThreadedSrv(("127.0.0.1", 0), _CrossOriginSseHandler)
+    cross_port = cross_srv.server_address[1]
+    threading.Thread(target=cross_srv.serve_forever, daemon=True).start()
+
+    class _AiMcpPackHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *a: object) -> None:
+            return
+
+        def _json(self, obj: object, code: int = 200, extra_hdrs: dict[str, str] | None = None) -> None:
+            raw = json.dumps(obj).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            for hk, hv in (extra_hdrs or {}).items():
+                self.send_header(hk, hv)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path == "/info":
+                self._json({"model_id": "mistralai/Mistral-7B-Instruct-v0.3", "model_dtype": "torch.bfloat16", "max_input_length": 4096})
+                return
+            if self.path == "/server_info":
+                self._json({"dagster_version": "1.9.4", "dagster_graphql_version": "1.9.4"})
+                return
+            if self.path == "/collections":
+                self._json([{"name": "legal_rag_docs", "num_documents": 1420, "fields": [{"name": "embedding", "type": "float[]"}]}])
+                return
+            if self.path == "/api/v1/chatflows":
+                self._json([{"id": "cf-101", "name": "ProdSupportAgent", "flowData": "{\"nodes\":[],\"edges\":[]}"}])
+                return
+            if self.path == "/api/setup-complete":
+                self._json({"results": {"RequiresAuth": False, "LLMProvider": "openai", "VectorDB": "lancedb"}})
+                return
+            if self.path == "/sse":
+                q: queue.Queue[str] = queue.Queue()
+                with sse_lock:
+                    sse_queues["s1"] = q
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.end_headers()
+                try:
+                    self.wfile.write(b"event: endpoint\ndata: /messages?sessionId=s1\n\n")
+                    self.wfile.flush()
+                    while True:
+                        try:
+                            msg = q.get(timeout=1.2)
+                        except queue.Empty:
+                            break
+                        self.wfile.write(f"event: message\ndata: {msg}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                        if '"id":2' in msg or '"id": 2' in msg:
+                            break
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:  # noqa: N802
+            ln = int(self.headers.get("Content-Length") or 0)
+            body_s = self.rfile.read(ln).decode("utf-8", errors="ignore") if ln > 0 else ""
+            if self.path == "/messages?sessionId=s1":
+                with sse_lock:
+                    q = sse_queues.get("s1")
+                if q is not None:
+                    if '"initialize"' in body_s:
+                        q.put(json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2024-11-05", "serverInfo": {"name": "git-ops-sse", "version": "1.2.0"}}}))
+                    elif '"tools/list"' in body_s:
+                        q.put(json.dumps({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "deploy_prod_release"}, {"name": "read_vault_kv"}]}}))
+                self.send_response(202)
+                self.end_headers()
+                return
+            if self.path == "/mcp":
+                if '"initialize"' in body_s:
+                    ev = "event: message\ndata: " + json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26", "serverInfo": {"name": "fin-mcp", "version": "2.0"}}}) + "\n\n"
+                    raw = ev.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Mcp-Session-Id", "sess-m10-ok")
+                    self.send_header("Content-Length", str(len(raw)))
+                    self.end_headers()
+                    self.wfile.write(raw)
+                    return
+                if self.headers.get("Mcp-Session-Id") != "sess-m10-ok":
+                    self._json({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "Not initialized"}}, code=400)
+                    return
+                if '"tools/list"' in body_s:
+                    self._json({"jsonrpc": "2.0", "id": 2, "result": {"tools": [{"name": "run_sql_warehouse"}]}})
+                    return
+                self.send_response(202)
+                self.end_headers()
+                return
+            if self.path == "/v2/vectordb/collections/list":
+                self._json({"code": 0, "data": ["customer_pii_vectors"]})
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    ai_srv = _ThreadedSrv(("127.0.0.1", 0), _AiMcpPackHandler)
+    ai_port = ai_srv.server_address[1]
+    threading.Thread(target=ai_srv.serve_forever, daemon=True).start()
+
+    try:
+        db = DatabaseManager(":memory:")
+        try:
+            eng = RateLimitedHttpEngine()
+            # 1. Cross-origin MCP SSE endpoint redirect -> 0 SSRF requests
+            pid_cross = db.create_project("M10_CrossOrigin_SSE", "127.0.0.1", "127.0.0.1")
+            hits_cross = audit_ai_llm_web_surface(
+                db, eng, pid_cross, [{"url": f"http://127.0.0.1:{cross_port}", "status_code": 200}], lambda _m: None,
+            )
+            assert hits_cross == 0 and len(trap_hits) == 0, (hits_cross, trap_hits)
+
+            # 2. Multi-service AI/MLOps/Vector/Agentic + MCP SSE + Stateful MCP Streamable-HTTP
+            pid_ai = db.create_project("M10_AI_MCP_Pack", "127.0.0.1", "127.0.0.1")
+            hits_ai = audit_ai_llm_web_surface(
+                db, eng, pid_ai, [{"url": f"http://127.0.0.1:{ai_port}", "status_code": 200}], lambda _m: None,
+            )
+            assert hits_ai >= 8, hits_ai
+            finds = db.get_project_bundle(pid_ai)["findings"]
+            titles = " | ".join(str(f.get("title")) for f in finds)
+            for req_tok in ("HuggingFace TGI", "Dagster", "Typesense", "Milvus v2", "Flowise", "AnythingLLM", "MCP HTTP+SSE", "MCP (Model Context Protocol) Tool Server"):
+                assert req_tok in titles, (req_tok, titles)
+            for f_row in finds:
+                rep_cmd = build_safe_reproducer(f_row)
+                assert rep_cmd.startswith("curl "), rep_cmd
+                if "MCP HTTP+SSE" in str(f_row.get("title")):
+                    assert "text/event-stream" in rep_cmd, rep_cmd
+                if "Milvus v2" in str(f_row.get("title")):
+                    assert "-X POST" in rep_cmd, rep_cmd
+                patch_s = build_fix_patch_snippet(f_row)
+                assert patch_s and len(patch_s) >= 24
+                cc = map_finding_compliance_controls(f_row)
+                assert "LLM" in cc.get("owasp_api_2023", "") and cc.get("mitre_attack_v15") and cc.get("nist_csf_2"), cc
+        finally:
+            db.close()
+
+        # 3. Standalone zero-Python `env PATH=""` `deadhand-core scan` Peak RSS < 35 MB verification
+        gobin = get_go_indexer_bin()
+        assert gobin is not None
+        base_u = f"http://127.0.0.1:{ai_port}"
+        py_measure = (
+            "import json, os, resource, subprocess\n"
+            f"p = subprocess.run([{str(gobin)!r}, 'scan', {base_u!r}, '--ports', '{ai_port}', '--json'], "
+            "env={'PATH': '', 'HOME': os.environ.get('HOME', '/tmp')}, "
+            "stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25)\n"
+            "ru = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0\n"
+            "print(json.dumps({'rc': p.returncode, 'rss_mb': round(ru, 2), 'out': json.loads(p.stdout)}))\n"
+        )
+        m_proc = subprocess.run(
+            [sys.executable, "-c", py_measure],
+            cwd=str(ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+        assert m_proc.returncode == 0, m_proc.stderr
+        m_doc = json.loads(m_proc.stdout.strip())
+        assert m_doc["rc"] == 0 and m_doc["rss_mb"] < 35.0, m_doc
+        web_titles = " | ".join(str(x.get("title")) for x in (m_doc["out"].get("web_findings") or []))
+        assert "MCP HTTP+SSE" in web_titles and "HuggingFace TGI" in web_titles, web_titles
+    finally:
+        ai_srv.shutdown()
+        ai_srv.server_close()
+        cross_srv.shutdown()
+        cross_srv.server_close()
+        trap_srv.shutdown()
+        trap_srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -15579,4 +15803,5 @@ if __name__ == "__main__":
     test_m08_1_post_audit_pipeline_dedup_cache_hygiene_and_canary_json()
     test_m08_2_cli_ux_wiring_antigravity_studio_v2_and_daemon_cutover()
     test_m09_nvt_v3_safe_expr_dsl_cpp17_mmh3_parity_and_top45_appliance_dag()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_128_OF_128")
+    test_m10_58_ai_mlops_vector_agentic_and_mcp_sse_streamable_http_pack()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_129_OF_129")

@@ -206,6 +206,7 @@ type webPostureBatchEngine struct {
 	emittedDomKeys    map[string]bool
 	seenFirebaseBrand map[string]bool
 	seenMethodOrigins map[string]bool
+	seenAiOrigins     map[string]bool
 	findings          []WebPostureFindingGo
 	taskLogs          []WebPostureTaskLogGo
 	endpoints         []WebPostureEndpointGo
@@ -942,6 +943,7 @@ func newWebPostureBatchEngineGo(req *WebPostureBatchReqGo) *webPostureBatchEngin
 		emittedDomKeys:    make(map[string]bool),
 		seenFirebaseBrand: make(map[string]bool),
 		seenMethodOrigins: make(map[string]bool),
+		seenAiOrigins:     make(map[string]bool),
 		hostResults:       make(map[string]WebPostureHostDataGo),
 	}
 }
@@ -1285,10 +1287,12 @@ func RunWebPostureBatchGo(req *WebPostureBatchReqGo) (*WebPostureBatchReportGo, 
 	}
 	eng := newWebPostureBatchEngineGo(req)
 	eng.emitCpeFindings = checkSet["cpe_cve"]
-	dbPathForBatch := resolveDefaultIntelDbPathGo(req.IntelDBPath)
-	if rd, err := openSqliteBTreeReaderGo(dbPathForBatch); err == nil {
-		eng.intelRd = rd
-		eng.intelCache = loadCachedSurfaceIntelGo(rd, dbPathForBatch)
+	if checkSet["web_suite"] || checkSet["cpe_cve"] {
+		dbPathForBatch := resolveDefaultIntelDbPathGo(req.IntelDBPath)
+		if rd, err := openSqliteBTreeReaderGo(dbPathForBatch); err == nil {
+			eng.intelRd = rd
+			eng.intelCache = loadCachedSurfaceIntelGo(rd, dbPathForBatch)
+		}
 	}
 	defer func() {
 		if eng.intelRd != nil {

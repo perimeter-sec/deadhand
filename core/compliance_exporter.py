@@ -541,6 +541,14 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.DS-01 & PR.AA-05 (Cloud Data-at-Rest & ACL Protection)"
         soc2 = "SOC 2 CC6.1 & CC6.7 (Object Storage Confidentiality)"
         mitre = "MITRE ATT&CK v15 T1530 (Data from Cloud Storage)"
+    elif re.search(r"\b(?:ai|llm|llmops|mlops|mcp|rag|agentic)\b", cat) or owasp_2021.upper().startswith("LLM"):
+        llm_ctrl = owasp_2021 if owasp_2021.upper().startswith("LLM") else "LLM06:2025 - Excessive Agency / Unauthenticated AI Surface"
+        api_ctrl = f"API2:2023 - Broken Authentication ({llm_ctrl})"
+        pci = "PCI-DSS v4.0 Req 8.3 & Req 6.2.4 (AI/MCP Runtime Authentication & Vector Data Isolation)"
+        iso = "ISO/IEC 27001:2022 A.8.5 & A.8.3 (Secure AI/RAG/MCP Authentication & Access Restriction)"
+        nist = "NIST CSF 2.0 PR.AA-01 & PR.DS-01 (AI Model, MCP Tool & RAG Vector Access Management)"
+        soc2 = "SOC 2 CC6.1 & CC6.6 (AI/MLOps Runtime & Agentic Tool Boundary Controls)"
+        mitre = "MITRE ATT&CK v15 T1190 / T1552 / T1059 (Exposed AI/MCP/MLOps Service & Credential/Tool Access)"
     elif cwe in ("CWE-639", "CWE-862", "CWE-863", "CWE-284", "CWE-285", "CWE-269", "CWE-1385", "CWE-346", "CWE-644", "CWE-693", "CWE-749", "CWE-942") or any(
         k in cat for k in ("bola", "access control", "authorization", "websocket", "cors")
     ):
@@ -550,7 +558,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.AA-05 (Access Permissions & Authorization)"
         soc2 = "SOC 2 CC6.1 & CC6.3 (Logical Access Authorization)"
         mitre = "MITRE ATT&CK v15 T1078 / T1190 (Privilege & Access Abuse)"
-    elif cwe in ("CWE-287", "CWE-306", "CWE-312", "CWE-347", "CWE-352", "CWE-501", "CWE-521", "CWE-532", "CWE-613", "CWE-614", "CWE-798", "CWE-1004") or "jwt" in cat or "session" in cat or "cookie" in cat or "oauth2" in cat or re.search(r"\b(?:ai|llm|mcp|rag)\b", cat):
+    elif cwe in ("CWE-287", "CWE-306", "CWE-312", "CWE-347", "CWE-352", "CWE-501", "CWE-521", "CWE-532", "CWE-613", "CWE-614", "CWE-798", "CWE-1004") or "jwt" in cat or "session" in cat or "cookie" in cat or "oauth2" in cat:
         api_ctrl = "API2:2023 - Broken Authentication"
         pci = "PCI-DSS v4.0 Req 8.3 & Req 6.2.4 (Authentication & Credentials)"
         iso = "ISO/IEC 27001:2022 A.8.5 (Secure Authentication)"

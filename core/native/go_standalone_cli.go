@@ -2166,6 +2166,8 @@ type standaloneSieveManifestGo struct {
 	Name             string                   `json:"name"`
 	BolaMode         string                   `json:"bola_mode"`
 	ProxyURL         string                   `json:"proxy_url"`
+	InScope          []string                 `json:"in_scope"`
+	OutOfScope       []string                 `json:"out_of_scope"`
 	PerimeterTargets []json.RawMessage        `json:"perimeter_targets"`
 	OciTargets       []string                 `json:"oci_targets"`
 	SourceTargets    []string                 `json:"source_targets"`
@@ -2173,10 +2175,12 @@ type standaloneSieveManifestGo struct {
 	CloudTargets     []map[string]any         `json:"cloud_targets"`
 	ApiTargets       []ApiCrudBolaRequestGo   `json:"api_targets"`
 	Scope            struct {
-		Domains []string `json:"domains"`
-		URLs    []string `json:"urls"`
-		Hosts   []string `json:"hosts"`
-		CIDRs   []string `json:"cidrs"`
+		Domains    []string `json:"domains"`
+		URLs       []string `json:"urls"`
+		Hosts      []string `json:"hosts"`
+		CIDRs      []string `json:"cidrs"`
+		InScope    []string `json:"in_scope"`
+		OutOfScope []string `json:"out_of_scope"`
 	} `json:"scope"`
 	Sources struct {
 		Repositories  []string         `json:"repositories"`
@@ -2214,6 +2218,10 @@ func parseSimpleYamlSieveManifestGo(rawText string) (*standaloneSieveManifestGo,
 				out.PerimeterTargets = append(out.PerimeterTargets, b)
 			case "scope.cidrs":
 				out.Scope.CIDRs = append(out.Scope.CIDRs, val)
+			case ".in_scope", "scope.in_scope":
+				out.Scope.InScope = append(out.Scope.InScope, val)
+			case ".out_of_scope", "scope.out_of_scope":
+				out.Scope.OutOfScope = append(out.Scope.OutOfScope, val)
 			case "sources.kubernetes":
 				out.K8sTargets = append(out.K8sTargets, map[string]any{"api_url": val})
 			}
@@ -2235,7 +2243,7 @@ func parseSimpleYamlSieveManifestGo(rawText string) (*standaloneSieveManifestGo,
 				out.BolaMode = v
 			case "proxy_url":
 				out.ProxyURL = v
-			case "oci_targets", "source_targets", "perimeter_targets":
+			case "oci_targets", "source_targets", "perimeter_targets", "in_scope", "out_of_scope":
 				section = ""
 				subKey = k
 			}
@@ -2397,6 +2405,106 @@ func runStandaloneNvtV3ApplianceDagGo(
 		outCpes = append(outCpes, rep.CpeVulnerabilities...)
 	}
 	return outFinds, outDetCpes, outCpes
+}
+
+func classifyAiMcpSarifRuleIdGo(f WebPostureFindingGo) string {
+	t := f.Title
+	t = strings.TrimSpace(strings.TrimPrefix(t, "[CONFIRMED]"))
+	if idx := strings.LastIndexByte(t, '('); idx > 0 {
+		t = strings.TrimSpace(t[:idx])
+	}
+	var sb strings.Builder
+	prevUnder := false
+	for i := 0; i < len(t) && sb.Len() < 40; i++ {
+		c := t[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+			if c >= 'a' && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			sb.WriteByte(c)
+			prevUnder = false
+		} else if !prevUnder && sb.Len() > 0 {
+			sb.WriteByte('_')
+			prevUnder = true
+		}
+	}
+	slug := strings.Trim(sb.String(), "_")
+	if slug == "" {
+		slug = "POSTURE"
+	}
+	cwe := strings.TrimSpace(f.CWE)
+	if cwe == "" {
+		cwe = "CWE-306"
+	}
+	return "AI_MCP_" + cwe + "_" + slug
+}
+
+func runStandaloneAiMcpPostureGo(
+	httpURLs []string,
+	inScope []string,
+	outScope []string,
+	pxFlag string,
+	tMs int,
+) []YamlPluginFinding {
+	if len(httpURLs) == 0 {
+		return nil
+	}
+	var targets []WebPostureTargetGo
+	seenOrig := make(map[string]bool, len(httpURLs))
+	for _, rawU := range httpURLs {
+		pu, err := url.Parse(strings.TrimSpace(rawU))
+		if err != nil || pu == nil || pu.Scheme == "" || pu.Host == "" {
+			continue
+		}
+		orig := canonicalOriginKeyGo(pu)
+		if orig == "" {
+			orig = pu.Scheme + "://" + pu.Host
+		}
+		if (len(inScope) > 0 || len(outScope) > 0) && !isURLInScopeReconGo(orig, inScope, outScope) {
+			continue
+		}
+		if !seenOrig[orig] {
+			seenOrig[orig] = true
+			targets = append(targets, WebPostureTargetGo{URL: orig})
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	rep, err := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:      targets,
+		Checks:       []string{"ai_llm"},
+		InScopeHosts: inScope,
+		OutOfScope:   outScope,
+		ProxyURL:     pxFlag,
+		Concurrency:  2,
+		TimeoutMs:    tMs,
+	})
+	if err != nil || rep == nil {
+		return nil
+	}
+	out := make([]YamlPluginFinding, 0, len(rep.Findings))
+	for _, f := range rep.Findings {
+		qod := f.QoD
+		if qod <= 0 {
+			qod = 96
+		}
+		out = append(out, YamlPluginFinding{
+			PluginID:    classifyAiMcpSarifRuleIdGo(f),
+			Title:       f.Title,
+			Category:    f.Category,
+			Severity:    f.Severity,
+			CVSS:        f.CVSS,
+			CWE:         f.CWE,
+			OWASP:       f.OWASP,
+			QoD:         fmt.Sprintf("Confirmed (QoD: %d%%)", qod),
+			Asset:       f.Asset,
+			Evidence:    f.Evidence,
+			Remediation: f.Remediation,
+			Confidence:  qod,
+		})
+	}
+	return out
 }
 
 func mergeStandaloneNvtV3DagResultsGo(
@@ -2780,6 +2888,10 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			runtime.GC()
 			v3Finds, v3DetCpes, v3CpeVulns := runStandaloneNvtV3ApplianceDagGo(httpURLs, hostOnly, hostKB, *dbFlag, *pxFlag, *tMs)
 			mergeStandaloneNvtV3DagResultsGo(&cpeRep, &nvtFindings, v3Finds, v3DetCpes, v3CpeVulns)
+			runtime.GC()
+			if aiFinds := runStandaloneAiMcpPostureGo(httpURLs, []string{hostOnly}, nil, *pxFlag, *tMs); len(aiFinds) > 0 {
+				nvtFindings = append(nvtFindings, aiFinds...)
+			}
 		}
 		var proxyOidcFindings []ActiveDastFinding
 		if len(httpURLs) > 0 {
@@ -3074,6 +3186,8 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 
 			var cidrs []string
 			var perimHosts []string
+			manInScope := append(append([]string{}, man.InScope...), man.Scope.InScope...)
+			manOutScope := append(append([]string{}, man.OutOfScope...), man.Scope.OutOfScope...)
 			cidrs = append(cidrs, man.Scope.CIDRs...)
 			perimHosts = append(perimHosts, man.Scope.Domains...)
 			perimHosts = append(perimHosts, man.Scope.URLs...)
@@ -3134,6 +3248,14 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 						)
 						v3F, v3Det, v3Vulns := runStandaloneNvtV3ApplianceDagGo(httpURLs, hOnly, auditKB, *dbFlag, effPx, *tMs)
 						mergeStandaloneNvtV3DagResultsGo(&cpeRep, &hostWeb, v3F, v3Det, v3Vulns)
+						runtime.GC()
+						effInSc := manInScope
+						if len(effInSc) == 0 {
+							effInSc = []string{hOnly}
+						}
+						if aiF := runStandaloneAiMcpPostureGo(httpURLs, effInSc, manOutScope, effPx, *tMs); len(aiF) > 0 {
+							hostWeb = append(hostWeb, aiF...)
+						}
 					}
 					allCpes = append(allCpes, cpeRep.DetectedCPEs...)
 					allCpeVulns = append(allCpeVulns, cpeRep.Vulnerabilities...)
@@ -3292,6 +3414,10 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 				)
 				v3F, v3Det, v3Vulns := runStandaloneNvtV3ApplianceDagGo(httpURLs, hostOnly, auditKB, *dbFlag, *pxFlag, *tMs)
 				mergeStandaloneNvtV3DagResultsGo(&cpeRep, &webFinds, v3F, v3Det, v3Vulns)
+				runtime.GC()
+				if aiF := runStandaloneAiMcpPostureGo(httpURLs, []string{hostOnly}, nil, *pxFlag, *tMs); len(aiF) > 0 {
+					webFinds = append(webFinds, aiF...)
+				}
 				reportMap["web_findings"] = webFinds
 			}
 			reportMap["detected_cpes"] = cpeRep.DetectedCPEs
