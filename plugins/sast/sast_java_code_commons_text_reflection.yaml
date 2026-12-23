@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-CODE-GROOVY-MVEL-SUBSTITUTOR
+kind: sast-taint-v1
+title: Java Dynamic Script / Commons-Text Interpolator Evaluation on Untrusted Input (CWE-94)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.8
+cwe: CWE-94
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- GroovyShell.evaluate
+- groovyShell.evaluate
+- shell.evaluate
+- MVEL.eval
+- MVEL.executeExpression
+- engine.eval
+- interp.replace
+- interpolator.replace
+param_sources: true
+tainted_arg_indices:
+- 0
+remediation: Never pass untrusted strings to `GroovyShell`, `MVEL`, JSR-223 `ScriptEngine`, or `StringSubstitutor.createInterpolator()`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import groovy.lang.GroovyShell;\npublic class DynScript {\n  public Object exec(String script) {\n    GroovyShell groovyShell = new GroovyShell();\n    return groovyShell.evaluate(script);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import groovy.lang.GroovyShell;\npublic class DynScriptSafe {\n  public Object exec() {\n    GroovyShell groovyShell = new GroovyShell();\n    return groovyShell.evaluate(\"1 + 1\");\n  }\n}\n"

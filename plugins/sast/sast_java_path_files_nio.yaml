@@ -15,10 +15,24 @@ mode: taint
 callees:
 - "Files.readString"
 - "Files.readAllBytes"
+- "Files.readAllLines"
 - "Files.write"
+- "Files.writeString"
+- "Files.newInputStream"
+- "Files.newOutputStream"
+- "Files.newBufferedReader"
+- "Files.newBufferedWriter"
+- "FileUtils.getFile"
+- "FileUtils.readFileToString"
+- "FileUtils.readFileToByteArray"
+- "FileUtils.writeStringToFile"
+- "FileUtils.writeByteArrayToFile"
+- "FileUtils.openInputStream"
+- "FileUtils.openOutputStream"
 param_sources: true
 sanitizers:
 - "resolveInJail"
+- "FilenameUtils.getName"
 tainted_arg_indices:
 - 0
 remediation: "Normalize paths via `baseDir.resolve(userPath).normalize()` and enforce `startsWith(baseDir)`."

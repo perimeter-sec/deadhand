@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-CMDI-ENTERPRISE-LAUNCHERS
+kind: sast-taint-v1
+title: Java Commons-Exec / Plexus Commandline / Process Launcher Invoked With Untrusted Arguments (CWE-78)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 94
+languages:
+- java
+mode: taint
+callees:
+- DefaultExecutor.execute
+- executor.execute
+- launcher.launch
+- ArgumentListBuilder.addTokenized
+- args.addTokenized
+- Commandline.addArguments
+- cmd.addArguments
+- .setExecutable
+param_sources: true
+sanitizers:
+- validateArgToken
+- Integer.parseInt
+tainted_arg_indices:
+- 0
+remediation: Pass fixed executable paths and discrete pre-validated argument tokens without shell tokenization (`addTokenized` / `sh -c`).
+test_cases:
+  true_positive:
+    language: java
+    code: "public class CliExec {\n  public void run(Object cmd, String rawLine) {\n    Commandline.addArguments(rawLine);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "public class CliExecSafe {\n  public void run() {\n    Commandline.addArguments(\"--version\");\n  }\n}\n"

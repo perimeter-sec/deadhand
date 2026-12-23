@@ -38,6 +38,8 @@ sources:
 param_sources: true
 sanitizers:
 - escapeLdapFilter
+- encodeForLDAP
+- LdapEncoder.filterEncode
 tainted_arg_indices:
 - 1
 remediation: Use JNDI parameterized filter arguments (`ctx.search(base, "(uid={0})", new Object[]{uid}, ctls)`).

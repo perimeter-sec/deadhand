@@ -1,0 +1,37 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-PATH-RESOURCE-LOADER
+kind: sast-taint-v1
+title: Java ClassLoader / ResourceLoader / Static File Handler Resolves Untrusted Resource Path (CWE-22)
+category: Path Traversal (SAST)
+severity: High
+cvss: 8.1
+cwe: CWE-22
+owasp: A01:2021
+qod: 92
+languages:
+- java
+mode: taint
+callees:
+- .getResourceAsStream
+- .getResource
+- .createRelative
+- .sendFile
+- FileSystemResource
+- UrlResource
+- PathResourceManager
+- RandomAccessFile
+param_sources: true
+sanitizers:
+- FilenameUtils.getName
+- resolveInJail
+tainted_arg_indices:
+- 0
+remediation: Reject `..`, backslashes, and URL scheme prefixes (`file:`, `jar:`), and verify canonical `Path.normalize().startsWith(baseDir)` before resolving resources.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.io.*;\npublic class ResLoader {\n  public InputStream open(ClassLoader cl, String relPath) {\n    return cl.getResourceAsStream(relPath);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.io.*;\npublic class ResLoaderSafe {\n  public InputStream open(ClassLoader cl) {\n    return cl.getResourceAsStream(\"config/app.properties\");\n  }\n}\n"

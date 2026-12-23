@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-JAKARTA-EL-FACTORY
+kind: sast-taint-v1
+title: Java Jakarta EL ExpressionFactory.createValueExpression / createMethodExpression Injection (CWE-917)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.6
+cwe: CWE-917
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- .createValueExpression
+- .createMethodExpression
+param_sources: true
+tainted_arg_indices:
+- 1
+remediation: Never pass untrusted request strings as the expression argument (`arg 1`) to `ExpressionFactory.createValueExpression` or `createMethodExpression`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.el.*;\npublic class ElEval {\n  public Object build(ExpressionFactory ef, ELContext ctx, String expr) {\n    return ef.createValueExpression(ctx, expr, Object.class);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.el.*;\npublic class ElEvalSafe {\n  public Object build(ExpressionFactory ef, ELContext ctx) {\n    return ef.createValueExpression(ctx, \"${user.name}\", String.class);\n  }\n}\n"

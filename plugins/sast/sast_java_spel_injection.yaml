@@ -15,6 +15,20 @@ mode: taint
 callees:
 - "spelParser.parseExpression"
 - "expressionParser.parseExpression"
+- "parser.parseExpression"
+- "Ognl.getValue"
+- "Ognl.setValue"
+- "Ognl.parseExpression"
+- "ognlUtil.getValue"
+- "valueStack.findValue"
+- "valueStack.findString"
+- "elProcessor.eval"
+- ".buildConstraintViolationWithTemplate"
+sources:
+- e.getMessage
+- ex.getMessage
+- err.getMessage
+- exception.getMessage
 param_sources: true
 sanitizers:
 - "SimpleEvaluationContext"

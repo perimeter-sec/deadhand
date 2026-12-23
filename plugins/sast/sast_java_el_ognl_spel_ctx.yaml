@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-EL-SPEL-STD-CTX
+kind: sast-taint-v1
+title: Java Expression Language / SpEL Evaluated Against StandardEvaluationContext (CWE-917)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.8
+cwe: CWE-917
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: call-ast
+callees:
+- .getValue
+- .setValue
+param_sources: true
+arg_must_contain_any:
+- SPEL_STD_CTX_ACTIVE
+remediation: Replace `StandardEvaluationContext` with `SimpleEvaluationContext.forReadOnlyDataBinding().build()` when evaluating dynamic SpEL expressions.
+test_cases:
+  true_positive:
+    language: java
+    code: "import org.springframework.expression.*;\nimport org.springframework.expression.spel.support.*;\npublic class SpelCtx {\n  public Object run(Expression exp, Object root) {\n    EvaluationContext ctx = new StandardEvaluationContext(root);\n    return exp.getValue(ctx);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import org.springframework.expression.*;\nimport org.springframework.expression.spel.support.*;\npublic class SpelCtxSafe {\n  public Object run(Expression exp) {\n    EvaluationContext ctx = SimpleEvaluationContext.forReadOnlyDataBinding().build();\n    return exp.getValue(ctx);\n  }\n}\n"

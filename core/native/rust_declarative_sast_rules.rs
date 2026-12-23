@@ -312,6 +312,11 @@ fn is_killed_by_dominator_in_expr(
         {
             continue;
         }
+        if k.guard_kind == "type_assignable_guard"
+            && !matches!(rule_cwe, "CWE-94" | "CWE-470" | "CWE-502" | "CWE-917")
+        {
+            continue;
+        }
         let kv = k.var_name.trim().trim_start_matches('$');
         if kv == clean
             && line >= k.effective_from_line
@@ -763,6 +768,18 @@ fn expr_has_lang_untrusted_source(expr: &str, lang_key: &str, sources: &[String]
     if code_only.contains("__deadhand_ext_input(") {
         return true;
     }
+    if !sources.is_empty()
+        && sources.iter().all(|s| {
+            let t = s.trim();
+            t.contains("Entry.getName")
+                || t.contains("entry.getName")
+                || t.contains("ze.getName")
+                || t.contains("je.getName")
+                || t.contains("fileHeader.getFileName")
+        })
+    {
+        return false;
+    }
     let expr = code_only.as_str();
     match lang_key {
         "java" => {
@@ -776,11 +793,28 @@ fn expr_has_lang_untrusted_source(expr: &str, lang_key: &str, sources: &[String]
                 "zipEntry.getName(",
                 "tarEntry.getName(",
                 "archEntry.getName(",
+                "jarEntry.getName(",
+                "ze.getName(",
+                "je.getName(",
+                "fileHeader.getFileName(",
+                ".getNextEntry(",
+                ".getOriginalFilename(",
+                ".getSubmittedFileName(",
+                "handlerRequest.getPathParameter(",
+                "context.normalisedPath(",
+                "exchange.getRelativePath(",
+                ".getParameter(",
+                ".getParameterValues(",
+                ".getParameterMap(",
                 ".getCookies(",
                 ".getQueryString(",
                 ".getPathInfo(",
                 "request.getHeader(",
                 "request.getHeaders(",
+                "req.getHeader(",
+                "req.getHeaders(",
+                "request.getInputStream(",
+                "req.getInputStream(",
             ];
             JAVA_SRCS.iter().any(|tok| expr.contains(tok))
         }
@@ -1172,16 +1206,17 @@ fn collect_cst_statements_ts_body(
     out: &mut Vec<ExtractedAstStmt>,
 ) {
     let kind = node.kind();
-    if matches!(
-        kind,
-        "interface_declaration"
-            | "type_alias_declaration"
-            | "comment"
-            | "line_comment"
-            | "block_comment"
-            | "import_statement"
-            | "import_from_statement"
-    ) {
+    if (kind == "interface_declaration" && matches!(lang_key, "typescript" | "tsx" | "javascript"))
+        || matches!(
+            kind,
+            "type_alias_declaration"
+                | "comment"
+                | "line_comment"
+                | "block_comment"
+                | "import_statement"
+                | "import_from_statement"
+        )
+    {
         return;
     }
 
@@ -1545,7 +1580,7 @@ fn collect_cst_statements_ts_body(
                     .or_else(|| {
                         let mut wb = node.walk();
                         let found = node.named_children(&mut wb).find(|c| {
-                            matches!(c.kind(), "block" | "switch_body" | "match_body")
+                            matches!(c.kind(), "block" | "switch_block" | "switch_body" | "match_body")
                         });
                         found
                     })
@@ -1569,8 +1604,24 @@ fn collect_cst_statements_ts_body(
                     }
                     saw_any_arm = true;
                     let arm_txt = node_slice(arm, src).trim();
-                    let header = arm_txt.lines().next().unwrap_or("").trim();
-                    let (is_def_arm, hits_label) = case_header_matches_target(header, &target_val);
+                    let mut is_def_arm = false;
+                    let mut hits_label = false;
+                    for (l_idx, raw_h) in arm_txt.lines().enumerate() {
+                        let ht = raw_h.trim();
+                        if ht.is_empty() {
+                            continue;
+                        }
+                        if l_idx == 0
+                            || ht.starts_with("case ")
+                            || ht.starts_with("default")
+                        {
+                            let (d_m, h_m) = case_header_matches_target(ht, &target_val);
+                            is_def_arm |= d_m;
+                            hits_label |= h_m;
+                        } else {
+                            break;
+                        }
+                    }
                     if is_def_arm {
                         default_arm = Some(arm);
                         if !fallthrough {
@@ -2667,6 +2718,57 @@ fn is_fixed_prefix_query_only_redirect(arg_s: &str) -> bool {
     false
 }
 
+fn extract_bean_getter_prop(short_m: &str) -> Option<String> {
+    if let Some(rest) = short_m.strip_prefix("get") {
+        if !rest.is_empty() && rest.as_bytes()[0].is_ascii_uppercase() && rest != "Class" {
+            return Some(rest.to_ascii_lowercase());
+        }
+    }
+    if let Some(rest) = short_m.strip_prefix("is") {
+        if !rest.is_empty() && rest.as_bytes()[0].is_ascii_uppercase() {
+            return Some(rest.to_ascii_lowercase());
+        }
+    }
+    None
+}
+
+fn extract_bean_setter_prop(short_m: &str) -> Option<String> {
+    for pfx in ["set", "with"] {
+        if let Some(rest) = short_m.strip_prefix(pfx) {
+            if !rest.is_empty() && rest.as_bytes()[0].is_ascii_uppercase() && rest != "Property" {
+                return Some(rest.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+fn infer_rhs_constructed_type(rhs_t: &str, helpers: &HelperSummaryMap) -> Option<String> {
+    if let Some(after_new) = rhs_t.strip_prefix("new ") {
+        let ty = after_new
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
+            .next()
+            .unwrap_or("")
+            .rsplit('.')
+            .next()
+            .unwrap_or("");
+        if !ty.is_empty() && ty.as_bytes()[0].is_ascii_uppercase() {
+            return Some(ty.to_string());
+        }
+    }
+    if rhs_t.ends_with(')') {
+        if let Some(lp) = find_primary_call_lparen(rhs_t) {
+            let callee = rhs_t[..lp].trim();
+            if let Some(tys) = helpers.factory_return_types.get(callee) {
+                if tys.len() == 1 {
+                    return Some(tys[0].clone());
+                }
+            }
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_container_or_helper_rhs(
     rhs: &str,
@@ -2676,10 +2778,45 @@ fn resolve_container_or_helper_rhs(
     tainted_vars: &HashMap<String, usize>,
     dominator_kills: &[CfgDominatorGuardKill],
     containers: &ContainerTaintState,
+    var_types: &HashMap<String, String>,
     helpers: &HelperSummaryMap,
     local_clean_fns: &HashSet<String>,
     local_source_fns: &HashSet<String>,
 ) -> Option<bool> {
+    resolve_container_or_helper_rhs_bounded(
+        rhs,
+        stmt_line,
+        lang_key,
+        rule,
+        tainted_vars,
+        dominator_kills,
+        containers,
+        var_types,
+        helpers,
+        local_clean_fns,
+        local_source_fns,
+        0,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_container_or_helper_rhs_bounded(
+    rhs: &str,
+    stmt_line: usize,
+    lang_key: &str,
+    rule: &DeclarativeSastRule,
+    tainted_vars: &HashMap<String, usize>,
+    dominator_kills: &[CfgDominatorGuardKill],
+    containers: &ContainerTaintState,
+    var_types: &HashMap<String, String>,
+    helpers: &HelperSummaryMap,
+    local_clean_fns: &HashSet<String>,
+    local_source_fns: &HashSet<String>,
+    depth: usize,
+) -> Option<bool> {
+    if depth > 3 {
+        return None;
+    }
     let raw_stripped = strip_leading_type_cast(rhs);
     let t = raw_stripped
         .strip_prefix("await ")
@@ -2712,6 +2849,18 @@ fn resolve_container_or_helper_rhs(
                 Some((r, m)) => (r.trim(), m.trim()),
                 None => ("", callee),
             };
+            // Check POJO/DTO Bean getter `dto.getFoo()` / `dto.isFoo()` first
+            if !recv.is_empty() && args_raw.is_empty() {
+                if let Some(prop_low) = extract_bean_getter_prop(short_m) {
+                    let bk = format!("\"bean:{prop_low}\"");
+                    if let Some(bt) = containers.get_map_key(recv, &bk) {
+                        return Some(bt);
+                    }
+                    if containers.has_bean_fields(recv) {
+                        return Some(false);
+                    }
+                }
+            }
             // Check container `.get(...)` / `.getProperty(...)` / `.getOrDefault(...)` / `.pop(...)` FIRST
             if !recv.is_empty() && matches!(short_m, "get" | "getProperty" | "getOrDefault") {
                 if let Some((sec_a, def_a)) = args_raw.split_once(',') {
@@ -2753,6 +2902,81 @@ fn resolve_container_or_helper_rhs(
                     }
                 } else if let Some(mt) = containers.get_map_key(recv, args_raw) {
                     return Some(mt);
+                }
+            }
+            // Receiver concrete or CHA `Interface -> Single/Multi-Impl` dispatch
+            if !recv.is_empty() {
+                if let Some(r_ty) = var_types.get(recv) {
+                    let cand_slice: &[String] = match helpers.interface_impls.get(r_ty) {
+                        Some(impls) if !impls.is_empty() => impls.as_slice(),
+                        _ => std::slice::from_ref(r_ty),
+                    };
+                    let mut saw_any_summary = false;
+                    let mut all_clean_or_san = true;
+                    let mut union_pass_mask = 0u32;
+                    for cls_nm in cand_slice {
+                        let qk = format!("{}.{}", cls_nm, short_m);
+                        let is_c = helpers.class_const_return_methods.contains(&qk);
+                        let is_s = helpers
+                            .class_sanitizer_method_cwes
+                            .get(&qk)
+                            .is_some_and(|&m| helper_sanitizes_cwe(m, &rule.cwe));
+                        let pm = helpers.class_passthrough_param_masks.get(&qk).copied().unwrap_or(0);
+                        if is_c || is_s || pm != 0 {
+                            saw_any_summary = true;
+                            if !(is_c || is_s) {
+                                all_clean_or_san = false;
+                            }
+                            if !is_s {
+                                union_pass_mask |= pm;
+                            }
+                        } else {
+                            all_clean_or_san = false;
+                        }
+                    }
+                    if saw_any_summary {
+                        if all_clean_or_san && union_pass_mask == 0 {
+                            return Some(false);
+                        }
+                        if union_pass_mask != 0 {
+                            let call_args = split_top_level_call_args_decl(args_raw);
+                            let mut any_t = false;
+                            for (ai, ca) in call_args.iter().take(16).enumerate() {
+                                if (union_pass_mask & (1u32 << ai)) == 0 {
+                                    continue;
+                                }
+                                let ca_tainted = resolve_container_or_helper_rhs_bounded(
+                                    ca,
+                                    stmt_line,
+                                    lang_key,
+                                    rule,
+                                    tainted_vars,
+                                    dominator_kills,
+                                    containers,
+                                    var_types,
+                                    helpers,
+                                    local_clean_fns,
+                                    local_source_fns,
+                                    depth + 1,
+                                )
+                                .unwrap_or_else(|| {
+                                    is_expr_tainted_with_dom(
+                                        ca,
+                                        stmt_line,
+                                        lang_key,
+                                        rule,
+                                        tainted_vars,
+                                        dominator_kills,
+                                    )
+                                });
+                                if ca_tainted {
+                                    any_t = true;
+                                    break;
+                                }
+                            }
+                            return Some(any_t);
+                        }
+                    }
                 }
             }
             if local_source_fns.contains(short_m) || helpers.source_return_methods.contains(short_m) {
@@ -2806,6 +3030,295 @@ fn find_primary_call_lparen(t: &str) -> Option<usize> {
     None
 }
 
+fn is_java_infra_handle_param(
+    lines: &[&str],
+    fn_start_line: usize,
+    param_line: usize,
+    param_name: &str,
+) -> bool {
+    if matches!(
+        param_name,
+        "response"
+            | "resp"
+            | "session"
+            | "filterChain"
+            | "servletConfig"
+            | "servletContext"
+            | "bindingResult"
+            | "modelMap"
+            | "principal"
+    ) {
+        return true;
+    }
+    let lo = fn_start_line.saturating_sub(1);
+    let hi = param_line.min(lines.len());
+    if lo >= hi {
+        return false;
+    }
+    let mut hdr = String::new();
+    for ln in &lines[lo..hi] {
+        hdr.push(' ');
+        hdr.push_str(ln.trim());
+    }
+    const HANDLE_TYPES: &[&str] = &[
+        "MultipartHttpServletRequest",
+        "HttpServletRequest",
+        "ServletRequest",
+        "ServerHttpRequest",
+        "NativeWebRequest",
+        "WebRequest",
+        "HttpServletResponse",
+        "ServletResponse",
+        "ServerHttpResponse",
+        "HttpSession",
+        "FilterChain",
+        "ServletContext",
+        "ServletConfig",
+        "BindingResult",
+        "Principal",
+        "Locale",
+        "ServletOutputStream",
+        "OutputStream",
+        "PrintWriter",
+        "JspWriter",
+        "Writer",
+        "PageContext",
+        "FacesContext",
+        "ConstraintValidatorContext",
+        "SpelExpressionParser",
+        "ExpressionParser",
+        "ELContext",
+        "ModelMap",
+        "RedirectAttributes",
+    ];
+    let hb = hdr.as_bytes();
+    for ty in HANDLE_TYPES {
+        let mut search_from = 0usize;
+        while let Some(rel) = hdr.get(search_from..).and_then(|s| s.find(ty)) {
+            let pos = search_from + rel;
+            let left_ok = pos == 0 || !(hb[pos - 1].is_ascii_alphanumeric() || hb[pos - 1] == b'_');
+            let end_ty = pos + ty.len();
+            let right_ok = end_ty >= hb.len() || !(hb[end_ty].is_ascii_alphanumeric() || hb[end_ty] == b'_');
+            if left_ok && right_ok {
+                let tail = hdr.get(end_ty..).unwrap_or("").trim_start();
+                let next_ident = tail
+                    .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                    .find(|s| !s.is_empty())
+                    .unwrap_or("");
+                if next_ident == param_name {
+                    return true;
+                }
+            }
+            search_from = end_ty;
+        }
+    }
+    false
+}
+
+fn advance_lexical_brace_depth(raw_ln: &str, mut depth: i32) -> i32 {
+    let b = raw_ln.as_bytes();
+    let mut i = 0usize;
+    while i < b.len() {
+        match b[i] {
+            b'"' | b'\'' => {
+                let q = b[i];
+                i += 1;
+                while i < b.len() {
+                    if b[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == q {
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'{' => depth += 1,
+            b'}' => depth = (depth - 1).max(0),
+            _ => {}
+        }
+        i += 1;
+    }
+    depth
+}
+
+fn collect_java_class_member_fields(
+    lines: &[&str],
+    top_scopes: &[(usize, usize, String, Vec<(String, usize)>)],
+) -> HashSet<String> {
+    let mut fields = HashSet::new();
+    let mut brace_depth = 0i32;
+    for (idx, raw_ln) in lines.iter().enumerate() {
+        let ln_no = idx + 1;
+        let depth_before = brace_depth;
+        brace_depth = advance_lexical_brace_depth(raw_ln, brace_depth);
+        if depth_before != 1
+            || top_scopes
+                .iter()
+                .any(|(s, e, _, _)| ln_no >= *s && ln_no <= *e)
+        {
+            continue;
+        }
+        let t = raw_ln.trim();
+        if t.is_empty()
+            || !t.ends_with(';')
+            || t.starts_with("package ")
+            || t.starts_with("import ")
+            || (t.contains("static ") && t.contains("final "))
+        {
+            continue;
+        }
+        let lhs = t.split('=').next().unwrap_or(t).trim_end_matches(';').trim();
+        if lhs.contains('(') || lhs.contains('{') || lhs.contains('}') {
+            continue;
+        }
+        let raw_words: Vec<&str> = lhs.split_whitespace().filter(|w| !w.starts_with('@')).collect();
+        let has_vis_mod = raw_words
+            .iter()
+            .any(|w| matches!(*w, "private" | "protected" | "public"));
+        if !has_vis_mod {
+            continue;
+        }
+        let toks: Vec<&str> = raw_words
+            .into_iter()
+            .filter(|w| {
+                !matches!(
+                    *w,
+                    "private"
+                        | "protected"
+                        | "public"
+                        | "static"
+                        | "final"
+                        | "volatile"
+                        | "transient"
+                )
+            })
+            .collect();
+        if toks.len() >= 2 {
+            let nm = toks[toks.len() - 1].trim();
+            if !nm.is_empty()
+                && nm
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                fields.insert(nm.to_string());
+            }
+        }
+    }
+    fields
+}
+
+fn collect_java_scope_local_decls(
+    lines: &[&str],
+    top_scopes: &[(usize, usize, String, Vec<(String, usize)>)],
+) -> Vec<HashSet<String>> {
+    let mut out = Vec::with_capacity(top_scopes.len());
+    for (s_ln, e_ln, _, _) in top_scopes {
+        let mut locals = HashSet::new();
+        let lo = s_ln.saturating_sub(1);
+        let hi = (*e_ln).min(lines.len());
+        for raw in lines.get(lo..hi).unwrap_or(&[]) {
+            let t = raw.trim();
+            if t.is_empty() || t.starts_with("//") || t.starts_with('*') || t.starts_with("return ") {
+                continue;
+            }
+            let head = t
+                .split('=')
+                .next()
+                .unwrap_or(t)
+                .trim_end_matches(';')
+                .trim();
+            if head.contains('(') && !head.starts_with("for") && !head.starts_with("catch") {
+                continue;
+            }
+            let inner = if let Some(lp) = head.find('(') {
+                head[lp + 1..]
+                    .split([':', ')'])
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+            } else {
+                head
+            };
+            let words: Vec<&str> = inner
+                .split_whitespace()
+                .filter(|w| !matches!(*w, "final"))
+                .collect();
+            if words.len() >= 2 {
+                let ty = words[0];
+                let var_cand = words[words.len() - 1]
+                    .trim_matches(|c| c == '[' || c == ']' || c == ',')
+                    .trim();
+                let ty_ok = matches!(
+                    ty,
+                    "byte" | "short" | "int" | "long" | "float" | "double" | "boolean" | "char" | "var"
+                ) || ty.as_bytes().first().is_some_and(|b| b.is_ascii_uppercase());
+                if ty_ok
+                    && !var_cand.is_empty()
+                    && var_cand
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    locals.insert(var_cand.to_string());
+                }
+            }
+        }
+        out.push(locals);
+    }
+    out
+}
+
+fn is_java_xml_factory_ctor(rhs_t: &str) -> bool {
+    const XML_CTORS: &[&str] = &[
+        "DocumentBuilderFactory.newInstance",
+        "SAXParserFactory.newInstance",
+        "XMLInputFactory.newInstance",
+        "XMLInputFactory.newFactory",
+        "TransformerFactory.newInstance",
+        "SAXTransformerFactory.newInstance",
+        "SchemaFactory.newInstance",
+        "new SAXReader(",
+        "new SAXBuilder(",
+    ];
+    XML_CTORS.iter().any(|p| rhs_t.contains(p))
+}
+
+fn is_java_xml_hardening_call(short_c: &str, call_text: &str) -> bool {
+    let has_true = call_text.contains("true") || call_text.contains("Boolean.TRUE");
+    let has_false = call_text.contains("false") || call_text.contains("Boolean.FALSE");
+    match short_c {
+        "setFeature" => {
+            (call_text.contains("disallow-doctype-decl") && has_true)
+                || (call_text.contains("FEATURE_SECURE_PROCESSING") && has_true)
+                || (call_text.contains("external-general-entities") && has_false)
+                || (call_text.contains("external-parameter-entities") && has_false)
+                || (call_text.contains("load-external-dtd") && has_false)
+        }
+        "setProperty" | "setAttribute" => {
+            (call_text.contains("SUPPORT_DTD") && has_false)
+                || (call_text.contains("IS_SUPPORTING_EXTERNAL_ENTITIES") && has_false)
+                || (call_text.contains("ACCESS_EXTERNAL_DTD") && call_text.contains("\"\""))
+        }
+        "setExpandEntities" => has_false,
+        "setEntityResolver" | "setXMLResolver" => true,
+        _ => false,
+    }
+}
+
+fn is_const_parse_expression_rhs(rhs_t: &str) -> bool {
+    let Some(pos) = rhs_t.find(".parseExpression(") else {
+        return false;
+    };
+    let after = &rhs_t[pos + ".parseExpression(".len()..];
+    let Some(end_p) = after.rfind(')') else {
+        return false;
+    };
+    let inner = after[..end_p].trim();
+    let first_arg = inner.split(',').next().unwrap_or(inner).trim();
+    !first_arg.is_empty() && is_quoted_literal_no_interp(first_arg)
+}
+
 fn compute_intra_file_clean_functions(
     ast_sum: &FileAstCfgSsaSummary,
     ordered_stmts: &[ExtractedAstStmt],
@@ -2815,194 +3328,317 @@ fn compute_intra_file_clean_functions(
 ) -> (HashSet<String>, HashSet<String>) {
     let mut clean_fns = HashSet::new();
     let mut source_fns = HashSet::new();
-    let empty_clean = HashSet::new();
-    let empty_src = HashSet::new();
-    for f in &ast_sum.functions {
-        let short_fn = f
-            .fn_name
-            .rsplit(|c| c == '.' || c == ':')
-            .next()
-            .unwrap_or(&f.fn_name);
-        if short_fn.is_empty()
-            || matches!(
-                short_fn,
-                "doPost" | "doGet" | "main" | "init" | "__init__"
-            )
-        {
-            continue;
-        }
-        let mut tv: HashMap<String, usize> = HashMap::new();
-        let mut cont = ContainerTaintState::default();
-        for p in &f.params {
-            if !is_safe_infra_param(&p.name) {
-                tv.insert(p.name.trim_start_matches('$').to_string(), p.line);
-            }
-        }
-        if !f.params.is_empty() && tv.is_empty() {
-            continue;
-        }
-        let mut saw_ret = false;
-        let mut any_tainted_ret = false;
-        for st in ordered_stmts {
-            if st.line < f.start_line || st.line > f.end_line {
+    for _hop in 0..8 {
+        let snap_clean = clean_fns.clone();
+        let snap_src = source_fns.clone();
+        let mut changed = false;
+        for f in &ast_sum.functions {
+            let short_fn = f
+                .fn_name
+                .rsplit(['.', ':'])
+                .next()
+                .unwrap_or(&f.fn_name);
+            if short_fn.is_empty()
+                || matches!(
+                    short_fn,
+                    "doPost" | "doGet" | "main" | "init" | "__init__"
+                )
+            {
                 continue;
             }
-            if apply_container_write_op(
-                &st.container_write,
-                st.line,
-                st.branch_depth,
-                lang_key,
-                rule,
-                &tv,
-                &ast_sum.dominator_kills,
-                &mut cont,
-            ) {
+            let mut tv: HashMap<String, usize> = HashMap::new();
+            let mut cont = ContainerTaintState::default();
+            let mut vt: HashMap<String, String> = HashMap::new();
+            for p in &f.params {
+                if !is_safe_infra_param(&p.name) {
+                    tv.insert(p.name.trim_start_matches('$').to_string(), p.line);
+                }
+            }
+            if !f.params.is_empty() && tv.is_empty() {
                 continue;
             }
-            if st.is_assign {
-                if st.rhs_text.trim() == "[]"
-                    || st.rhs_text.trim() == "{}"
-                    || st.rhs_text.contains("ArrayList")
-                    || st.rhs_text.contains("HashMap")
-                {
-                    if st.branch_depth == 0 {
-                        for lv in &st.lhs_vars {
-                            let c = lv.trim_start_matches('$');
-                            tv.remove(c);
-                            cont.list_entries.remove(c);
-                            cont.clear_map(c);
-                        }
-                    }
+            let mut saw_ret = false;
+            let mut any_tainted_ret = false;
+            for st in ordered_stmts {
+                if st.line < f.start_line || st.line > f.end_line {
                     continue;
                 }
-                if let Some(pt) = resolve_container_or_helper_rhs(
-                    &st.rhs_text,
+                if apply_container_write_op(
+                    &st.container_write,
                     st.line,
+                    st.branch_depth,
                     lang_key,
                     rule,
                     &tv,
                     &ast_sum.dominator_kills,
-                    &cont,
-                    helpers,
-                    &empty_clean,
-                    &empty_src,
+                    &mut cont,
                 ) {
-                    for lv in &st.lhs_vars {
-                        let c = lv.trim_start_matches('$').to_string();
-                        if pt {
-                            tv.insert(c, st.line);
-                        } else if st.branch_depth == 0 {
-                            tv.remove(&c);
-                        }
-                    }
                     continue;
                 }
-                let killed = expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers)
-                    || is_pure_constant_expr(&st.rhs_text);
-                if killed {
-                    if st.branch_depth == 0 {
+                if st.is_assign {
+                    let rhs_trim = st.rhs_text.trim();
+                    if let Some(inferred_ty) = infer_rhs_constructed_type(rhs_trim, helpers) {
                         for lv in &st.lhs_vars {
-                            tv.remove(lv.trim_start_matches('$'));
+                            vt.insert(lv.trim_start_matches('$').to_string(), inferred_ty.clone());
                         }
                     }
-                } else {
-                    let has_t = expr_has_lang_untrusted_source(&st.rhs_text, lang_key, &rule.sources)
-                        || extract_identifiers_ascii(&st.rhs_text).iter().any(|id| {
-                            tv.get(id.as_str())
-                                .map(|&asn_ln| {
-                                    !is_killed_by_dominator_in_expr(
-                                        id,
-                                        st.line,
-                                        asn_ln,
-                                        &rule.cwe,
-                                        &st.rhs_text,
-                                        &ast_sum.dominator_kills,
-                                    )
-                                })
-                                .unwrap_or(false)
-                        });
-                    for lv in &st.lhs_vars {
-                        let c = lv.trim_start_matches('$').to_string();
-                        if has_t {
-                            if !is_safe_infra_param(&c) {
-                                tv.insert(c, st.line);
+                    if rhs_trim == "[]"
+                        || rhs_trim == "{}"
+                        || st.rhs_text.contains("ArrayList")
+                        || st.rhs_text.contains("HashMap")
+                    {
+                        if st.branch_depth == 0 {
+                            for lv in &st.lhs_vars {
+                                let c = lv.trim_start_matches('$');
+                                tv.remove(c);
+                                cont.list_entries.remove(c);
+                                cont.clear_map(c);
                             }
-                        } else if st.branch_depth == 0 {
-                            tv.remove(&c);
+                        }
+                        continue;
+                    }
+                    if let Some(pt) = resolve_container_or_helper_rhs(
+                        &st.rhs_text,
+                        st.line,
+                        lang_key,
+                        rule,
+                        &tv,
+                        &ast_sum.dominator_kills,
+                        &cont,
+                        &vt,
+                        helpers,
+                        &snap_clean,
+                        &snap_src,
+                    ) {
+                        for lv in &st.lhs_vars {
+                            let c = lv.trim_start_matches('$').to_string();
+                            if pt {
+                                tv.insert(c, st.line);
+                            } else if st.branch_depth == 0 {
+                                tv.remove(&c);
+                            }
+                        }
+                        continue;
+                    }
+                    let killed = expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers)
+                        || is_pure_constant_expr(&st.rhs_text);
+                    if killed {
+                        if st.branch_depth == 0 {
+                            for lv in &st.lhs_vars {
+                                tv.remove(lv.trim_start_matches('$'));
+                            }
+                        }
+                    } else {
+                        let has_t =
+                            expr_has_lang_untrusted_source(&st.rhs_text, lang_key, &rule.sources)
+                                || extract_identifiers_ascii(&st.rhs_text).iter().any(|id| {
+                                    tv.get(id.as_str())
+                                        .map(|&asn_ln| {
+                                            !is_killed_by_dominator_in_expr(
+                                                id,
+                                                st.line,
+                                                asn_ln,
+                                                &rule.cwe,
+                                                &st.rhs_text,
+                                                &ast_sum.dominator_kills,
+                                            )
+                                        })
+                                        .unwrap_or(false)
+                                });
+                        for lv in &st.lhs_vars {
+                            let c = lv.trim_start_matches('$').to_string();
+                            if has_t {
+                                if !is_safe_infra_param(&c) {
+                                    tv.insert(c, st.line);
+                                }
+                            } else if st.branch_depth == 0 {
+                                tv.remove(&c);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if st.is_call && !st.receiver_var.is_empty() {
+                    let sc = st.short_callee.as_str();
+                    let arg_t = |a: &str| -> bool {
+                        is_expr_tainted_with_dom(
+                            a,
+                            st.line,
+                            lang_key,
+                            rule,
+                            &tv,
+                            &ast_sum.dominator_kills,
+                        )
+                    };
+                    if (sc == "put" || sc == "setProperty") && st.args_text.len() == 2 {
+                        cont.set_map_key(&st.receiver_var, &st.args_text[0], arg_t(&st.args_text[1]));
+                    } else if sc == "set" && st.args_text.len() == 3 {
+                        let ck = format!(
+                            "\"{}:{}\"",
+                            unquote_lit(&st.args_text[0]),
+                            unquote_lit(&st.args_text[1])
+                        );
+                        cont.set_map_key(&st.receiver_var, &ck, arg_t(&st.args_text[2]));
+                    } else if (sc == "add" || sc == "append" || sc == "push")
+                        && st.args_text.len() == 1
+                    {
+                        let vt_a = arg_t(&st.args_text[0]);
+                        cont.list_push(&st.receiver_var, vt_a);
+                        if sc == "append" && vt_a {
+                            tv.insert(st.receiver_var.clone(), st.line);
+                        }
+                    } else if matches!(
+                        sc,
+                        "extend" | "update" | "write" | "writelines" | "WriteString"
+                    ) && st.args_text.len() == 1
+                    {
+                        if arg_t(&st.args_text[0]) && !is_safe_infra_param(&st.receiver_var) {
+                            tv.insert(st.receiver_var.clone(), st.line);
+                        }
+                    } else if (sc == "add" || sc == "insert") && st.args_text.len() == 2 {
+                        if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
+                            cont.list_insert(&st.receiver_var, idx, arg_t(&st.args_text[1]));
+                        }
+                    } else if sc == "pop" && st.args_text.is_empty() {
+                        let _ = cont.list_pop_last(&st.receiver_var);
+                    } else if (sc == "remove" || sc == "pop") && st.args_text.len() == 1 {
+                        if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
+                            cont.list_remove(&st.receiver_var, idx);
+                        } else if sc == "pop" {
+                            cont.remove_map_key(&st.receiver_var, &st.args_text[0]);
+                        }
+                    } else if st.args_text.len() == 1 {
+                        if let Some(prop) = extract_bean_setter_prop(sc) {
+                            cont.set_map_key(
+                                &st.receiver_var,
+                                &format!("\"bean:{prop}\""),
+                                arg_t(&st.args_text[0]),
+                            );
                         }
                     }
                 }
-                continue;
-            }
-            if st.is_call && !st.receiver_var.is_empty() {
-                let sc = st.short_callee.as_str();
-                let arg_t = |a: &str| -> bool {
-                    is_expr_tainted_with_dom(a, st.line, lang_key, rule, &tv, &ast_sum.dominator_kills)
-                };
-                if (sc == "put" || sc == "setProperty") && st.args_text.len() == 2 {
-                    cont.set_map_key(&st.receiver_var, &st.args_text[0], arg_t(&st.args_text[1]));
-                } else if sc == "set" && st.args_text.len() == 3 {
-                    let ck = format!(
-                        "\"{}:{}\"",
-                        unquote_lit(&st.args_text[0]),
-                        unquote_lit(&st.args_text[1])
-                    );
-                    cont.set_map_key(&st.receiver_var, &ck, arg_t(&st.args_text[2]));
-                } else if (sc == "add" || sc == "append" || sc == "push") && st.args_text.len() == 1 {
-                    let vt = arg_t(&st.args_text[0]);
-                    cont.list_push(&st.receiver_var, vt);
-                    if sc == "append" && vt {
-                        tv.insert(st.receiver_var.clone(), st.line);
-                    }
-                } else if (sc == "extend" || sc == "update" || sc == "write" || sc == "writelines" || sc == "WriteString") && st.args_text.len() == 1 {
-                    if arg_t(&st.args_text[0]) && !is_safe_infra_param(&st.receiver_var) {
-                        tv.insert(st.receiver_var.clone(), st.line);
-                    }
-                } else if (sc == "add" || sc == "insert") && st.args_text.len() == 2 {
-                    if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
-                        cont.list_insert(&st.receiver_var, idx, arg_t(&st.args_text[1]));
-                    }
-                } else if sc == "pop" && st.args_text.is_empty() {
-                    let _ = cont.list_pop_last(&st.receiver_var);
-                } else if (sc == "remove" || sc == "pop") && st.args_text.len() == 1 {
-                    if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
-                        cont.list_remove(&st.receiver_var, idx);
-                    } else if sc == "pop" {
-                        cont.remove_map_key(&st.receiver_var, &st.args_text[0]);
+                if st.is_return {
+                    saw_ret = true;
+                    let r = &st.rhs_text;
+                    let ret_t = if let Some(pt) = resolve_container_or_helper_rhs(
+                        r,
+                        st.line,
+                        lang_key,
+                        rule,
+                        &tv,
+                        &ast_sum.dominator_kills,
+                        &cont,
+                        &vt,
+                        helpers,
+                        &snap_clean,
+                        &snap_src,
+                    ) {
+                        pt
+                    } else {
+                        is_expr_tainted_with_dom(
+                            r,
+                            st.line,
+                            lang_key,
+                            rule,
+                            &tv,
+                            &ast_sum.dominator_kills,
+                        )
+                    };
+                    if ret_t {
+                        any_tainted_ret = true;
                     }
                 }
             }
-            if st.is_return {
-                saw_ret = true;
-                let r = &st.rhs_text;
-                let ret_t = if let Some(pt) = resolve_container_or_helper_rhs(
-                    r,
-                    st.line,
-                    lang_key,
-                    rule,
-                    &tv,
-                    &ast_sum.dominator_kills,
-                    &cont,
-                    helpers,
-                    &empty_clean,
-                    &empty_src,
-                ) {
-                    pt
-                } else {
-                    is_expr_tainted_with_dom(r, st.line, lang_key, rule, &tv, &ast_sum.dominator_kills)
-                };
-                if ret_t {
-                    any_tainted_ret = true;
+            if saw_ret && !any_tainted_ret {
+                if clean_fns.insert(short_fn.to_string()) {
+                    changed = true;
                 }
+            } else if f.params.is_empty() && saw_ret && any_tainted_ret
+                && source_fns.insert(short_fn.to_string())
+            {
+                changed = true;
             }
         }
-        if saw_ret && !any_tainted_ret {
-            clean_fns.insert(short_fn.to_string());
-        } else if f.params.is_empty() && saw_ret && any_tainted_ret {
-            source_fns.insert(short_fn.to_string());
+        if !changed {
+            break;
         }
     }
     (clean_fns, source_fns)
+}
+
+fn split_top_level_call_args_decl(s: &str) -> Vec<&str> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut dp = 0i32;
+    let mut db = 0i32;
+    let mut dc = 0i32;
+    let mut in_q = 0u8;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_q != 0 {
+            if b == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if b == in_q {
+                in_q = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'"' | b'\'' | b'`') {
+            in_q = b;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => dp += 1,
+            b')' => dp = (dp - 1).max(0),
+            b'[' => db += 1,
+            b']' => db = (db - 1).max(0),
+            b'{' => dc += 1,
+            b'}' => dc = (dc - 1).max(0),
+            b',' if dp == 0 && db == 0 && dc == 0 => {
+                if let Some(seg) = s.get(start..i) {
+                    out.push(seg.trim());
+                }
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    if let Some(seg) = s.get(start..) {
+        let t = seg.trim();
+        if !t.is_empty() {
+            out.push(t);
+        }
+    }
+    out
+}
+
+fn collect_intra_file_type_names(clean_lines: &[&str]) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for raw in clean_lines {
+        let t = raw.trim();
+        for kw in ["class ", "interface ", "record ", "enum "] {
+            if let Some(pos) = t.find(kw) {
+                if pos == 0 || t.as_bytes()[pos - 1].is_ascii_whitespace() {
+                    let after = t[pos + kw.len()..].trim_start();
+                    let nm: String = after
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                        .collect();
+                    if !nm.is_empty() {
+                        out.insert(nm);
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn expr_has_shell_exec_flag(s: &str) -> bool {
@@ -3069,6 +3705,13 @@ fn evaluate_file_against_rules(
         || content.contains("pulldom")
         || content.contains("xpath");
 
+    let stripped_bytes =
+        crate::rust_sast_lexer_engine::strip_comments_for_lang(content.as_bytes(), lexer_lang);
+    let stripped_src =
+        String::from_utf8(stripped_bytes).unwrap_or_else(|_| content.to_string());
+    let clean_lines: Vec<&str> = stripped_src.lines().collect();
+    let file_type_names = collect_intra_file_type_names(&clean_lines);
+
     for rule in rules {
         if !rule.languages.contains(lang_key) {
             continue;
@@ -3077,6 +3720,8 @@ fn evaluate_file_against_rules(
         let mut sorted_fns = ast_sum.functions.clone();
         sorted_fns.sort_by_key(|f| (f.start_line, std::cmp::Reverse(f.end_line)));
         let mut top_scopes: Vec<(usize, usize, String, Vec<(String, usize)>)> = Vec::new();
+        let mut scope_total_arities: Vec<usize> = Vec::new();
+        let mut scope_param_orig_slots: Vec<Vec<usize>> = Vec::new();
         for f in &sorted_fns {
             let short_fn = f
                 .fn_name
@@ -3085,10 +3730,17 @@ fn evaluate_file_against_rules(
                 .unwrap_or(&f.fn_name)
                 .to_string();
             let mut f_params = Vec::new();
+            let mut f_orig_slots = Vec::new();
             for p in &f.params {
-                if !is_safe_infra_param(&p.name) {
-                    f_params.push((p.name.trim_start_matches('$').to_string(), p.line));
+                let clean_p = p.name.trim_start_matches('$').to_string();
+                if is_safe_infra_param(&p.name)
+                    || (lang_key == "java"
+                        && is_java_infra_handle_param(&clean_lines, f.start_line, p.line, &clean_p))
+                {
+                    continue;
                 }
+                f_params.push((clean_p, p.line));
+                f_orig_slots.push(p.index);
             }
             // Inherit non-infra parameters from enclosing outer function scopes while keeping sibling inner scopes isolated
             for (o_s, o_e, _, ref o_params) in &top_scopes {
@@ -3096,12 +3748,47 @@ fn evaluate_file_against_rules(
                     for op in o_params {
                         if !f_params.iter().any(|(nm, _)| nm == &op.0) {
                             f_params.push(op.clone());
+                            f_orig_slots.push(usize::MAX);
                         }
                     }
                 }
             }
+            let call_arity = f.params.iter().map(|p| p.index + 1).max().unwrap_or(0);
             top_scopes.push((f.start_line, f.end_line.max(f.start_line), short_fn, f_params));
+            scope_total_arities.push(call_arity);
+            scope_param_orig_slots.push(f_orig_slots);
         }
+        let (java_class_fields, java_scope_locals) = if lang_key == "java" {
+            (
+                collect_java_class_member_fields(&clean_lines, &top_scopes),
+                collect_java_scope_local_decls(&clean_lines, &top_scopes),
+            )
+        } else {
+            (HashSet::new(), Vec::new())
+        };
+        let java_simple_eval_scopes: Vec<bool> = if lang_key == "java" {
+            top_scopes
+                .iter()
+                .map(|(s_ln, e_ln, _, _)| {
+                    let lo = s_ln.saturating_sub(1);
+                    let hi = (*e_ln).min(clean_lines.len());
+                    let mut saw_simple = false;
+                    let mut saw_std = false;
+                    for raw in clean_lines.get(lo..hi).unwrap_or(&[]) {
+                        let code_ln = strip_non_interp_string_text(raw);
+                        if code_ln.contains("SimpleEvaluationContext") {
+                            saw_simple = true;
+                        }
+                        if code_ln.contains("StandardEvaluationContext") {
+                            saw_std = true;
+                        }
+                    }
+                    saw_simple && !saw_std
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
 
         let find_innermost_scope = |ln: usize| -> Option<usize> {
             top_scopes
@@ -3119,104 +3806,289 @@ fn evaluate_file_against_rules(
         let file_has_sax_ges = content.contains("feature_external_ges, True")
             || content.contains("feature_external_pes, True");
 
-        // Pre-pass: determine which intra-file helper functions are ONLY invoked with clean arguments
-        let mut intra_call_has_taint: HashMap<String, bool> = HashMap::new();
-        if rule.param_sources && top_scopes.len() > 1 {
-            let mut pre_tv: HashMap<String, usize> = HashMap::new();
-            let mut pre_cont = ContainerTaintState::default();
-            let mut pre_sc: Option<usize> = None;
-            let known_fn_names: HashSet<&str> =
-                top_scopes.iter().map(|s| s.2.as_str()).filter(|n| !n.is_empty()).collect();
-            for st in &ordered {
-                let enc = find_innermost_scope(st.line);
-                if enc != pre_sc {
-                    pre_tv.clear();
-                    pre_cont.clear();
-                    pre_sc = enc;
-                    if let Some(si) = enc {
-                        for (pn, pl) in &top_scopes[si].3 {
-                            pre_tv.insert(pn.clone(), *pl);
-                        }
+        // 8-Hop Intra-File Per-Parameter Call-Site & Class-Field Taint Fixpoint
+        let resolve_intra_call_key =
+            |st: &ExtractedAstStmt, caller_si: Option<usize>| -> Option<String> {
+                if !st.is_call || st.short_callee.is_empty() {
+                    return None;
+                }
+                let recv_ok = st.receiver_var.is_empty()
+                    || matches!(
+                        st.receiver_var.as_str(),
+                        "this" | "self" | "$this" | "cls" | "super"
+                    )
+                    || file_type_names.contains(st.receiver_var.as_str());
+                if !recv_ok {
+                    return None;
+                }
+                let call_arity = st.args_text.len();
+                let mut fallback_ti: Option<usize> = None;
+                for (ti, sc) in top_scopes.iter().enumerate() {
+                    if Some(ti) == caller_si || sc.2 != st.short_callee {
+                        continue;
+                    }
+                    let decl_arity = scope_total_arities.get(ti).copied().unwrap_or(0);
+                    if decl_arity == call_arity {
+                        return Some(format!("{}#{decl_arity}", sc.2));
+                    }
+                    if lang_key != "java" && call_arity < decl_arity && fallback_ti.is_none() {
+                        fallback_ti = Some(ti);
                     }
                 }
-                if apply_container_write_op(
-                    &st.container_write,
-                    st.line,
-                    st.branch_depth,
-                    lang_key,
-                    rule,
-                    &pre_tv,
-                    &ast_sum.dominator_kills,
-                    &mut pre_cont,
-                ) {
-                    continue;
+                fallback_ti.map(|ti| {
+                    let da = scope_total_arities.get(ti).copied().unwrap_or(0);
+                    format!("{}#{da}", top_scopes[ti].2)
+                })
+            };
+        let mut called_intra_fns: HashSet<String> = HashSet::new();
+        let mut intra_param_taint_mask: HashMap<String, u32> = HashMap::new();
+        let mut intra_class_field_taint: HashMap<String, usize> = HashMap::new();
+        if top_scopes.len() > 1 {
+            for st in &ordered {
+                let caller_si = find_innermost_scope(st.line);
+                if let Some(tkey) = resolve_intra_call_key(st, caller_si) {
+                    called_intra_fns.insert(tkey);
                 }
-                if st.is_assign {
-                    if let Some(pt) = resolve_container_or_helper_rhs(
-                        &st.rhs_text,
+            }
+            for _hop in 0..8 {
+                let mut next_param_mask = intra_param_taint_mask.clone();
+                let mut next_field_taint = intra_class_field_taint.clone();
+                let mut pre_tv: HashMap<String, usize> = HashMap::new();
+                let mut pre_cont = ContainerTaintState::default();
+                let mut pre_vt: HashMap<String, String> = HashMap::new();
+                let mut pre_sc: Option<usize> = None;
+                for st in &ordered {
+                    let enc = find_innermost_scope(st.line);
+                    if enc != pre_sc {
+                        pre_tv.clear();
+                        pre_cont.clear();
+                        pre_vt.clear();
+                        pre_sc = enc;
+                        for (cf, cf_ln) in &intra_class_field_taint {
+                            pre_tv.insert(format!("this.{cf}"), *cf_ln);
+                            pre_tv.insert(format!("self.{cf}"), *cf_ln);
+                            let shadowed = enc.map_or(true, |si| {
+                                top_scopes[si].3.iter().any(|(pn, _)| pn == cf)
+                                    || java_scope_locals
+                                        .get(si)
+                                        .is_some_and(|loc| loc.contains(cf))
+                            });
+                            if lang_key == "java" && !shadowed {
+                                pre_tv.insert(cf.clone(), *cf_ln);
+                            }
+                        }
+                        if let Some(si) = enc {
+                            let sc_key = format!(
+                                "{}#{}",
+                                top_scopes[si].2,
+                                scope_total_arities.get(si).copied().unwrap_or(0)
+                            );
+                            if called_intra_fns.contains(&sc_key) {
+                                let mask =
+                                    intra_param_taint_mask.get(&sc_key).copied().unwrap_or(0);
+                                for (k_idx, (pn, pl)) in top_scopes[si].3.iter().enumerate() {
+                                    let orig_slot = scope_param_orig_slots
+                                        .get(si)
+                                        .and_then(|v| v.get(k_idx))
+                                        .copied()
+                                        .unwrap_or(usize::MAX);
+                                    if orig_slot < 30 && (mask & (1u32 << orig_slot)) != 0 {
+                                        pre_tv.insert(pn.clone(), *pl);
+                                    }
+                                }
+                            } else if rule.param_sources {
+                                for (pn, pl) in &top_scopes[si].3 {
+                                    pre_tv.insert(pn.clone(), *pl);
+                                }
+                            }
+                        }
+                    }
+                    if apply_container_write_op(
+                        &st.container_write,
                         st.line,
+                        st.branch_depth,
                         lang_key,
                         rule,
                         &pre_tv,
                         &ast_sum.dominator_kills,
-                        &pre_cont,
-                        helpers,
-                        &local_clean_fns,
-                        &local_source_fns,
+                        &mut pre_cont,
                     ) {
-                        for lv in &st.lhs_vars {
-                            let cl = lv.trim_start_matches('$').to_string();
-                            if pt && !is_safe_infra_param(&cl) {
-                                pre_tv.insert(cl, st.line);
-                            } else if st.branch_depth == 0 {
-                                pre_tv.remove(&cl);
-                            }
-                        }
-                    } else if expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers)
-                        || is_pure_constant_expr(&st.rhs_text)
-                    {
-                        if st.branch_depth == 0 {
+                        continue;
+                    }
+                    if st.is_assign {
+                        let rhs_t = st.rhs_text.trim();
+                        if let Some(ity) = infer_rhs_constructed_type(rhs_t, helpers) {
                             for lv in &st.lhs_vars {
-                                pre_tv.remove(lv.trim_start_matches('$'));
+                                pre_vt.insert(lv.trim_start_matches('$').to_string(), ity.clone());
                             }
                         }
-                    } else {
-                        let ht = expr_has_lang_untrusted_source(&st.rhs_text, lang_key, &rule.sources)
-                            || extract_identifiers_ascii(&st.rhs_text)
-                                .iter()
-                                .any(|id| pre_tv.contains_key(id.as_str()));
+                        let rhs_tainted = if let Some(pt) = resolve_container_or_helper_rhs(
+                            &st.rhs_text,
+                            st.line,
+                            lang_key,
+                            rule,
+                            &pre_tv,
+                            &ast_sum.dominator_kills,
+                            &pre_cont,
+                            &pre_vt,
+                            helpers,
+                            &local_clean_fns,
+                            &local_source_fns,
+                        ) {
+                            pt
+                        } else if expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers)
+                            || is_pure_constant_expr(&st.rhs_text)
+                        {
+                            false
+                        } else {
+                            is_expr_tainted_with_dom(
+                                &st.rhs_text,
+                                st.line,
+                                lang_key,
+                                rule,
+                                &pre_tv,
+                                &ast_sum.dominator_kills,
+                            )
+                        };
                         for lv in &st.lhs_vars {
                             let cl = lv.trim_start_matches('$').to_string();
-                            if ht && !is_safe_infra_param(&cl) {
-                                pre_tv.insert(cl, st.line);
+                            if rhs_tainted && !is_safe_infra_param(&cl) {
+                                pre_tv.insert(cl.clone(), st.line);
+                                if let Some(sf) = cl
+                                    .strip_prefix("this.")
+                                    .or_else(|| cl.strip_prefix("self."))
+                                {
+                                    next_field_taint.entry(sf.to_string()).or_insert(st.line);
+                                } else if lang_key == "java" && java_class_fields.contains(&cl) {
+                                    let shadowed = enc.map_or(true, |si| {
+                                        top_scopes[si].3.iter().any(|(pn, _)| pn == &cl)
+                                            || java_scope_locals
+                                                .get(si)
+                                                .is_some_and(|loc| loc.contains(&cl))
+                                    });
+                                    if !shadowed {
+                                        next_field_taint.entry(cl).or_insert(st.line);
+                                    }
+                                }
                             } else if st.branch_depth == 0 {
                                 pre_tv.remove(&cl);
+                            }
+                        }
+                        continue;
+                    }
+                    if st.is_call && !st.receiver_var.is_empty() {
+                        let sc = st.short_callee.as_str();
+                        if (sc == "add" || sc == "append" || sc == "push")
+                            && st.args_text.len() == 1
+                        {
+                            let vt_a = is_expr_tainted_with_dom(
+                                &st.args_text[0],
+                                st.line,
+                                lang_key,
+                                rule,
+                                &pre_tv,
+                                &ast_sum.dominator_kills,
+                            );
+                            pre_cont.list_push(&st.receiver_var, vt_a);
+                            if sc == "append" && vt_a {
+                                pre_tv.insert(st.receiver_var.clone(), st.line);
+                            }
+                        } else if (sc == "put" || sc == "setProperty") && st.args_text.len() == 2 {
+                            let vt_v = is_expr_tainted_with_dom(
+                                &st.args_text[1],
+                                st.line,
+                                lang_key,
+                                rule,
+                                &pre_tv,
+                                &ast_sum.dominator_kills,
+                            );
+                            pre_cont.set_map_key(&st.receiver_var, &st.args_text[0], vt_v);
+                        } else if st.args_text.len() == 1 {
+                            if let Some(prop) = extract_bean_setter_prop(sc) {
+                                let vt_p = is_expr_tainted_with_dom(
+                                    &st.args_text[0],
+                                    st.line,
+                                    lang_key,
+                                    rule,
+                                    &pre_tv,
+                                    &ast_sum.dominator_kills,
+                                );
+                                pre_cont.set_map_key(
+                                    &st.receiver_var,
+                                    &format!("\"bean:{prop}\""),
+                                    vt_p,
+                                );
                             }
                         }
                     }
-                } else if st.is_call && known_fn_names.contains(st.short_callee.as_str()) {
-                    let any_arg_t = st.args_text.iter().any(|a| {
-                        !is_pure_constant_expr(a)
-                            && !expr_has_sanitizer_call(a, &rule.sanitizers)
-                            && (expr_has_lang_untrusted_source(a, lang_key, &rule.sources)
-                                || extract_identifiers_ascii(a)
-                                    .iter()
-                                    .any(|id| pre_tv.contains_key(id.as_str())))
-                    });
-                    let entry = intra_call_has_taint
-                        .entry(st.short_callee.clone())
-                        .or_insert(false);
-                    if any_arg_t {
-                        *entry = true;
+                    if let Some(tkey) = resolve_intra_call_key(st, enc) {
+                        let mut call_mask = 0u32;
+                        for (a_idx, a) in st.args_text.iter().enumerate().take(30) {
+                            let a_tainted = if is_pure_constant_expr(a)
+                                || expr_has_sanitizer_call(a, &rule.sanitizers)
+                            {
+                                false
+                            } else if let Some(pt) = resolve_container_or_helper_rhs(
+                                a,
+                                st.line,
+                                lang_key,
+                                rule,
+                                &pre_tv,
+                                &ast_sum.dominator_kills,
+                                &pre_cont,
+                                &pre_vt,
+                                helpers,
+                                &local_clean_fns,
+                                &local_source_fns,
+                            ) {
+                                pt
+                            } else {
+                                is_expr_tainted_with_dom(
+                                    a,
+                                    st.line,
+                                    lang_key,
+                                    rule,
+                                    &pre_tv,
+                                    &ast_sum.dominator_kills,
+                                ) || (!a.contains(".get(")
+                                    && !a.contains('[')
+                                    && extract_identifiers_ascii(a)
+                                        .iter()
+                                        .any(|id| pre_cont.list_any_tainted(id) == Some(true)))
+                            };
+                            if a_tainted {
+                                call_mask |= 1u32 << a_idx;
+                            }
+                        }
+                        if call_mask != 0 {
+                            *next_param_mask.entry(tkey).or_insert(0) |= call_mask;
+                        }
                     }
                 }
+                if next_param_mask == intra_param_taint_mask
+                    && next_field_taint == intra_class_field_taint
+                {
+                    break;
+                }
+                intra_param_taint_mask = next_param_mask;
+                intra_class_field_taint = next_field_taint;
             }
         }
 
         let mut tainted_vars: HashMap<String, usize> = HashMap::new();
         let mut containers = ContainerTaintState::default();
+        let mut var_types: HashMap<String, String> = HashMap::new();
         let mut safe_xml_parser_vars: HashSet<String> = HashSet::new();
         let mut shell_cmd_list_vars: HashSet<String> = HashSet::new();
+        let mut unhardened_xml_factories: HashSet<String> = HashSet::new();
+        let mut hardened_xml_factories: HashSet<String> = HashSet::new();
+        let mut unhardened_xml_parsers: HashSet<String> = HashSet::new();
+        let mut safe_yaml_ctor_vars: HashSet<String> = HashSet::new();
+        let mut unsafe_yaml_vars: HashSet<String> = HashSet::new();
+        let mut std_spel_ctx_vars: HashSet<String> = HashSet::new();
+        let mut const_spel_expr_vars: HashSet<String> = HashSet::new();
+        let mut canon_path_vars: HashSet<String> = HashSet::new();
+        let mut unterminated_canon_path_vars: HashSet<String> = HashSet::new();
         let mut active_scope_idx: Option<usize> = None;
 
         for st in &ordered {
@@ -3224,18 +4096,53 @@ fn evaluate_file_against_rules(
             if enclosing_idx != active_scope_idx {
                 tainted_vars.clear();
                 containers.clear();
+                var_types.clear();
                 safe_xml_parser_vars.clear();
                 shell_cmd_list_vars.clear();
+                unhardened_xml_factories.clear();
+                hardened_xml_factories.clear();
+                unhardened_xml_parsers.clear();
+                safe_yaml_ctor_vars.clear();
+                unsafe_yaml_vars.clear();
+                std_spel_ctx_vars.clear();
+                const_spel_expr_vars.clear();
+                canon_path_vars.clear();
+                unterminated_canon_path_vars.clear();
                 active_scope_idx = enclosing_idx;
-                if rule.param_sources {
-                    if let Some(sc_i) = enclosing_idx {
-                        let fn_nm = &top_scopes[sc_i].2;
-                        let only_called_clean =
-                            intra_call_has_taint.get(fn_nm.as_str()) == Some(&false);
-                        if !only_called_clean {
-                            for (p_name, p_ln) in &top_scopes[sc_i].3 {
+                for (cf, cf_ln) in &intra_class_field_taint {
+                    tainted_vars.insert(format!("this.{cf}"), *cf_ln);
+                    tainted_vars.insert(format!("self.{cf}"), *cf_ln);
+                    let shadowed = enclosing_idx.map_or(true, |si| {
+                        top_scopes[si].3.iter().any(|(pn, _)| pn == cf)
+                            || java_scope_locals
+                                .get(si)
+                                .is_some_and(|loc| loc.contains(cf))
+                    });
+                    if lang_key == "java" && !shadowed {
+                        tainted_vars.insert(cf.clone(), *cf_ln);
+                    }
+                }
+                if let Some(sc_i) = enclosing_idx {
+                    let sc_key = format!(
+                        "{}#{}",
+                        top_scopes[sc_i].2,
+                        scope_total_arities.get(sc_i).copied().unwrap_or(0)
+                    );
+                    if called_intra_fns.contains(&sc_key) {
+                        let mask = intra_param_taint_mask.get(&sc_key).copied().unwrap_or(0);
+                        for (k_idx, (p_name, p_ln)) in top_scopes[sc_i].3.iter().enumerate() {
+                            let orig_slot = scope_param_orig_slots
+                                .get(sc_i)
+                                .and_then(|v| v.get(k_idx))
+                                .copied()
+                                .unwrap_or(usize::MAX);
+                            if orig_slot < 30 && (mask & (1u32 << orig_slot)) != 0 {
                                 tainted_vars.insert(p_name.clone(), *p_ln);
                             }
+                        }
+                    } else if rule.param_sources {
+                        for (p_name, p_ln) in &top_scopes[sc_i].3 {
+                            tainted_vars.insert(p_name.clone(), *p_ln);
                         }
                     }
                 }
@@ -3261,6 +4168,89 @@ fn evaluate_file_against_rules(
 
             if st.is_assign {
                 let rhs_t = st.rhs_text.trim();
+                if let Some(inferred_ty) = infer_rhs_constructed_type(rhs_t, helpers) {
+                    for lv in &st.lhs_vars {
+                        var_types.insert(
+                            lv.trim_start_matches('$').to_string(),
+                            inferred_ty.clone(),
+                        );
+                    }
+                }
+                if lang_key == "java" {
+                    for lv in &st.lhs_vars {
+                        let cl = lv.trim_start_matches('$').to_string();
+                        if is_java_xml_factory_ctor(rhs_t) {
+                            unhardened_xml_factories.insert(cl.clone());
+                            hardened_xml_factories.remove(&cl);
+                            if rhs_t.contains("new SAXReader(") || rhs_t.contains("new SAXBuilder(")
+                            {
+                                unhardened_xml_parsers.insert(cl.clone());
+                            }
+                        } else if rhs_t.contains(".newDocumentBuilder(")
+                            || rhs_t.contains(".newSAXParser(")
+                            || rhs_t.contains(".getXMLReader(")
+                            || rhs_t.contains(".newTransformer(")
+                        {
+                            let recv_f = rhs_t.split('.').next().unwrap_or("").trim();
+                            if (unhardened_xml_factories.contains(recv_f)
+                                || unhardened_xml_parsers.contains(recv_f))
+                                && !hardened_xml_factories.contains(recv_f)
+                            {
+                                unhardened_xml_parsers.insert(cl.clone());
+                            } else if st.branch_depth == 0 {
+                                unhardened_xml_parsers.remove(&cl);
+                            }
+                        }
+                        if rhs_t.contains("new SafeConstructor") || rhs_t.contains("SafeConstructor(")
+                        {
+                            safe_yaml_ctor_vars.insert(cl.clone());
+                        } else if st.branch_depth == 0 {
+                            safe_yaml_ctor_vars.remove(&cl);
+                        }
+                        if rhs_t.starts_with("new Yaml(")
+                            || rhs_t.starts_with("new org.yaml.snakeyaml.Yaml(")
+                        {
+                            let uses_safe_ctor = rhs_t.contains("SafeConstructor")
+                                || extract_identifiers_ascii(rhs_t)
+                                    .iter()
+                                    .any(|id| safe_yaml_ctor_vars.contains(id.as_str()));
+                            if !uses_safe_ctor {
+                                unsafe_yaml_vars.insert(cl.clone());
+                            } else if st.branch_depth == 0 {
+                                unsafe_yaml_vars.remove(&cl);
+                            }
+                        } else if rhs_t.contains("SafeConstructor") && st.branch_depth == 0 {
+                            unsafe_yaml_vars.remove(&cl);
+                        }
+                        if rhs_t.contains("new StandardEvaluationContext") {
+                            std_spel_ctx_vars.insert(cl.clone());
+                        } else if rhs_t.contains("SimpleEvaluationContext") && st.branch_depth == 0
+                        {
+                            std_spel_ctx_vars.remove(&cl);
+                        }
+                        if rhs_t.contains(".parseExpression(") {
+                            if is_const_parse_expression_rhs(rhs_t) {
+                                const_spel_expr_vars.insert(cl.clone());
+                            } else {
+                                const_spel_expr_vars.remove(&cl);
+                            }
+                        }
+                        let has_sep = rhs_t.contains("File.separator")
+                            || rhs_t.contains("separatorChar")
+                            || rhs_t.contains("+ \"/\"")
+                            || rhs_t.contains("+ '\\\\'");
+                        if rhs_t.contains(".getCanonicalPath()") {
+                            canon_path_vars.insert(cl.clone());
+                            if !has_sep {
+                                unterminated_canon_path_vars.insert(cl);
+                            } else {
+                                unterminated_canon_path_vars.remove(&cl);
+                            }
+                        } else if has_sep {
+                            unterminated_canon_path_vars.remove(&cl);
+                        }
+                    }
+                }
                 if rhs_t.contains(".replace('\\'', '&apos;')")
                     || rhs_t.contains(".replace(\"'\", \"&apos;\")")
                     || rhs_t.contains(".replace(\"'\", '&apos;')")
@@ -3312,6 +4302,7 @@ fn evaluate_file_against_rules(
                     &tainted_vars,
                     &ast_sum.dominator_kills,
                     &containers,
+                    &var_types,
                     helpers,
                     &local_clean_fns,
                     &local_source_fns,
@@ -3368,9 +4359,21 @@ fn evaluate_file_against_rules(
                 continue;
             }
 
-            // Track stateful Map/List/StringBuilder method mutations before checking sinks
+            // Track stateful Map/List/StringBuilder/Java-Dominator method mutations before checking sinks
             if st.is_call && !st.receiver_var.is_empty() {
                 let sc = st.short_callee.as_str();
+                if lang_key == "java" && is_java_xml_hardening_call(sc, &st.whole_call_text) {
+                    hardened_xml_factories.insert(st.receiver_var.clone());
+                    unhardened_xml_parsers.remove(&st.receiver_var);
+                }
+                if lang_key == "java"
+                    && sc == "endsWith"
+                    && (st.whole_call_text.contains("File.separator")
+                        || st.whole_call_text.contains("separatorChar")
+                        || st.whole_call_text.contains("\"/\""))
+                {
+                    unterminated_canon_path_vars.remove(&st.receiver_var);
+                }
                 if matches!(sc, "append" | "extend" | "insert" | "add" | "push")
                     && st.args_text.iter().any(|a| expr_has_shell_exec_flag(a))
                 {
@@ -3432,6 +4435,14 @@ fn evaluate_file_against_rules(
                         containers.list_remove(&st.receiver_var, idx);
                     } else if sc == "pop" {
                         containers.remove_map_key(&st.receiver_var, &st.args_text[0]);
+                    }
+                } else if st.args_text.len() == 1 {
+                    if let Some(prop) = extract_bean_setter_prop(sc) {
+                        containers.set_map_key(
+                            &st.receiver_var,
+                            &format!("\"bean:{prop}\""),
+                            arg_is_tainted(&st.args_text[0]),
+                        );
                     }
                 }
             }
@@ -3589,6 +4600,27 @@ fn evaluate_file_against_rules(
                 }
             }
 
+            if direct_match
+                && lang_key == "java"
+                && rule.cwe == "CWE-79"
+                && matches!(
+                    st.receiver_var.as_str(),
+                    "Files"
+                        | "FileUtils"
+                        | "IOUtils"
+                        | "String"
+                        | "MessageFormat"
+                        | "DateFormat"
+                        | "SimpleDateFormat"
+                        | "DateTimeFormatter"
+                        | "NumberFormat"
+                        | "DecimalFormat"
+                        | "RandomAccessFile"
+                )
+            {
+                continue;
+            }
+
             if direct_match && !rule.arg_must_not_contain_any.is_empty() {
                 let blocked = rule
                     .arg_must_not_contain_any
@@ -3598,11 +4630,87 @@ fn evaluate_file_against_rules(
                     continue;
                 }
             }
+            // Suppress SpEL `parseExpression(...)` when the enclosing Java method evaluates strictly against `SimpleEvaluationContext`
+            if lang_key == "java"
+                && st.short_callee == "parseExpression"
+                && matches!(rule.cwe.as_str(), "CWE-94" | "CWE-917")
+                && enclosing_idx
+                    .and_then(|si| java_simple_eval_scopes.get(si))
+                    .copied()
+                    .unwrap_or(false)
+            {
+                continue;
+            }
+
+            let java_xxe_active = lang_key == "java"
+                && ((!st.receiver_var.is_empty()
+                    && (unhardened_xml_parsers.contains(&st.receiver_var)
+                        || (unhardened_xml_factories.contains(&st.receiver_var)
+                            && !hardened_xml_factories.contains(&st.receiver_var))))
+                    || (is_java_xml_factory_ctor(&st.full_callee)
+                        && !st.full_callee.contains("setFeature")));
+            let java_snakeyaml_active = lang_key == "java"
+                && ((!st.receiver_var.is_empty() && unsafe_yaml_vars.contains(&st.receiver_var))
+                    || {
+                        let yaml_recv = st
+                            .full_callee
+                            .rsplit_once('.')
+                            .map(|(r, _)| r.trim())
+                            .unwrap_or("");
+                        (yaml_recv.starts_with("new Yaml(")
+                            || yaml_recv.starts_with("new org.yaml.snakeyaml.Yaml("))
+                            && !yaml_recv.contains("SafeConstructor")
+                            && !extract_identifiers_ascii(yaml_recv)
+                                .iter()
+                                .any(|id| safe_yaml_ctor_vars.contains(id.as_str()))
+                    });
+            let java_spel_std_ctx_active = lang_key == "java"
+                && (st.receiver_var.is_empty()
+                    || (!const_spel_expr_vars.contains(&st.receiver_var)
+                        && is_expr_tainted_with_dom(
+                            &st.receiver_var,
+                            st.line,
+                            lang_key,
+                            rule,
+                            &tainted_vars,
+                            &ast_sum.dominator_kills,
+                        )))
+                && !is_const_parse_expression_rhs(&st.full_callee)
+                && (st.whole_call_text.contains("StandardEvaluationContext")
+                    || st.args_text.iter().any(|a| {
+                        extract_identifiers_ascii(a)
+                            .iter()
+                            .any(|id| std_spel_ctx_vars.contains(id.as_str()))
+                    }));
+            let java_partial_path_active = lang_key == "java"
+                && st.short_callee == "startsWith"
+                && st.args_text.len() == 1
+                && (st.full_callee.contains(".getCanonicalPath().startsWith")
+                    || (!st.receiver_var.is_empty() && canon_path_vars.contains(&st.receiver_var)))
+                && {
+                    let a0 = st.args_text[0].trim();
+                    let raw_line = clean_lines.get(st.line.saturating_sub(1)).copied().unwrap_or("");
+                    let line_has_sep = raw_line.contains("File.separator")
+                        || raw_line.contains("separatorChar")
+                        || raw_line.contains("+ \"/\"")
+                        || raw_line.contains("endsWith(");
+                    !line_has_sep
+                        && ((a0.ends_with(".getCanonicalPath()")
+                            && !a0.contains("File.separator")
+                            && !a0.contains("+ \"/\""))
+                            || unterminated_canon_path_vars.contains(a0))
+                };
+
             if direct_match && !rule.arg_must_contain_any.is_empty() {
                 let matched_req = rule.arg_must_contain_any.iter().any(|req| {
                     !req.is_empty()
                         && (st.whole_call_text.contains(req.as_str())
                             || (req == "SAX_EXT_GES_ACTIVE" && file_has_sax_ges)
+                            || (req == "JAVA_XXE_UNHARDENED_ACTIVE" && java_xxe_active)
+                            || (req == "SNAKEYAML_UNSAFE_CTOR_ACTIVE" && java_snakeyaml_active)
+                            || (req == "SPEL_STD_CTX_ACTIVE" && java_spel_std_ctx_active)
+                            || (req == "JAVA_PARTIAL_PATH_TRAVERSAL_ACTIVE"
+                                && java_partial_path_active)
                             || (req == "SHELL_EXEC_ACTIVE"
                                 && st.args_text.first().is_some_and(|a0| {
                                     extract_identifiers_ascii(a0)
@@ -3685,10 +4793,14 @@ fn evaluate_file_against_rules(
                                 && phi.join_line <= st.line
                                 && asn_ln < phi.join_line
                         });
-                        return !phi_clean;
+                        if !phi_clean {
+                            return true;
+                        }
                     }
                 }
-                false
+                !expr_ctx.contains(".get(")
+                    && !expr_ctx.contains('[')
+                    && containers.list_any_tainted(id) == Some(true)
             };
 
             let mut arg_tainted = false;
@@ -3723,6 +4835,7 @@ fn evaluate_file_against_rules(
                         &tainted_vars,
                         &ast_sum.dominator_kills,
                         &containers,
+                        &var_types,
                         helpers,
                         &local_clean_fns,
                         &local_source_fns,
@@ -3785,6 +4898,7 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
     };
 
     let mut helper_pairs: Vec<(String, String)> = Vec::new();
+    let mut auto_sibling_helpers = false;
     if let Some(h_arr) = root.get("helper_files").and_then(|v| v.as_arr()) {
         for h_val in h_arr {
             let hp = j_str(h_val, "path", "");
@@ -3793,8 +4907,32 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
                 helper_pairs.push((hp, hc.to_string()));
             }
         }
+    } else if files_arr.len() >= 2 && files_arr.len() <= 512 {
+        auto_sibling_helpers = true;
+        for f_val in files_arr {
+            let fp = j_str(f_val, "path", "");
+            let fl = j_str(f_val, "language", "");
+            let fc = f_val.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            if (fl.eq_ignore_ascii_case("java") || fp.ends_with(".java"))
+                && !fp.is_empty()
+                && !fc.is_empty()
+                && fc.len() <= 200_000
+            {
+                helper_pairs.push((fp, fc.to_string()));
+            }
+        }
     }
-    let helpers = build_helper_summaries_ts(&helper_pairs);
+    let mut helpers = build_helper_summaries_ts(&helper_pairs);
+    if auto_sibling_helpers {
+        helpers.sink_wrapper_methods.clear();
+        helpers.source_return_methods.clear();
+        helpers.const_return_methods.clear();
+        helpers.sanitizer_methods.clear();
+        helpers.sanitizer_method_cwes.clear();
+        helpers.const_ints.clear();
+        helpers.const_strs.clear();
+        helpers.factory_return_types.retain(|k, _| k.contains('.'));
+    }
 
     let mut all_hits: Vec<DeclarativeSastHit> = Vec::new();
     let mut files_scanned = 0usize;

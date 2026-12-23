@@ -1,0 +1,62 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-XSS-HTML-TAG-WRITER
+kind: sast-taint-v1
+title: Java PrintWriter / JspWriter Emits Raw HTML Markup Concatenated With Unescaped Input (CWE-79)
+category: Cross-Site Scripting (SAST)
+severity: High
+cvss: 7.7
+cwe: CWE-79
+owasp: A03:2021
+qod: 93
+languages:
+- java
+mode: taint
+callees:
+- writer.write
+- writer.print
+- writer.println
+- writer.append
+- out.write
+- out.print
+- m_out.print
+- m_out.write
+param_sources: true
+sanitizers:
+- Encode.forHtml
+- encodeForHTML
+- HtmlUtils.htmlEscape
+- StringEscapeUtils.escapeHtml4
+- StringEscapeUtils.escapeHtml
+- escapeHTMLEntities
+- TextUtil.replaceEntities
+arg_must_contain_any:
+- "<a "
+- "<span"
+- "<div"
+- "<script"
+- "<iframe"
+- "<img"
+- "<input"
+- "<form"
+- "<td"
+- "<tr"
+- "<li"
+- "href=\""
+- "src=\""
+arg_must_not_contain_any:
+- response.getWriter()
+- System.out.
+- System.err.
+- logger.
+- log.
+tainted_arg_indices:
+- 0
+remediation: HTML-encode dynamic values via `Encode.forHtml(...)` or `StringEscapeUtils.escapeHtml4(...)` before concatenating into HTML tag output.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.io.PrintWriter;\npublic class LinkRenderer {\n  public void render(PrintWriter writer, String url) {\n    writer.write(\"<a href=\\\"\" + url + \"\\\">Open</a>\");\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.io.PrintWriter;\npublic class LinkRendererSafe {\n  public void render(PrintWriter writer, String url) {\n    String safe = StringEscapeUtils.escapeHtml4(url);\n    writer.write(\"<a href=\\\"\" + safe + \"\\\">Open</a>\");\n  }\n}\n"

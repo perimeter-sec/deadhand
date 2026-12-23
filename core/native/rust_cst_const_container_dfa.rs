@@ -20,6 +20,7 @@ pub const HSAN_CWE_89: u32 = 1 << 3;
 pub const HSAN_CWE_90: u32 = 1 << 4;
 pub const HSAN_CWE_643: u32 = 1 << 5;
 pub const HSAN_CWE_601: u32 = 1 << 6;
+pub const HSAN_CWE_917: u32 = 1 << 7;
 pub const HSAN_ALL: u32 = 0xFFFF_FFFF;
 
 pub fn helper_sanitizes_cwe(mask: u32, rule_cwe: &str) -> bool {
@@ -41,6 +42,7 @@ pub fn helper_sanitizes_cwe(mask: u32, rule_cwe: &str) -> bool {
         90 => HSAN_CWE_90,
         643 => HSAN_CWE_643,
         601 => HSAN_CWE_601,
+        94 | 95 | 917 => HSAN_CWE_917,
         _ => 0,
     };
     req != 0 && (mask & req) != 0
@@ -64,6 +66,11 @@ pub struct HelperSummaryMap {
     pub sink_wrapper_methods: HashMap<String, Vec<HelperSinkForward>>,
     pub const_ints: HashMap<String, i64>,
     pub const_strs: HashMap<String, String>,
+    pub class_const_return_methods: HashSet<String>,
+    pub class_sanitizer_method_cwes: HashMap<String, u32>,
+    pub class_passthrough_param_masks: HashMap<String, u32>,
+    pub interface_impls: HashMap<String, Vec<String>>,
+    pub factory_return_types: HashMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -158,6 +165,16 @@ impl ContainerTaintState {
     pub fn list_get(&self, var: &str, idx: usize) -> Option<bool> {
         let v = var.trim().trim_start_matches('$');
         self.list_entries.get(v).and_then(|vec| vec.get(idx).copied())
+    }
+
+    pub fn list_any_tainted(&self, var: &str) -> Option<bool> {
+        let v = var.trim().trim_start_matches('$');
+        self.list_entries.get(v).map(|vec| vec.iter().any(|&t| t))
+    }
+
+    pub fn has_bean_fields(&self, var: &str) -> bool {
+        let v = var.trim().trim_start_matches('$');
+        !v.is_empty() && self.map_entries.keys().any(|(mv, mk)| mv == v && mk.starts_with("bean:"))
     }
 }
 
@@ -716,6 +733,16 @@ fn text_has_web_request_source(body: &str) -> bool {
         "req.getCookies",
         "request.getQueryString",
         "req.getQueryString",
+        "request.getPathInfo",
+        "req.getPathInfo",
+        "request.getInputStream",
+        "req.getInputStream",
+        "request.getReader",
+        "req.getReader",
+        "request.getRequestURI",
+        "request.getRequestURL",
+        ".getOriginalFilename(",
+        ".getSubmittedFileName(",
         "request.args",
         "request.form",
         "request.cookies",
@@ -764,6 +791,7 @@ fn classify_sanitizer_cwe_mask(body: &str) -> u32 {
     for tok in [
         "escape_for_html(", "html.escape(", "markupsafe.escape(", "flask.escape(",
         "cgi.escape(", "saxutils.escape(", "Encode.forHtml(", "HtmlUtils.htmlEscape(",
+        "StringEscapeUtils.escapeHtml4(", "StringEscapeUtils.escapeHtml(", "TextUtil.replaceEntities(",
         "encodeForHTML(", "htmlspecialchars(", "DOMPurify.sanitize(", "bleach.clean(",
     ] {
         if body.contains(tok) {
@@ -785,7 +813,7 @@ fn classify_sanitizer_cwe_mask(body: &str) -> u32 {
             mask |= HSAN_CWE_89;
         }
     }
-    for tok in ["escape_filter_chars(", "encodeForLDAP(", "escape_dn_chars("] {
+    for tok in ["escape_filter_chars(", "encodeForLDAP(", "escape_dn_chars(", "escapeLdapFilter("] {
         if body.contains(tok) {
             mask |= HSAN_CWE_90;
         }
@@ -798,6 +826,11 @@ fn classify_sanitizer_cwe_mask(body: &str) -> u32 {
     for tok in ["url_has_allowed_host_and_scheme(", "validate_redirect_target("] {
         if body.contains(tok) {
             mask |= HSAN_CWE_601;
+        }
+    }
+    for tok in ["SimpleEvaluationContext.forReadOnlyDataBinding(", "SimpleEvaluationContext.forPropertyAccessors("] {
+        if body.contains(tok) {
+            mask |= HSAN_CWE_917;
         }
     }
     for tok in ["Integer.parseInt(", "Long.parseLong(", "UUID.fromString(", "uuid.UUID("] {
@@ -868,12 +901,136 @@ fn is_ccpp_helper_path(p_low: &str) -> bool {
         || p_low.ends_with(".cxx")
 }
 
+#[derive(Default)]
+struct ChaAccumulator {
+    // qk ("ClassName.method") -> (total_defs, const_defs, san_defs, common_san_mask, union_pass_mask)
+    class_method_stats: HashMap<String, (usize, usize, usize, u32, u32)>,
+    interface_impls: HashMap<String, Vec<String>>,
+    factory_return_types: HashMap<String, Vec<String>>,
+}
+
+#[cfg(feature = "treesitter")]
+fn extract_class_supertypes_hdr(cls_hdr: &str, cname: &str, out: &mut HashMap<String, Vec<String>>) {
+    if cname.is_empty() {
+        return;
+    }
+    for kw in [" implements ", " extends ", " : "] {
+        if let Some(pos) = cls_hdr.find(kw) {
+            let tail = cls_hdr[pos + kw.len()..].split('{').next().unwrap_or("");
+            let cut = tail.split(" implements ").next().unwrap_or(tail);
+            for raw_t in cut.split(',') {
+                let base = raw_t
+                    .trim()
+                    .split(['<', ' ', '\t', '\r', '\n'])
+                    .next()
+                    .unwrap_or("")
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                if !base.is_empty() && base != cname && base.as_bytes()[0].is_ascii_uppercase() {
+                    let entry = out.entry(base.to_string()).or_default();
+                    if !entry.iter().any(|x| x == cname) && entry.len() < 32 {
+                        entry.push(cname.to_string());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(feature = "treesitter")]
+fn compute_fn_passthrough_mask_ts(fn_node: tree_sitter::Node<'_>, src: &[u8], rets: &[String]) -> u32 {
+    if rets.is_empty() {
+        return 0;
+    }
+    let Some(params_n) = fn_node.child_by_field_name("parameters") else {
+        return 0;
+    };
+    let mut p_masks: HashMap<String, u32> = HashMap::new();
+    let mut eff_idx = 0usize;
+    let mut wp = params_n.walk();
+    for p in params_n.named_children(&mut wp) {
+        if p.kind().contains("comment") {
+            continue;
+        }
+        let pname = extract_param_ident_ts(p, src);
+        if matches!(pname, "self" | "cls" | "this") {
+            continue;
+        }
+        if !pname.is_empty() && eff_idx < 16 {
+            p_masks.insert(pname.to_string(), 1u32 << eff_idx);
+        }
+        eff_idx += 1;
+    }
+    if p_masks.is_empty() {
+        return 0;
+    }
+    let mut stack = vec![fn_node];
+    let mut nodes = Vec::new();
+    while let Some(cur) = stack.pop() {
+        if cur.id() != fn_node.id()
+            && matches!(
+                cur.kind(),
+                "function_definition" | "method_declaration" | "function_declaration" | "method_definition"
+            )
+        {
+            continue;
+        }
+        nodes.push(cur);
+        let mut wc = cur.walk();
+        let children: Vec<_> = cur.children(&mut wc).collect();
+        for ch in children.into_iter().rev() {
+            if stack.len() < 1024 {
+                stack.push(ch);
+            }
+        }
+    }
+    for nd in nodes {
+        if matches!(nd.kind(), "assignment" | "assignment_expression" | "variable_declarator") {
+            let l_opt = nd.child_by_field_name("left").or_else(|| nd.child_by_field_name("name"));
+            let r_opt = nd.child_by_field_name("right").or_else(|| nd.child_by_field_name("value"));
+            if let (Some(ln), Some(rn)) = (l_opt, r_opt) {
+                let lv = slice_bytes(ln, src).trim().trim_start_matches('$');
+                let rv = slice_bytes(rn, src).trim();
+                if !lv.is_empty() && lv.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                    if is_quoted_literal_no_interp(rv) || classify_sanitizer_cwe_mask(rv) == HSAN_ALL {
+                        p_masks.remove(lv);
+                    } else {
+                        let mut m = 0u32;
+                        for tok in rv.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                            if let Some(&pm) = p_masks.get(tok) {
+                                m |= pm;
+                            }
+                        }
+                        if m != 0 {
+                            p_masks.insert(lv.to_string(), m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let mut ret_mask = 0u32;
+    for r in rets {
+        if !is_quoted_literal_no_interp(r) {
+            for tok in r.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+                if let Some(&pm) = p_masks.get(tok) {
+                    ret_mask |= pm;
+                }
+            }
+        }
+    }
+    ret_mask
+}
+
 #[cfg(feature = "treesitter")]
 pub fn build_helper_summaries_ts(helper_files: &[(String, String)]) -> HelperSummaryMap {
     let mut method_stats: HashMap<String, (usize, usize, bool, usize, u32)> = HashMap::new();
     let mut cand_ints: HashMap<String, Option<i64>> = HashMap::new();
     let mut cand_strs: HashMap<String, Option<String>> = HashMap::new();
     let mut sink_wrappers: HashMap<String, Vec<HelperSinkForward>> = HashMap::new();
+    let mut cha = ChaAccumulator::default();
 
     for (path, content) in helper_files {
         if content.is_empty() || content.len() > 1_000_000 {
@@ -937,6 +1094,7 @@ pub fn build_helper_summaries_ts(helper_files: &[(String, String)]) -> HelperSum
                 &mut cand_strs,
                 &mut method_stats,
                 &mut sink_wrappers,
+                &mut cha,
             );
         }
     }
@@ -972,6 +1130,19 @@ pub fn build_helper_summaries_ts(helper_files: &[(String, String)]) -> HelperSum
         }
     }
     out.sink_wrapper_methods = sink_wrappers;
+    for (qk, (c_tot, c_const, c_san, c_san_mask, c_pass_mask)) in cha.class_method_stats {
+        if c_tot > 0 && c_const == c_tot && c_san == 0 && c_pass_mask == 0 {
+            out.class_const_return_methods.insert(qk.clone());
+        }
+        if c_tot > 0 && c_san == c_tot && c_san_mask != 0 {
+            out.class_sanitizer_method_cwes.insert(qk.clone(), c_san_mask);
+        }
+        if c_pass_mask != 0 {
+            out.class_passthrough_param_masks.insert(qk, c_pass_mask);
+        }
+    }
+    out.interface_impls = cha.interface_impls;
+    out.factory_return_types = cha.factory_return_types;
     out
 }
 
@@ -1341,18 +1512,28 @@ fn scan_helper_defs_ts(
     cand_strs: &mut HashMap<String, Option<String>>,
     stats: &mut HashMap<String, (usize, usize, bool, usize, u32)>,
     sink_wrappers: &mut HashMap<String, Vec<HelperSinkForward>>,
+    cha: &mut ChaAccumulator,
 ) {
     let k = n.kind();
-    if matches!(k, "class_declaration" | "class_definition" | "struct_specifier" | "object_declaration") {
+    if matches!(
+        k,
+        "class_declaration"
+            | "class_definition"
+            | "record_declaration"
+            | "struct_specifier"
+            | "object_declaration"
+    ) {
         let cname = n
             .child_by_field_name("name")
             .map(|cn| slice_bytes(cn, src).trim())
             .unwrap_or("");
+        let cls_hdr = slice_bytes(n, src).split('{').next().unwrap_or("");
+        extract_class_supertypes_hdr(cls_hdr, cname, &mut cha.interface_impls);
         let next_cls = if cname.is_empty() { enclosing_cls } else { Some(cname) };
         let mut w = n.walk();
         for ch in n.children(&mut w) {
             scan_helper_defs_ts(
-                ch, src, next_cls, mod_stem, is_dyn, assign_counts, local_ints, local_strs, cand_ints, cand_strs, stats, sink_wrappers,
+                ch, src, next_cls, mod_stem, is_dyn, assign_counts, local_ints, local_strs, cand_ints, cand_strs, stats, sink_wrappers, cha,
             );
         }
         return;
@@ -1522,7 +1703,7 @@ fn scan_helper_defs_ts(
                         }
                     }
                 }
-                let entry = stats.entry(m_name).or_insert((0, 0, false, 0, HSAN_ALL));
+                let entry = stats.entry(m_name.clone()).or_insert((0, 0, false, 0, HSAN_ALL));
                 entry.0 += 1;
                 if all_const {
                     entry.1 += 1;
@@ -1536,13 +1717,51 @@ fn scan_helper_defs_ts(
                 } else {
                     entry.4 = 0;
                 }
+                if let Some(cls) = enclosing_cls {
+                    let qk = format!("{}.{}", cls, m_name);
+                    let pass_m = compute_fn_passthrough_mask_ts(n, src, &rets);
+                    let ce = cha
+                        .class_method_stats
+                        .entry(qk.clone())
+                        .or_insert((0, 0, 0, HSAN_ALL, 0));
+                    ce.0 += 1;
+                    if all_const && !has_san && !has_src {
+                        ce.1 += 1;
+                    }
+                    if has_san {
+                        ce.2 += 1;
+                        ce.3 &= san_mask;
+                    } else {
+                        ce.3 = 0;
+                    }
+                    ce.4 |= pass_m;
+                    for r in &rets {
+                        if let Some(after_new) = r.trim().strip_prefix("new ") {
+                            let r_ty = after_new
+                                .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.')
+                                .next()
+                                .unwrap_or("")
+                                .rsplit('.')
+                                .next()
+                                .unwrap_or("");
+                            if !r_ty.is_empty() && r_ty.as_bytes()[0].is_ascii_uppercase() {
+                                for fk in [qk.clone(), m_name.clone()] {
+                                    let fe = cha.factory_return_types.entry(fk).or_default();
+                                    if !fe.iter().any(|x| x == r_ty) && fe.len() < 16 {
+                                        fe.push(r_ty.to_string());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
     let mut w = n.walk();
     for ch in n.children(&mut w) {
         scan_helper_defs_ts(
-            ch, src, enclosing_cls, mod_stem, is_dyn, assign_counts, local_ints, local_strs, cand_ints, cand_strs, stats, sink_wrappers,
+            ch, src, enclosing_cls, mod_stem, is_dyn, assign_counts, local_ints, local_strs, cand_ints, cand_strs, stats, sink_wrappers, cha,
         );
     }
 }

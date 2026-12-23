@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-ZIPSLIP-EXTRACT
+kind: sast-taint-v1
+title: Java ZipSlip Archive Entry Path Extraction Without Canonical Containment Check (CWE-22)
+category: Path Traversal (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-22
+owasp: A01:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- FileOutputStream
+- FileWriter
+- Files.write
+- Files.newOutputStream
+tainted_arg_indices:
+- 0
+sources:
+- entry.getName
+- zipEntry.getName
+- tarEntry.getName
+- jarEntry.getName
+- archEntry.getName
+- ze.getName
+- je.getName
+- fileHeader.getFileName
+param_sources: false
+sanitizers:
+- FilenameUtils.getName
+remediation: Resolve archive entry paths via `destDir.toPath().resolve(entry.getName()).normalize()` and verify `target.startsWith(destDir.toPath().normalize())`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.io.*;\nimport java.util.zip.*;\npublic class Unzip {\n  public OutputStream extract(File destDir, ZipEntry zipEntry) throws Exception {\n    File out = new File(destDir, zipEntry.getName());\n    return new FileOutputStream(out);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.nio.file.*;\nimport java.util.zip.*;\npublic class UnzipSafe {\n  public Object extract(Path destDir, ZipEntry zipEntry) throws Exception {\n    Path out = destDir.resolve(zipEntry.getName()).normalize();\n    if (!out.startsWith(destDir.normalize())) { throw new SecurityException(\"ZipSlip\"); }\n    return Files.newOutputStream(out);\n  }\n}\n"

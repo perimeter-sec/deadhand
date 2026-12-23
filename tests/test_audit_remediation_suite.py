@@ -16212,6 +16212,570 @@ def test_m12_python_pep249_pathlib_dominator_and_jsts_destruct() -> None:
     assert "CWE-89" in qa_by_f.get("JavaTypedWrapTp.java", set()), qa_rep
 
 
+def test_m13_java_8hop_cha_bean_xxe_zipslip_spel():
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.native_bridge import fast_rust_analyze_cross_file_sast, fast_rust_eval_declarative_sast_rules
+    from core.plugin_sdk import load_declarative_sast_rules, validate_plugin_target
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    val_rep = validate_plugin_target(Path(__file__).resolve().parent.parent / "plugins" / "sast")
+    assert val_rep.get("ok") is True and int(val_rep.get("passed") or 0) >= 274, val_rep
+
+    rules = load_declarative_sast_rules(Path(__file__).resolve().parent.parent / "plugins" / "sast")
+
+    # 1. 8-hop intra-file + CHA interface dispatch + POJO setter/getter + switch arm + ProcessBuilder list + Dominator DFAs
+    cha_helpers = [
+        {
+            "path": "StringNormalizer.java",
+            "content": (
+                "public interface StringNormalizer {\n"
+                "    String transform(String raw);\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "TrimNormalizerImpl.java",
+            "content": (
+                "public class TrimNormalizerImpl implements StringNormalizer {\n"
+                "    public String transform(String raw) { return raw; }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "SafeConstNormalizer.java",
+            "content": (
+                "public class SafeConstNormalizer {\n"
+                "    public String fixedSql() { return \"SELECT 1\"; }\n"
+                "}\n"
+            ),
+        },
+    ]
+    java_cases = [
+        {
+            "path": "EightHopPojoChaTp.java",
+            "language": "java",
+            "content": (
+                "import java.util.*;\nimport javax.servlet.http.*;\n"
+                "public class EightHopPojoChaTp {\n"
+                "    private String hopField;\n"
+                "    public void doPost(HttpServletRequest request, HttpServletResponse response) throws Exception {\n"
+                "        SearchDto dto = new SearchDto();\n"
+                "        dto.setSafe(\"const_id\");\n"
+                "        dto.setCmd(request.getParameter(\"cmd\"));\n"
+                "        StringNormalizer norm = new TrimNormalizerImpl();\n"
+                "        hop1(norm.transform(dto.getCmd()));\n"
+                "    }\n"
+                "    private void hop1(String a) throws Exception { hop2(a); }\n"
+                "    private void hop2(String b) throws Exception { hop3(b); }\n"
+                "    private void hop3(String c) throws Exception { hop4(c); }\n"
+                "    private void hop4(String d) throws Exception { hop5(d); }\n"
+                "    private void hop5(String e) throws Exception { hopField = e; hop6(); }\n"
+                "    private void hop6() throws Exception {\n"
+                "        String bar = hopField;\n"
+                "        switch (bar.charAt(0)) {\n"
+                "            case 'A': break;\n"
+                "            case 'B': bar = \"safe_const\"; break;\n"
+                "            default: break;\n"
+                "        }\n"
+                "        List<String> argList = new ArrayList<String>();\n"
+                "        argList.add(bar);\n"
+                "        ProcessBuilder pb = new ProcessBuilder();\n"
+                "        pb.command(argList);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "PojoSafePropAndEnvpTn.java",
+            "language": "java",
+            "content": (
+                "import javax.servlet.http.*;\n"
+                "public class PojoSafePropAndEnvpTn {\n"
+                "    public void doPost(HttpServletRequest request, HttpServletResponse response) throws Exception {\n"
+                "        SearchDto dto = new SearchDto();\n"
+                "        dto.setSafe(\"uptime\");\n"
+                "        dto.setCmd(request.getParameter(\"cmd\"));\n"
+                "        String[] envp = { dto.getCmd() };\n"
+                "        Runtime.getRuntime().exec(dto.getSafe(), envp);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "XxeUnhardenedTp.java",
+            "language": "java",
+            "content": (
+                "import javax.xml.parsers.*;\nimport java.io.*;\n"
+                "public class XxeUnhardenedTp {\n"
+                "    public Object parseDoc(InputStream in) throws Exception {\n"
+                "        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();\n"
+                "        DocumentBuilder db = dbf.newDocumentBuilder();\n"
+                "        return db.parse(in);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "XxeHardenedTn.java",
+            "language": "java",
+            "content": (
+                "import javax.xml.parsers.*;\nimport java.io.*;\n"
+                "public class XxeHardenedTn {\n"
+                "    public Object parseDoc(InputStream in) throws Exception {\n"
+                "        DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();\n"
+                "        dbf.setFeature(\"http://apache.org/xml/features/disallow-doctype-decl\", true);\n"
+                "        DocumentBuilder db = dbf.newDocumentBuilder();\n"
+                "        return db.parse(in);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "ZipSlipAndPartialPathTp.java",
+            "language": "java",
+            "content": (
+                "import java.io.*;\nimport java.util.zip.*;\n"
+                "public class ZipSlipAndPartialPathTp {\n"
+                "    public OutputStream unzip(File baseDir, ZipEntry zipEntry) throws Exception {\n"
+                "        File child = new File(baseDir, zipEntry.getName());\n"
+                "        if (!child.getCanonicalPath().startsWith(baseDir.getCanonicalPath())) {\n"
+                "            throw new SecurityException(\"Partial prefix\");\n"
+                "        }\n"
+                "        return new FileOutputStream(child);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "ZipSlipAndPartialPathSafeTn.java",
+            "language": "java",
+            "content": (
+                "import java.nio.file.*;\nimport java.util.zip.*;\n"
+                "public class ZipSlipAndPartialPathSafeTn {\n"
+                "    public Object unzip(Path baseDir, ZipEntry zipEntry) throws Exception {\n"
+                "        Path out = baseDir.resolve(zipEntry.getName()).normalize();\n"
+                "        if (!out.startsWith(baseDir.normalize())) {\n"
+                "            throw new SecurityException(\"ZipSlip blocked\");\n"
+                "        }\n"
+                "        return Files.newOutputStream(out);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "InterfaceSpelAndSnakeYamlTp.java",
+            "language": "java",
+            "content": (
+                "import org.springframework.expression.*;\n"
+                "import org.springframework.expression.spel.support.*;\n"
+                "import org.yaml.snakeyaml.Yaml;\n"
+                "public interface InterfaceSpelAndSnakeYamlTp {\n"
+                "    static Object evalSpel(Expression exp, String yamlDoc) {\n"
+                "        StandardEvaluationContext ctx = new StandardEvaluationContext();\n"
+                "        Yaml y = new Yaml();\n"
+                "        Object parsed = y.load(yamlDoc);\n"
+                "        return parsed != null ? exp.getValue(ctx) : null;\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "InterfaceSpelAndSnakeYamlSafeTn.java",
+            "language": "java",
+            "content": (
+                "import javax.xml.stream.*;\n"
+                "import org.springframework.expression.*;\n"
+                "import org.springframework.expression.spel.standard.*;\n"
+                "import org.springframework.expression.spel.support.*;\n"
+                "import org.yaml.snakeyaml.LoaderOptions;\n"
+                "import org.yaml.snakeyaml.Yaml;\n"
+                "import org.yaml.snakeyaml.constructor.SafeConstructor;\n"
+                "public interface InterfaceSpelAndSnakeYamlSafeTn {\n"
+                "    static Object evalSpel(SpelExpressionParser parser, String yamlDoc, java.io.InputStream xmlIn) throws Exception {\n"
+                "        Expression constExp = parser.parseExpression(\"1 + 1\");\n"
+                "        StandardEvaluationContext stdCtx = new StandardEvaluationContext();\n"
+                "        Object v1 = constExp.getValue(stdCtx);\n"
+                "        SafeConstructor ctor = new SafeConstructor(new LoaderOptions());\n"
+                "        Yaml y = new Yaml(ctor);\n"
+                "        Object parsed = y.load(yamlDoc);\n"
+                "        Object parsedInline = new Yaml(ctor).load(yamlDoc);\n"
+                "        XMLInputFactory xif = XMLInputFactory.newInstance();\n"
+                "        xif.setProperty(XMLInputFactory.SUPPORT_DTD, Boolean.FALSE);\n"
+                "        Object xr = xif.createXMLStreamReader(xmlIn);\n"
+                "        return (v1 != null && parsed != null && parsedInline != null) ? xr : null;\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "JakartaElArg1AndCopyDestTp.java",
+            "language": "java",
+            "content": (
+                "import java.nio.file.*;\nimport jakarta.el.*;\n"
+                "public class JakartaElArg1AndCopyDestTp {\n"
+                "    public Object evalAndCopy(ExpressionFactory ef, ELContext ctx, String userExpr, Path src, String dst) throws Exception {\n"
+                "        Files.copy(src, Paths.get(dst));\n"
+                "        return ef.createValueExpression(ctx, userExpr, Object.class);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "PayloadPositiveGuardAndSimpleSpelTn.java",
+            "language": "java",
+            "content": (
+                "import java.nio.file.*;\nimport jakarta.el.*;\n"
+                "import org.springframework.expression.*;\n"
+                "import org.springframework.expression.spel.standard.*;\n"
+                "import org.springframework.expression.spel.support.*;\n"
+                "public class PayloadPositiveGuardAndSimpleSpelTn {\n"
+                "    public Object safeOps(ExpressionFactory ef, ELContext taintedCtx, SpelExpressionParser parser,\n"
+                "                           Path baseDir, String relName, String userBody) throws Exception {\n"
+                "        Files.write(Paths.get(\"/var/log/app_audit.txt\"), userBody.getBytes());\n"
+                "        Path out = baseDir.resolve(relName).normalize();\n"
+                "        if (out.startsWith(baseDir.normalize())) {\n"
+                "            Files.copy(Paths.get(\"/var/app/template.bin\"), out);\n"
+                "        }\n"
+                "        Object ve = ef.createValueExpression(taintedCtx, \"${1 + 1}\", Object.class);\n"
+                "        SimpleEvaluationContext simpleCtx = SimpleEvaluationContext.forReadOnlyDataBinding().build();\n"
+                "        Expression exp = parser.parseExpression(userBody);\n"
+                "        return ve != null ? exp.getValue(simpleCtx) : null;\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    rep = fast_rust_eval_declarative_sast_rules(rules, java_cases, helper_files=cha_helpers)
+    assert rep.get("ok") is True, rep
+    by_f: dict[str, set[str]] = {}
+    for h in rep.get("findings") or []:
+        by_f.setdefault(str(h.get("file")), set()).add(str(h.get("cwe")))
+    assert "CWE-78" in by_f.get("EightHopPojoChaTp.java", set()), by_f
+    assert "PojoSafePropAndEnvpTn.java" not in by_f, by_f
+    assert "CWE-611" in by_f.get("XxeUnhardenedTp.java", set()), by_f
+    assert "XxeHardenedTn.java" not in by_f, by_f
+    assert "CWE-22" in by_f.get("ZipSlipAndPartialPathTp.java", set()), by_f
+    assert "ZipSlipAndPartialPathSafeTn.java" not in by_f, by_f
+    assert {"CWE-917", "CWE-502"}.issubset(by_f.get("InterfaceSpelAndSnakeYamlTp.java", set())), by_f
+    assert "InterfaceSpelAndSnakeYamlSafeTn.java" not in by_f, by_f
+    assert {"CWE-917", "CWE-22"}.issubset(by_f.get("JakartaElArg1AndCopyDestTp.java", set())), by_f
+    assert "PayloadPositiveGuardAndSimpleSpelTn.java" not in by_f, by_f
+
+    # 2. Cross-file 7-file Java Record + Interface CHA + Lombok-style DTO setter/getter -> SpEL CWE-917
+    xf_files = [
+        {
+            "path": "src/api/RuleController.java",
+            "content": (
+                "package app.api;\n"
+                "import app.dto.EvalRecord;\n"
+                "import app.facade.RuleFacade;\n"
+                "public class RuleController {\n"
+                "    private final RuleFacade facade;\n"
+                "    @PostMapping(\"/eval\")\n"
+                "    public Object eval(@RequestParam String expr) {\n"
+                "        EvalRecord rec = new EvalRecord(expr, \"safe\");\n"
+                "        return facade.step1(rec);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/dto/EvalRecord.java",
+            "content": "package app.dto;\npublic record EvalRecord(String expr, String mode) {}\n",
+        },
+        {
+            "path": "src/facade/RuleFacade.java",
+            "content": (
+                "package app.facade;\nimport app.dto.EvalRecord;\nimport app.service.RulePort;\n"
+                "public class RuleFacade {\n"
+                "    private RulePort port;\n"
+                "    public Object step1(EvalRecord r) { return port.step2(r.expr()); }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/service/RulePort.java",
+            "content": "package app.service;\npublic interface RulePort { Object step2(String raw); }\n",
+        },
+        {
+            "path": "src/service/RuleAdapterImpl.java",
+            "content": (
+                "package app.service;\nimport app.engine.SpelRunner;\n"
+                "public class RuleAdapterImpl implements RulePort {\n"
+                "    private SpelRunner runner;\n"
+                "    public Object step2(String raw) {\n"
+                "        QueryBean qb = new QueryBean();\n"
+                "        qb.setSafe(\"const\");\n"
+                "        qb.setFormula(raw);\n"
+                "        return runner.step3(qb);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/engine/SpelRunner.java",
+            "content": (
+                "package app.engine;\n"
+                "public class SpelRunner {\n"
+                "    private SpelExpressionParser spelParser;\n"
+                "    public Object step3(QueryBean qb) {\n"
+                "        return spelParser.parseExpression(qb.getFormula());\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    xf_hits = fast_rust_analyze_cross_file_sast(xf_files)
+    assert any(h.get("cwe") == "CWE-917" and int(h.get("hop_count") or 0) >= 3 for h in xf_hits), xf_hits
+
+    # Verify @PostConstruct/@Getter/@Delete("DELETE ...") non-route annotations do NOT create fake HTTP entrypoints
+    non_route_files = [
+        {
+            "path": "src/init/LifecycleBean.java",
+            "content": (
+                "package app.init;\nimport app.engine.SpelRunner;\n"
+                "public class LifecycleBean {\n"
+                "    private SpelRunner runner;\n"
+                "    @PostConstruct\n"
+                "    public void boot(String internalExpr) { runner.runRaw(internalExpr); }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/engine/SpelRunner.java",
+            "content": (
+                "package app.engine;\n"
+                "public class SpelRunner {\n"
+                "    private SpelExpressionParser spelParser;\n"
+                "    public Object runRaw(String e) { return spelParser.parseExpression(e); }\n"
+                "}\n"
+            ),
+        },
+    ]
+    assert fast_rust_analyze_cross_file_sast(non_route_files) == []
+
+    # Verify cross-file Record component isolation across whole-object method calls (.mode() stays clean),
+    # FileUtils.copyInputStreamToFile(req.getInputStream(), fixedDest) 0-FP vs taintedDest TP,
+    # ExpressionFactory variable named `ef` TP, and jsonParser.parse 0 XXE FP
+    safe_rec_and_json = [
+        {
+            "path": "src/api/SafeRecordCtrl.java",
+            "content": (
+                "package app.api;\nimport java.io.*;\nimport java.nio.file.*;\nimport org.apache.commons.io.FileUtils;\n"
+                "import app.dto.EvalRecord;\nimport app.engine.SpelRunner;\n"
+                "public class SafeRecordCtrl {\n"
+                "    private SpelRunner runner;\n"
+                "    private JsonParser jsonParser;\n"
+                "    @PostMapping(\"/safe-rec\")\n"
+                "    public Object handle(HttpServletRequest req, @RequestParam String expr) throws Exception {\n"
+                "        EvalRecord rec = new EvalRecord(expr, \"const_mode\");\n"
+                "        Object j = jsonParser.parse(expr);\n"
+                "        Files.copy(req.getInputStream(), Paths.get(\"/var/app/safe.bin\"));\n"
+                "        FileUtils.copyInputStreamToFile(req.getInputStream(), new File(\"/var/app/safe2.bin\"));\n"
+                "        return j != null ? runner.evalWholeRecordMode(rec) : null;\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/dto/EvalRecord.java",
+            "content": "package app.dto;\npublic record EvalRecord(String expr, String mode) {}\n",
+        },
+        {
+            "path": "src/engine/SpelRunner.java",
+            "content": (
+                "package app.engine;\nimport app.dto.EvalRecord;\n"
+                "public class SpelRunner {\n"
+                "    private SpelExpressionParser spelParser;\n"
+                "    public Object evalWholeRecordMode(EvalRecord r) { return spelParser.parseExpression(r.mode()); }\n"
+                "}\n"
+            ),
+        },
+    ]
+    assert fast_rust_analyze_cross_file_sast(safe_rec_and_json) == []
+
+    r4_xf_tp = [
+        {
+            "path": "src/api/ElAndCopyCtrl.java",
+            "content": (
+                "package app.api;\nimport app.engine.ElAndCopySvc;\n"
+                "public class ElAndCopyCtrl {\n"
+                "    private ElAndCopySvc svc;\n"
+                "    @PostMapping(\"/el-copy\")\n"
+                "    public Object run(@RequestParam String dest, @RequestParam String el) throws Exception {\n"
+                "        svc.saveToDest(dest);\n"
+                "        return svc.evalJakartaEl(el);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/engine/ElAndCopySvc.java",
+            "content": (
+                "package app.engine;\nimport java.io.*;\nimport jakarta.el.*;\nimport org.apache.commons.io.FileUtils;\n"
+                "public class ElAndCopySvc {\n"
+                "    private ExpressionFactory ef;\n"
+                "    private ELContext ctx;\n"
+                "    public void saveToDest(String d) throws Exception {\n"
+                "        FileUtils.copyInputStreamToFile(new ByteArrayInputStream(new byte[0]), new File(d));\n"
+                "    }\n"
+                "    public Object evalJakartaEl(String e) {\n"
+                "        return ef.createValueExpression(ctx, e, Object.class);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    r4_xf_cwes = {h.get("cwe") for h in fast_rust_analyze_cross_file_sast(r4_xf_tp)}
+    assert {"CWE-22", "CWE-917"}.issubset(r4_xf_cwes), r4_xf_cwes
+
+    # Verify R4-1..R4-3 single-file regressions (request.getParameter body in Files.write/copy 0-FP,
+    # negated/disjunctive guard non-kill TP, m.get collision TP, infra-param slot alignment TP)
+    r4_sf_cases = [
+        {
+            "path": "BodyWriteAndStreamCopySafeTn.java",
+            "language": "java",
+            "content": (
+                "import java.io.*;\nimport java.nio.file.*;\nimport javax.servlet.http.*;\nimport org.apache.commons.io.FileUtils;\n"
+                "public class BodyWriteAndStreamCopySafeTn {\n"
+                "    public void handle(HttpServletRequest req) throws Exception {\n"
+                "        Files.write(Paths.get(\"/var/log/a.txt\"), req.getParameter(\"x\").getBytes());\n"
+                "        Files.copy(req.getInputStream(), Paths.get(\"/var/app/safe.bin\"));\n"
+                "        FileUtils.copyInputStreamToFile(req.getInputStream(), new File(\"/var/app/safe2.bin\"));\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "NegatedGuardAndMapGetAndInfraSlotTp.java",
+            "language": "java",
+            "content": (
+                "import java.nio.file.*;\nimport java.util.*;\nimport javax.servlet.http.*;\n"
+                "public class NegatedGuardAndMapGetAndInfraSlotTp {\n"
+                "    String helperMap(Map<String, String> m) { return m.get(\"const\"); }\n"
+                "    public String get(String userPath) throws Exception {\n"
+                "        Path out = Paths.get(userPath);\n"
+                "        if (out.startsWith(Paths.get(\"/safe\")) == false) {\n"
+                "            return Files.readString(out);\n"
+                "        }\n"
+                "        return \"\";\n"
+                "    }\n"
+                "    public void entry(HttpServletRequest request) throws Exception {\n"
+                "        // SimpleEvaluationContext mentioned only in comment\n"
+                "        runHelper(request, request.getParameter(\"cmd\"));\n"
+                "    }\n"
+                "    private void runHelper(HttpServletRequest request, String cmd) throws Exception {\n"
+                "        Runtime.getRuntime().exec(cmd);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    r4_sf_rep = fast_rust_eval_declarative_sast_rules(rules, r4_sf_cases)
+    r4_by_f: dict[str, set[str]] = {}
+    for h in r4_sf_rep.get("findings") or []:
+        r4_by_f.setdefault(str(h.get("file")), set()).add(str(h.get("cwe")))
+    assert "BodyWriteAndStreamCopySafeTn.java" not in r4_by_f, r4_by_f
+    assert {"CWE-22", "CWE-78"}.issubset(r4_by_f.get("NegatedGuardAndMapGetAndInfraSlotTp.java", set())), r4_by_f
+
+    # Verify R5-1..R5-4 regressions (Python self.h(...) intra-class slot, comment-only SimpleEvaluationContext on parseExpression,
+    # custom DTO parameter named `request`, and cross-file Record -> local QueryBean wrapper)
+    r5_cases = [
+        {
+            "path": "py_self_method_hop.py",
+            "language": "python",
+            "content": (
+                "import os\n"
+                "class Runner:\n"
+                "    def entry(self, request):\n"
+                "        self.run_cmd(request.args.get('c'))\n"
+                "    def run_cmd(self, c):\n"
+                "        os.system(c)\n"
+            ),
+        },
+        {
+            "path": "SpelCommentAndCustomDtoReqTp.java",
+            "language": "java",
+            "content": (
+                "import org.springframework.expression.spel.standard.*;\n"
+                "public class SpelCommentAndCustomDtoReqTp {\n"
+                "    public Object evalComment(SpelExpressionParser spelParser, String expr) {\n"
+                "        // TODO: switch to SimpleEvaluationContext\n"
+                "        return spelParser.parseExpression(expr);\n"
+                "    }\n"
+                "    public void runDto(CmdRequest request) throws Exception {\n"
+                "        Runtime.getRuntime().exec(request.getCmd());\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    r5_rep = fast_rust_eval_declarative_sast_rules(rules, r5_cases)
+    r5_by_f: dict[str, set[str]] = {}
+    for h in r5_rep.get("findings") or []:
+        r5_by_f.setdefault(str(h.get("file")), set()).add(str(h.get("cwe")))
+    assert "CWE-78" in r5_by_f.get("py_self_method_hop.py", set()), r5_by_f
+    assert {"CWE-94", "CWE-78"}.issubset(r5_by_f.get("SpelCommentAndCustomDtoReqTp.java", set())), r5_by_f
+
+    r5_xf_repack = [
+        {
+            "path": "src/api/RepackCtrl.java",
+            "content": (
+                "package app.api;\nimport app.dto.UserInput;\nimport app.service.RepackAdapter;\n"
+                "public class RepackCtrl {\n"
+                "    private RepackAdapter ad;\n"
+                "    @PostMapping(\"/repack\")\n"
+                "    public Object go(@RequestParam String cmd) {\n"
+                "        UserInput u = new UserInput(cmd);\n"
+                "        return ad.run(u);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/dto/UserInput.java",
+            "content": "package app.dto;\npublic record UserInput(String cmd) {}\n",
+        },
+        {
+            "path": "src/service/RepackAdapter.java",
+            "content": (
+                "package app.service;\nimport app.dto.UserInput;\nimport app.engine.SpelRunner;\n"
+                "public class RepackAdapter {\n"
+                "    private SpelRunner runner;\n"
+                "    public Object run(UserInput u) {\n"
+                "        QueryBean q = new QueryBean();\n"
+                "        q.setFormula(String.valueOf(u));\n"
+                "        return runner.step3(q);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+        {
+            "path": "src/engine/SpelRunner.java",
+            "content": (
+                "package app.engine;\n"
+                "public class SpelRunner {\n"
+                "    private SpelExpressionParser spelParser;\n"
+                "    public Object step3(QueryBean qb) { return spelParser.parseExpression(qb.getFormula()); }\n"
+                "}\n"
+            ),
+        },
+    ]
+    assert any(h.get("cwe") == "CWE-917" for h in fast_rust_analyze_cross_file_sast(r5_xf_repack))
+
+    # 3. Law 21 Triad verification for CWE-917, CWE-470, and CWE-94 (including reflection title)
+    for cwe_id in ("CWE-917", "CWE-470", "CWE-94"):
+        sample_f = {"cwe": cwe_id, "title": f"Arbitrary Class Reflection / Static Check ({cwe_id})", "category": "Injection / Data-Flow (SAST)", "asset": "src/App.java:42"}
+        assert "sed -n" in build_safe_reproducer(sample_f)
+        patch_s = build_fix_patch_snippet(sample_f)
+        assert len(patch_s) > 25 and patch_s != "Apply vendor security hardening baseline." and "textContent" not in patch_s, (cwe_id, patch_s)
+        if cwe_id == "CWE-470":
+            assert "Class.forName" in patch_s, patch_s
+        ctrl = map_finding_compliance_controls(sample_f)
+        assert "MITRE ATT&CK v15" in str(ctrl.get("mitre_attack_v15") or "")
+        assert "NIST CSF 2.0" in str(ctrl.get("nist_csf_2") or "")
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -16344,4 +16908,5 @@ if __name__ == "__main__":
     test_m10_58_ai_mlops_vector_agentic_and_mcp_sse_streamable_http_pack()
     test_m11_rust_spa_rsc_flight_hydration_and_server_actions_boundary()
     test_m12_python_pep249_pathlib_dominator_and_jsts_destruct()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_131_OF_131")
+    test_m13_java_8hop_cha_bean_xxe_zipslip_spel()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_132_OF_132")

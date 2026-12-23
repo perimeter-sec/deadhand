@@ -948,7 +948,11 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "grpc.NewServer(grpc.UnaryInterceptor(requireAuthAndTenantInterceptor))\n"
             "// Remove reflection.Register(grpcServer) outside local development environments"
         )
-    if cwe == "CWE-79" or "xss" in title or "reflection" in title:
+    if (
+        cwe == "CWE-79"
+        or "xss" in title
+        or ("reflection" in title and cwe not in ("CWE-94", "CWE-95", "CWE-470", "CWE-917") and "unsafe reflection" not in title and "class.forname" not in title)
+    ):
         return (
             "/* Contextual Output Encoding + CSP */\n"
             "element.textContent = untrustedInput;\n"
@@ -1119,10 +1123,17 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Reject Dynamic Regex / Unsanitized Object Merge Keys / CRLF Header Characters:\n"
             "re.escape(untrusted_pattern)  # JS merge: block '__proto__', 'constructor', 'prototype'"
         )
-    if cwe == "CWE-1336" or "template expression" in title or "ssti" in title:
+    if cwe in ("CWE-917", "CWE-1336") or "template expression" in title or "ssti" in title or "spel" in title or "ognl" in title:
         return (
-            "# Pass Untrusted Input as Bound Template Context, Never Template Source:\n"
-            "render_template('profile.html', display_name=untrusted_input)"
+            "# Pass Untrusted Input as Bound Context (SimpleEvaluationContext), Never Expression/Template Source:\n"
+            "EvaluationContext ctx = SimpleEvaluationContext.forReadOnlyDataBinding().build();\n"
+            "# Flask/Jinja2: render_template('profile.html', display_name=untrusted_input)"
+        )
+    if cwe == "CWE-470" or "class.forname" in title or "unsafe reflection" in title:
+        return (
+            "// Restrict Dynamic Class Loading Strictly to an Explicit Allowlist (CWE-470):\n"
+            "if (!ALLOWED_PLUGIN_CLASSES.contains(className)) { throw new SecurityException(\"Blocked class\"); }\n"
+            "Class<?> cls = Class.forName(className, false, Thread.currentThread().getContextClassLoader());"
         )
     if cwe == "CWE-918" or "outbound egress posture" in cat or "ssrf" in title or "request forgery" in title:
         return (
@@ -1200,6 +1211,13 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
         return (
             "# Verify JWT with Strict Algorithm Allowlist, Trusted JWKS & Mandatory Expiration:\n"
             "jwt.decode(token, public_key, algorithms=['RS256', 'EdDSA'], options={'require': ['exp', 'iss', 'sub']})"
+        )
+    if cwe in ("CWE-94", "CWE-95") or any(k in title for k in ("code injection", "groovy", "mvel", "scriptengine", "stringsubstitutor", "jdbc", "jmx")):
+        return (
+            "// Eliminate dynamic code/script evaluation & untrusted JDBC/JMX URL parameters:\n"
+            "// 1. Disable script/DNS/URL interpolators: new StringSubstitutor(safeMap) (never createInterpolator()).\n"
+            "// 2. Replace GroovyShell/MVEL/ScriptEngine.eval(userCode) with an allowlisted strategy Map.\n"
+            "// 3. Construct JDBC URLs from static config properties and reject `;`, `autoDeserialize`, `init=`, `socketFactory`."
         )
     if cwe in ("CWE-306", "CWE-287") or "unauthenticated" in title or "oidc" in title:
         return (

@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-XXE-UNHARDENED-PARSE
+kind: sast-taint-v1
+title: Java XML Parser Invoked Without Disabling External DTD / Entity Resolution (CWE-611)
+category: XML External Entity (SAST)
+severity: High
+cvss: 8.6
+cwe: CWE-611
+owasp: A05:2021
+qod: 95
+languages:
+- java
+mode: call-ast
+callees:
+- .parse
+- .read
+- .build
+- .createXMLStreamReader
+- .createXMLEventReader
+- .transform
+arg_must_contain_any:
+- JAVA_XXE_UNHARDENED_ACTIVE
+remediation: Enable `http://apache.org/xml/features/disallow-doctype-decl` = `true` on `DocumentBuilderFactory`/`SAXParserFactory` or `XMLInputFactory.SUPPORT_DTD` = `false` before parsing XML.
+test_cases:
+  true_positive:
+    language: java
+    code: "import javax.xml.parsers.*;\nimport java.io.*;\npublic class XmlLoader {\n  public Object load(InputStream in) throws Exception {\n    DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();\n    DocumentBuilder db = dbf.newDocumentBuilder();\n    return db.parse(in);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import javax.xml.parsers.*;\nimport java.io.*;\npublic class XmlLoaderSafe {\n  public Object load(InputStream in) throws Exception {\n    DocumentBuilderFactory dbf = DocumentBuilderFactory.newInstance();\n    dbf.setFeature(\"http://apache.org/xml/features/disallow-doctype-decl\", true);\n    DocumentBuilder db = dbf.newDocumentBuilder();\n    return db.parse(in);\n  }\n}\n"

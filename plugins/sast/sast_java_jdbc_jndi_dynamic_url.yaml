@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-JDBC-JMX-URL-INJECTION
+kind: sast-taint-v1
+title: Java JDBC / JMX / Broker Connection URL Constructed From Untrusted Input (CWE-94)
+category: Injection / Data-Flow (SAST)
+severity: Critical
+cvss: 9.4
+cwe: CWE-94
+owasp: A03:2021
+qod: 94
+languages:
+- java
+mode: taint
+callees:
+- DriverManager.getConnection
+- .setJdbcUrl
+- .setBrokerURL
+- JMXServiceURL
+- JMXConnectorFactory.connect
+param_sources: true
+sanitizers:
+- ConnectionUrlValidator
+- validateJdbcUrl
+tainted_arg_indices:
+- 0
+remediation: Enforce strict JDBC/JMX scheme and driver property allowlists, stripping `autoDeserialize`, `allowLoadLocalInfile`, `INIT`, and `socketFactory` parameters.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.sql.*;\npublic class DbPool {\n  public Connection connect(String jdbcUrl) throws Exception {\n    return DriverManager.getConnection(jdbcUrl);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.sql.*;\npublic class DbPoolSafe {\n  public Connection connect() throws Exception {\n    return DriverManager.getConnection(\"jdbc:postgresql://127.0.0.1:5432/app\");\n  }\n}\n"

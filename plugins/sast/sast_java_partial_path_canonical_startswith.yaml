@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-PARTIAL-PATH-CANONICAL-STARTSWITH
+kind: sast-taint-v1
+title: Java Partial Path Traversal via Unterminated getCanonicalPath().startsWith Check (CWE-22)
+category: Path Traversal (SAST)
+severity: High
+cvss: 8.1
+cwe: CWE-22
+owasp: A01:2021
+qod: 94
+languages:
+- java
+mode: call-ast
+callees:
+- .startsWith
+arg_must_contain_any:
+- JAVA_PARTIAL_PATH_TRAVERSAL_ACTIVE
+remediation: Compare normalized `java.nio.file.Path` objects (`childPath.normalize().startsWith(basePath.normalize())`) or append `File.separator` to the canonical base directory before `startsWith`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.io.File;\npublic class GuardBug {\n  public boolean allow(File baseDir, File child) throws Exception {\n    return child.getCanonicalPath().startsWith(baseDir.getCanonicalPath());\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.io.File;\npublic class GuardSafe {\n  public boolean allow(File baseDir, File child) throws Exception {\n    String base = baseDir.getCanonicalPath() + File.separator;\n    return child.getCanonicalPath().startsWith(base);\n  }\n}\n"

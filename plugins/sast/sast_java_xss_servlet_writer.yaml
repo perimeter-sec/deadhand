@@ -30,8 +30,11 @@ sources:
 param_sources: false
 sanitizers:
 - Encode.forHtml
+- encodeForHTML
 - HtmlUtils.htmlEscape
 - StringEscapeUtils.escapeHtml4
+- StringEscapeUtils.escapeHtml
+- TextUtil.replaceEntities
 remediation: 'Encode untrusted strings with OWASP Java Encoder (`Encode.forHtml(input)`) and enforce `Content-Type: text/html; charset=UTF-8` with CSP.'
 test_cases:
   true_positive:

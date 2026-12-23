@@ -590,7 +590,7 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 PR.PS-01 (Secure Default Configuration Baseline)"
         soc2 = "SOC 2 CC6.1 & CC7.1 (Fail-Closed Access & Configuration Integrity)"
         mitre = "MITRE ATT&CK v15 T1552.001 / T1078.001 (Fallback Secrets & Default Initialization)"
-    elif cwe in ("CWE-79", "CWE-89", "CWE-78", "CWE-77", "CWE-74", "CWE-73", "CWE-90", "CWE-94", "CWE-95", "CWE-98", "CWE-113", "CWE-119", "CWE-120", "CWE-125", "CWE-134", "CWE-242", "CWE-676", "CWE-1336", "CWE-502", "CWE-601", "CWE-611", "CWE-643", "CWE-22", "CWE-362", "CWE-915", "CWE-943", "CWE-770", "CWE-1321", "CWE-1333") or "injection" in cat or "xss" in cat or "redirect" in cat or "prompt" in cat or "memory safety" in cat:
+    elif cwe in ("CWE-79", "CWE-89", "CWE-78", "CWE-77", "CWE-74", "CWE-73", "CWE-90", "CWE-94", "CWE-95", "CWE-98", "CWE-113", "CWE-119", "CWE-120", "CWE-125", "CWE-134", "CWE-242", "CWE-470", "CWE-676", "CWE-917", "CWE-1336", "CWE-502", "CWE-601", "CWE-611", "CWE-643", "CWE-22", "CWE-362", "CWE-915", "CWE-943", "CWE-770", "CWE-1321", "CWE-1333") or "injection" in cat or "xss" in cat or "redirect" in cat or "prompt" in cat or "memory safety" in cat:
         api_ctrl = "API3:2023 - Broken Object Property Level Authorization" if cwe == "CWE-915" else ("API4:2023 - Unrestricted Resource Consumption" if cwe == "CWE-770" else "API8:2023 - Security Misconfiguration / Input Validation")
         pci = "PCI-DSS v4.0 Req 6.2.4 (Injection, Concurrency & Schema Integrity)"
         iso = "ISO/IEC 27001:2022 A.8.28 (Secure Coding)"

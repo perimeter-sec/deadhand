@@ -543,6 +543,27 @@ fn detect_strict_single_quoted_literal_guard(c: &str) -> Option<String> {
     }
 }
 
+fn push_guard_with_origin_chain(
+    out: &mut Vec<(String, &'static str)>,
+    var0: String,
+    kind0: &'static str,
+    recent_err_origins: &HashMap<String, String>,
+) {
+    let mut cur = var0;
+    for _ in 0..6 {
+        if !cur.starts_with("__") && !out.iter().any(|x| x.0 == cur && x.1 == kind0) {
+            out.push((cur.clone(), kind0));
+        }
+        if let Some(next) = recent_err_origins.get(&cur) {
+            if next != &cur && !next.starts_with("__") {
+                cur = next.clone();
+                continue;
+            }
+        }
+        break;
+    }
+}
+
 fn extract_guard_vars_from_condition(
     cond: &str,
     lang: SourceLang,
@@ -556,24 +577,25 @@ fn extract_guard_vars_from_condition(
     // De Morgan disjunction on early-exit (`if BAD_1 or BAD_2: return` -> `!BAD_1 && !BAD_2` post-guard)
     if !c.contains("&&") && !c.contains(" and ") {
         if let Some(lit_v) = detect_strict_single_quoted_literal_guard(c) {
-            out.push((lit_v, "strict_single_quoted_literal_guard"));
+            push_guard_with_origin_chain(
+                &mut out,
+                lit_v,
+                "strict_single_quoted_literal_guard",
+                recent_err_origins,
+            );
         }
         if c.contains(" || ") {
             for part in c.split(" || ") {
-                if let Some(hit) = extract_single_guard_clause(part, lang, recent_err_origins) {
-                    if !out.contains(&hit) {
-                        out.push(hit);
-                    }
+                if let Some((v, k)) = extract_single_guard_clause(part, lang, recent_err_origins) {
+                    push_guard_with_origin_chain(&mut out, v, k, recent_err_origins);
                 }
             }
             return out;
         }
         if c.contains(" or ") {
             for part in c.split(" or ") {
-                if let Some(hit) = extract_single_guard_clause(part, lang, recent_err_origins) {
-                    if !out.contains(&hit) {
-                        out.push(hit);
-                    }
+                if let Some((v, k)) = extract_single_guard_clause(part, lang, recent_err_origins) {
+                    push_guard_with_origin_chain(&mut out, v, k, recent_err_origins);
                 }
             }
             return out;
@@ -582,14 +604,59 @@ fn extract_guard_vars_from_condition(
     if c.contains("||") || c.contains(" or ") {
         return out;
     }
-    if let Some(hit) = extract_single_guard_clause(c, lang, recent_err_origins) {
-        out.push(hit);
+    if let Some((v, k)) = extract_single_guard_clause(c, lang, recent_err_origins) {
+        push_guard_with_origin_chain(&mut out, v, k, recent_err_origins);
     }
     out
 }
 
+fn strip_java_path_chain(raw: &str) -> (&str, bool) {
+    let mut s = raw.trim();
+    let mut saw_to_path = false;
+    let mut saw_canon_str = false;
+    loop {
+        if let Some(r) = s.strip_suffix(".normalize()") {
+            s = r.trim();
+            saw_to_path = true;
+        } else if let Some(r) = s.strip_suffix(".toPath()") {
+            s = r.trim();
+            saw_to_path = true;
+        } else if let Some(r) = s.strip_suffix(".toAbsolutePath()") {
+            s = r.trim();
+        } else if let Some(r) = s.strip_suffix(".getCanonicalFile()") {
+            s = r.trim();
+        } else if let Some(r) = s.strip_suffix(".getCanonicalPath()") {
+            s = r.trim();
+            if !saw_to_path {
+                saw_canon_str = true;
+            }
+        } else if let Some(r) = s.strip_suffix(".toFile()") {
+            s = r.trim();
+        } else if let Some(r) = s.strip_suffix(".toString()") {
+            s = r.trim();
+        } else if let Some(r) = s.strip_suffix(".resolve()") {
+            s = r.trim();
+        } else if let Some(r) = s.strip_suffix(".absolute()") {
+            s = r.trim();
+        } else {
+            break;
+        }
+    }
+    (s, saw_canon_str && !saw_to_path)
+}
+
 fn resolve_derived_guard_origin(cand: String, recent_err_origins: &HashMap<String, String>) -> String {
-    recent_err_origins.get(&cand).cloned().unwrap_or(cand)
+    let mut cur = cand;
+    for _ in 0..4 {
+        if let Some(next) = recent_err_origins.get(&cur) {
+            if next != &cur {
+                cur = next.clone();
+                continue;
+            }
+        }
+        break;
+    }
+    cur
 }
 
 fn extract_single_guard_clause(
@@ -724,10 +791,39 @@ fn extract_single_guard_clause(
             }
         }
     }
-    // JS/Java `if (!p.startsWith(base)) return`
+    // JS/Java `if (!p.startsWith(base)) return` and chained NIO/canonical `startsWith`
     if let Some(bang_rest) = c.strip_prefix('!') {
         if let Some(mp) = bang_rest.find(".startsWith(") {
-            let recv = clean_var_ident(bang_rest[..mp].trim());
+            let arg_part = bang_rest[mp + 12..].trim_end_matches(')').trim();
+            let (base_recv, raw_canon_str) = strip_java_path_chain(&bang_rest[..mp]);
+            let is_unterm_var =
+                recent_err_origins.contains_key(&format!("__unterm_canon__:{arg_part}"));
+            let partial_vuln = raw_canon_str
+                && ((arg_part.ends_with(".getCanonicalPath()")
+                    && !arg_part.contains("File.separator")
+                    && !arg_part.contains("+ \"/\""))
+                    || is_unterm_var);
+            if !partial_vuln {
+                let recv = clean_var_ident(base_recv);
+                if !recv.is_empty() && recv.bytes().all(|b| is_ident_byte(b, true)) {
+                    return Some((recv, "path_containment_guard"));
+                }
+            }
+        }
+        if let Some(ap) = bang_rest.find(".class.isAssignableFrom(") {
+            let after = &bang_rest[ap + 24..];
+            if let Some(rp) = after.find(')') {
+                let arg = clean_var_ident(&after[..rp]);
+                if !arg.is_empty() && arg.bytes().all(|b| is_ident_byte(b, true)) {
+                    return Some((arg, "type_assignable_guard"));
+                }
+            }
+        }
+    }
+    // Java `if (entryName.contains("..")) throw` / `if (name.indexOf("..") != -1) throw`
+    for dot_pat in [".contains(\"..\")", ".indexOf(\"..\") != -1", ".indexOf(\"..\") >= 0", ".indexOf(\"..\") > -1"] {
+        if let Some(dp) = c.find(dot_pat) {
+            let recv = clean_var_ident(c[..dp].trim());
             if !recv.is_empty() && recv.bytes().all(|b| is_ident_byte(b, true)) {
                 return Some((recv, "path_containment_guard"));
             }
@@ -812,53 +908,212 @@ fn extract_single_guard_clause(
     None
 }
 
-fn extract_positive_guard_var_from_condition(cond: &str) -> Option<(String, &'static str)> {
-    let c = strip_outer_balanced_parens(cond);
-    if c.is_empty() || c.starts_with('!') || c.starts_with("not ") || c.contains("||") {
+fn split_top_level_and_conjuncts(cond: &str) -> Option<Vec<&str>> {
+    let bytes = cond.as_bytes();
+    let mut parts = Vec::new();
+    let mut dp = 0i32;
+    let mut db = 0i32;
+    let mut dc = 0i32;
+    let mut in_q = 0u8;
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_q != 0 {
+            if b == b'\\' {
+                i = (i + 2).min(bytes.len());
+                continue;
+            }
+            if b == in_q {
+                in_q = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'"' | b'\'' | b'`') {
+            in_q = b;
+            i += 1;
+            continue;
+        }
+        match b {
+            b'(' => dp += 1,
+            b')' => dp = (dp - 1).max(0),
+            b'[' => db += 1,
+            b']' => db = (db - 1).max(0),
+            b'{' => dc += 1,
+            b'}' => dc = (dc - 1).max(0),
+            b'|' if dp == 0 && db == 0 && dc == 0 && bytes.get(i + 1) == Some(&b'|') => {
+                return None;
+            }
+            b'&' if dp == 0 && db == 0 && dc == 0 && bytes.get(i + 1) == Some(&b'&') => {
+                if let Some(seg) = cond.get(start..i) {
+                    parts.push(seg.trim());
+                }
+                i += 2;
+                start = i;
+                continue;
+            }
+            _ => {
+                if dp == 0 && db == 0 && dc == 0 {
+                    if bytes[i..].starts_with(b" or ") || bytes[i..].starts_with(b"\tor ") {
+                        return None;
+                    }
+                    if bytes[i..].starts_with(b" and ") || bytes[i..].starts_with(b"\tand ") {
+                        if let Some(seg) = cond.get(start..i) {
+                            parts.push(seg.trim());
+                        }
+                        i += 5;
+                        start = i;
+                        continue;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if let Some(seg) = cond.get(start..) {
+        let t = seg.trim();
+        if !t.is_empty() {
+            parts.push(t);
+        }
+    }
+    Some(parts)
+}
+
+fn normalize_positive_bool_conjunct(raw: &str) -> Option<&str> {
+    let mut c = strip_outer_balanced_parens(raw);
+    if c.is_empty() || c.starts_with('!') || c.starts_with("not ") || c.contains("||") || c.contains(" or ") {
         return None;
     }
-    if let Some(tp) = c.find(".test(") {
-        let pat_slice = &c[..tp];
-        if pat_slice.contains('^') && pat_slice.contains('$') {
-            let after = &c[tp + 6..];
+    for neg_sfx in [
+        "==false", "== false", "==False", "== False", "==Boolean.FALSE", "== Boolean.FALSE",
+        "!=true", "!= true", "!=True", "!= True", "!=Boolean.TRUE", "!= Boolean.TRUE",
+        "is False", "==0", "== 0",
+    ] {
+        if c.ends_with(neg_sfx) {
+            return None;
+        }
+    }
+    for pos_sfx in [
+        "==true", "== true", "==True", "== True", "==Boolean.TRUE", "== Boolean.TRUE",
+        "!=false", "!= false", "!=False", "!= False", "!=Boolean.FALSE", "!= Boolean.FALSE",
+        "is True",
+    ] {
+        if let Some(stripped) = c.strip_suffix(pos_sfx) {
+            c = strip_outer_balanced_parens(stripped.trim());
+        }
+    }
+    if c.is_empty() || c.starts_with('!') || c.starts_with("not ") {
+        return None;
+    }
+    Some(c)
+}
+
+fn extract_positive_guard_var_from_condition(
+    cond: &str,
+    recent_err_origins: &HashMap<String, String>,
+) -> Vec<(String, &'static str)> {
+    let outer = strip_outer_balanced_parens(cond);
+    let mut out = Vec::new();
+    let Some(conjuncts) = split_top_level_and_conjuncts(outer) else {
+        return out;
+    };
+    for raw_conj in conjuncts {
+        let Some(c) = normalize_positive_bool_conjunct(raw_conj) else {
+            continue;
+        };
+        if let Some(tp) = c.find(".test(") {
+            let pat_slice = &c[..tp];
+            if pat_slice.contains('^') && pat_slice.contains('$') {
+                let after = &c[tp + 6..];
+                if let Some(rp) = after.find(')') {
+                    let arg = clean_var_ident(&after[..rp]);
+                    if !arg.is_empty() && arg.bytes().all(|b| is_ident_byte(b, true)) {
+                        push_guard_with_origin_chain(
+                            &mut out,
+                            arg,
+                            "positive_regex_else_exit_guard",
+                            recent_err_origins,
+                        );
+                        continue;
+                    }
+                }
+            }
+        }
+        let mut matched_sfx = false;
+        for (sfx, kind) in [(".isdigit()", "positive_numeric_else_exit_guard"), (".isalnum()", "positive_alnum_else_exit_guard")] {
+            if let Some(v_raw) = c.strip_suffix(sfx) {
+                let v = clean_var_ident(v_raw);
+                if !v.is_empty() && v.bytes().all(|b| is_ident_byte(b, false)) {
+                    push_guard_with_origin_chain(&mut out, v, kind, recent_err_origins);
+                    matched_sfx = true;
+                    break;
+                }
+            }
+        }
+        if matched_sfx {
+            continue;
+        }
+        if let Some(ap) = c.find(".class.isAssignableFrom(") {
+            let after = &c[ap + 24..];
             if let Some(rp) = after.find(')') {
                 let arg = clean_var_ident(&after[..rp]);
                 if !arg.is_empty() && arg.bytes().all(|b| is_ident_byte(b, true)) {
-                    return Some((arg, "positive_regex_else_exit_guard"));
+                    push_guard_with_origin_chain(
+                        &mut out,
+                        arg,
+                        "type_assignable_guard",
+                        recent_err_origins,
+                    );
+                    continue;
+                }
+            }
+        }
+        let mut matched_path = false;
+        for p_meth in [".startswith(", ".is_relative_to(", ".startsWith("] {
+            if let Some(mp) = c.find(p_meth) {
+                let arg_part = c[mp + p_meth.len()..].trim_end_matches(')').trim();
+                let (base_recv, raw_canon_str) = strip_java_path_chain(&c[..mp]);
+                let is_unterm_var =
+                    recent_err_origins.contains_key(&format!("__unterm_canon__:{arg_part}"));
+                let partial_vuln = raw_canon_str
+                    && ((arg_part.ends_with(".getCanonicalPath()")
+                        && !arg_part.contains("File.separator")
+                        && !arg_part.contains("+ \"/\""))
+                        || is_unterm_var);
+                if !partial_vuln {
+                    let recv = clean_var_ident(base_recv);
+                    if !recv.is_empty() && recv.bytes().all(|b| is_ident_byte(b, true)) {
+                        push_guard_with_origin_chain(
+                            &mut out,
+                            recv,
+                            "path_containment_guard",
+                            recent_err_origins,
+                        );
+                        matched_path = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if matched_path {
+            continue;
+        }
+        if let Some(in_pos) = c.find(" in ") {
+            if !c.contains(" not in ") {
+                let lhs = clean_var_ident(&c[..in_pos]);
+                if !lhs.is_empty() && lhs.bytes().all(|b| is_ident_byte(b, false)) {
+                    push_guard_with_origin_chain(
+                        &mut out,
+                        lhs,
+                        "positive_allowlist_else_exit_guard",
+                        recent_err_origins,
+                    );
                 }
             }
         }
     }
-    for (sfx, kind) in [(".isdigit()", "positive_numeric_else_exit_guard"), (".isalnum()", "positive_alnum_else_exit_guard")] {
-        if let Some(v_raw) = c.strip_suffix(sfx) {
-            let v = clean_var_ident(v_raw);
-            if !v.is_empty() && v.bytes().all(|b| is_ident_byte(b, false)) {
-                return Some((v, kind));
-            }
-        }
-    }
-    for p_meth in [".startswith(", ".is_relative_to(", ".startsWith("] {
-        if let Some(mp) = c.find(p_meth) {
-            let recv = clean_var_ident(
-                c[..mp]
-                    .trim()
-                    .trim_end_matches(".resolve()")
-                    .trim_end_matches(".absolute()"),
-            );
-            if !recv.is_empty() && recv.bytes().all(|b| is_ident_byte(b, true)) {
-                return Some((recv, "path_containment_guard"));
-            }
-        }
-    }
-    if let Some(in_pos) = c.find(" in ") {
-        if !c.contains(" not in ") {
-            let lhs = clean_var_ident(&c[..in_pos]);
-            if !lhs.is_empty() && lhs.bytes().all(|b| is_ident_byte(b, false)) {
-                return Some((lhs, "positive_allowlist_else_exit_guard"));
-            }
-        }
-    }
-    None
+    out
 }
 
 #[cfg(feature = "treesitter")]
@@ -925,6 +1180,7 @@ mod ts_compiler {
                 | "anonymous_method_expression"
                 | "local_function_statement"
                 | "constructor_declaration"
+                | "compact_constructor_declaration"
         )
     }
 
@@ -1511,18 +1767,25 @@ mod ts_compiler {
                         branch_outcomes.push((env_fall, CfgTerminator::Fallthrough, false));
                     }
 
+                    let container_end_line = node_end_line(container);
+                    let dom_scope_end = if in_branch_depth == 0 {
+                        fn_end_line
+                    } else {
+                        container_end_line.min(fn_end_line)
+                    };
                     let push_scoped_guard_kill = |dom_kills: &mut Vec<CfgDominatorGuardKill>,
                                                   g_var: String,
                                                   g_kind: &'static str,
                                                   exit_term: &CfgTerminator,
                                                   try_bounds: Option<(usize, usize, bool)>| {
                         if let Some((try_body_end, try_stmt_end, catches_exit)) = try_bounds {
-                            if e_line + 1 <= try_body_end {
+                            let inner_end = try_body_end.min(dom_scope_end);
+                            if e_line + 1 <= inner_end {
                                 dom_kills.push(CfgDominatorGuardKill {
                                     var_name: g_var.clone(),
                                     guard_line: s_line,
                                     effective_from_line: e_line + 1,
-                                    scope_end_line: try_body_end,
+                                    scope_end_line: inner_end,
                                     guard_kind: g_kind,
                                 });
                             }
@@ -1531,27 +1794,48 @@ mod ts_compiler {
                                 CfgTerminator::Return | CfgTerminator::ProcessExit => true,
                                 _ => false,
                             };
-                            if dominates_post_try && try_stmt_end + 1 <= fn_end_line {
+                            if dominates_post_try && try_stmt_end + 1 <= dom_scope_end {
                                 dom_kills.push(CfgDominatorGuardKill {
                                     var_name: g_var,
                                     guard_line: s_line,
                                     effective_from_line: try_stmt_end + 1,
-                                    scope_end_line: fn_end_line,
+                                    scope_end_line: dom_scope_end,
                                     guard_kind: g_kind,
                                 });
                             }
-                        } else if e_line + 1 <= fn_end_line {
+                        } else if e_line + 1 <= dom_scope_end {
                             dom_kills.push(CfgDominatorGuardKill {
                                 var_name: g_var,
                                 guard_line: s_line,
                                 effective_from_line: e_line + 1,
-                                scope_end_line: fn_end_line,
+                                scope_end_line: dom_scope_end,
                                 guard_kind: g_kind,
                             });
                         }
                     };
 
-                    if in_branch_depth == 0 && then_exits && !has_any_alt {
+                    let pos_guards =
+                        extract_positive_guard_var_from_condition(&cond_txt, &self.recent_err_origins);
+                    if !pos_guards.is_empty() {
+                        if let Some(cons_n) = cons_opt {
+                            let c_s = node_start_line(cons_n);
+                            let c_e = node_end_line(cons_n);
+                            for (g_var, g_kind) in &pos_guards {
+                                if c_s <= c_e {
+                                    self.dominator_kills.push(CfgDominatorGuardKill {
+                                        var_name: g_var.clone(),
+                                        guard_line: s_line,
+                                        effective_from_line: c_s,
+                                        scope_end_line: c_e,
+                                        guard_kind: g_kind,
+                                    });
+                                }
+                                branch_outcomes[0].0.tainted.insert(g_var.clone(), false);
+                            }
+                        }
+                    }
+
+                    if then_exits && !has_any_alt {
                         for (g_var, g_kind) in
                             extract_guard_vars_from_condition(&cond_txt, self.lang, &self.recent_err_origins)
                         {
@@ -1566,14 +1850,13 @@ mod ts_compiler {
                                 last_env.tainted.insert(g_var, false);
                             }
                         }
-                    } else if in_branch_depth == 0
-                        && alt_clauses.len() == 1
+                    } else if alt_clauses.len() == 1
                         && has_true_else
                         && branch_outcomes.get(1).is_some_and(|(_, _, ex)| *ex)
                         && !then_exits
                     {
                         let else_t = branch_outcomes[1].1.clone();
-                        if let Some((g_var, g_kind)) = extract_positive_guard_var_from_condition(&cond_txt) {
+                        for (g_var, g_kind) in pos_guards {
                             push_scoped_guard_kill(
                                 &mut self.dominator_kills,
                                 g_var.clone(),
@@ -1772,6 +2055,59 @@ mod ts_compiler {
                     continue;
                 }
 
+                if matches!(sk, "switch_statement" | "switch_expression" | "match_statement") {
+                    self.extract_stmt_assigns_and_calls(stmt, env, &mut cur_defs, fn_end_line, in_branch_depth + 1, fn_sum);
+                    blk_start = e_line + 1;
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                    continue;
+                }
+
+                if matches!(
+                    sk,
+                    "while_statement"
+                        | "do_statement"
+                        | "for_statement"
+                        | "enhanced_for_statement"
+                        | "for_in_statement"
+                        | "foreach_statement"
+                ) {
+                    let body_opt = stmt.child_by_field_name("body").filter(|bn| {
+                        matches!(bn.kind(), "block" | "statement_block" | "compound_statement")
+                    });
+                    if let Some(bn) = body_opt {
+                        let mut hw = stmt.walk();
+                        if hw.goto_first_child() {
+                            loop {
+                                let hn = hw.node();
+                                if hn.is_named() && hn.id() != bn.id() {
+                                    self.extract_stmt_assigns_and_calls(
+                                        hn,
+                                        env,
+                                        &mut cur_defs,
+                                        fn_end_line,
+                                        in_branch_depth + 1,
+                                        fn_sum,
+                                    );
+                                }
+                                if !hw.goto_next_sibling() {
+                                    break;
+                                }
+                            }
+                        }
+                        let mut loop_env = env.clone();
+                        let _ = self.eval_stmt_sequence(bn, &mut loop_env, fn_end_line, in_branch_depth + 1, fn_sum);
+                    } else {
+                        self.extract_stmt_assigns_and_calls(stmt, env, &mut cur_defs, fn_end_line, in_branch_depth + 1, fn_sum);
+                    }
+                    blk_start = e_line + 1;
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                    continue;
+                }
+
                 self.extract_stmt_assigns_and_calls(stmt, env, &mut cur_defs, fn_end_line, in_branch_depth, fn_sum);
 
                 if let Some(term) = subtree_exits_unconditionally(stmt, self.src, self.lang) {
@@ -1917,14 +2253,55 @@ mod ts_compiler {
 
                         if lhs_bindings.len() == 1 {
                             if let Some(rhs_n) = rhs_opt {
-                                let rt = node_text(rhs_n, self.src);
-                                for upat in ["urlparse(", "urlsplit(", "new URL("] {
+                                let rt = node_text(rhs_n, self.src).trim();
+                                for upat in ["urlparse(", "urlsplit(", "new URL(", "Class.forName("] {
                                     if let Some(pos) = rt.find(upat) {
                                         let after = &rt[pos + upat.len()..];
                                         let rp = after.find([',', ')']).unwrap_or(after.len());
                                         let src_v = clean_var_ident(&after[..rp]);
                                         if !src_v.is_empty() && src_v.bytes().all(|b| is_ident_byte(b, false)) {
                                             self.recent_err_origins.insert(lhs_bindings[0].0.clone(), src_v);
+                                        }
+                                    }
+                                }
+                                let has_sep_rt = rt.contains("File.separator")
+                                    || rt.contains("separatorChar")
+                                    || rt.contains("+ \"/\"")
+                                    || rt.contains("+ '\\\\'");
+                                if rt.contains(".getCanonicalPath()") && !has_sep_rt {
+                                    self.recent_err_origins.insert(
+                                        format!("__unterm_canon__:{}", lhs_bindings[0].0),
+                                        "1".to_string(),
+                                    );
+                                } else if has_sep_rt {
+                                    self.recent_err_origins
+                                        .remove(&format!("__unterm_canon__:{}", lhs_bindings[0].0));
+                                }
+                                if let Some(base_r) = rt.strip_suffix(".getCanonicalPath()").or_else(|| rt.strip_suffix(".toPath()")) {
+                                    let (b_v, _) = strip_java_path_chain(base_r);
+                                    let cv = clean_var_ident(b_v);
+                                    if !cv.is_empty() && cv.bytes().all(|b| is_ident_byte(b, false)) {
+                                        self.recent_err_origins.insert(lhs_bindings[0].0.clone(), cv);
+                                    }
+                                } else if let Some(rp) = rt.find(".resolve(") {
+                                    let after = &rt[rp + 9..];
+                                    let ep = after.find([',', ')']).unwrap_or(after.len());
+                                    let cv = clean_var_ident(&after[..ep]);
+                                    if !cv.is_empty() && cv.bytes().all(|b| is_ident_byte(b, false)) {
+                                        self.recent_err_origins.insert(lhs_bindings[0].0.clone(), cv);
+                                    }
+                                } else {
+                                    for fpat in ["new File(", "new java.io.File(", "Paths.get(", "Path.of(", "FileUtils.resolveFile("] {
+                                        if let Some(fp) = rt.find(fpat) {
+                                            let after = &rt[fp + fpat.len()..];
+                                            if let Some(rp) = after.rfind(')') {
+                                                let last_a = after[..rp].rsplit(',').next().unwrap_or(&after[..rp]);
+                                                let cv = clean_var_ident(last_a);
+                                                if !cv.is_empty() && cv.bytes().all(|b| is_ident_byte(b, false)) {
+                                                    self.recent_err_origins.insert(lhs_bindings[0].0.clone(), cv);
+                                                }
+                                            }
+                                            break;
                                         }
                                     }
                                 }
@@ -1981,19 +2358,32 @@ mod ts_compiler {
                     loop {
                         let pn = pc.node();
                         if pn.is_named() && !matches!(pn.kind(), "comment" | "type_annotation") {
+                            if pn.kind() == "self_parameter" {
+                                if !pc.goto_next_sibling() {
+                                    break;
+                                }
+                                continue;
+                            }
                             let mut binds = Vec::new();
                             extract_lhs_bindings(pn, self.src, &mut binds);
+                            let mut pushed_any = false;
+                            let mut saw_receiver_ident = false;
                             for (b_name, _, destruct) in binds {
-                                if !matches!(b_name.as_str(), "self" | "cls" | "this") {
+                                if matches!(b_name.as_str(), "self" | "cls" | "this") {
+                                    saw_receiver_ident = true;
+                                } else {
                                     params.push(IrParam {
                                         name: b_name,
                                         index: p_idx,
                                         destructured_from: destruct,
                                         line: node_start_line(pn),
                                     });
+                                    pushed_any = true;
                                 }
                             }
-                            p_idx += 1;
+                            if pushed_any || !saw_receiver_ident {
+                                p_idx += 1;
+                            }
                         }
                         if !pc.goto_next_sibling() {
                             break;

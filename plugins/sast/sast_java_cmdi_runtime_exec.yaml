@@ -14,7 +14,6 @@ languages:
 mode: taint
 callees:
 - .exec
-- ProcessBuilder
 sources:
 - req.getParameter
 - request.getParameter
@@ -39,6 +38,8 @@ sources:
 param_sources: true
 sanitizers:
 - Integer.parseInt
+tainted_arg_indices:
+- 0
 remediation: Avoid shell command execution on user input; pass fixed command binaries with strictly allowlisted arguments.
 test_cases:
   true_positive:

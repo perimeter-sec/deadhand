@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-PATH-COPY-MOVE-DEST
+kind: sast-taint-v1
+title: Java Files.copy / move / FileUtils.copyInputStreamToFile Arbitrary Destination Path (CWE-22)
+category: Path Traversal (SAST)
+severity: High
+cvss: 8.4
+cwe: CWE-22
+owasp: A01:2021
+qod: 94
+languages:
+- java
+mode: taint
+callees:
+- Files.copy
+- Files.move
+- FileUtils.resolveFile
+- FileUtils.copyInputStreamToFile
+- FileUtils.copyFile
+- FileUtils.moveFile
+param_sources: true
+sanitizers:
+- resolveInJail
+- FilenameUtils.getName
+tainted_arg_indices:
+- 1
+remediation: Normalize destination paths via `baseDir.resolve(userPath).normalize()` and assert `dest.startsWith(baseDir.normalize())` before copying or moving files.
+test_cases:
+  true_positive:
+    language: java
+    code: "import java.nio.file.*;\nimport java.io.*;\npublic class CopyStore {\n  public long save(InputStream in, Path userDest) throws Exception {\n    return Files.copy(in, userDest);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import java.nio.file.*;\nimport java.io.*;\npublic class CopyStoreSafe {\n  public long save(InputStream in, Path baseDir, String name) throws Exception {\n    Path out = baseDir.resolve(name).normalize();\n    if (!out.startsWith(baseDir.normalize())) { throw new SecurityException(\"Blocked\"); }\n    return Files.copy(in, out);\n  }\n}\n"

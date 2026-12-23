@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-DESER-SNAKEYAML-CTOR
+kind: sast-taint-v1
+title: Java SnakeYAML Yaml.load Without SafeConstructor Allows Arbitrary Gadget Instantiation (CWE-502)
+category: Insecure Deserialization (SAST)
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 96
+languages:
+- java
+mode: taint
+callees:
+- .load
+- .loadAll
+param_sources: true
+sanitizers:
+- SafeConstructor
+arg_must_contain_any:
+- SNAKEYAML_UNSAFE_CTOR_ACTIVE
+tainted_arg_indices:
+- 0
+remediation: Instantiate SnakeYAML strictly with `new Yaml(new SafeConstructor(new LoaderOptions()))` before calling `load`.
+test_cases:
+  true_positive:
+    language: java
+    code: "import org.yaml.snakeyaml.Yaml;\npublic class YamlCfg {\n  public Object read(String doc) {\n    Yaml yaml = new Yaml();\n    return yaml.load(doc);\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "import org.yaml.snakeyaml.Yaml;\nimport org.yaml.snakeyaml.constructor.SafeConstructor;\npublic class YamlCfgSafe {\n  public Object read(String doc) {\n    Yaml yaml = new Yaml(new SafeConstructor());\n    return yaml.load(doc);\n  }\n}\n"

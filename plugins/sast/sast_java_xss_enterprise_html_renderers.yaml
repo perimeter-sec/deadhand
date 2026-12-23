@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-XSS-ENTERPRISE-HTML-RENDERERS
+kind: sast-taint-v1
+title: Java JSF ResponseWriter / GWT SafeHtmlUtils / JSP Writer Renders Unescaped Input (CWE-79)
+category: Cross-Site Scripting (SAST)
+severity: High
+cvss: 7.6
+cwe: CWE-79
+owasp: A03:2021
+qod: 91
+languages:
+- java
+mode: taint
+callees:
+- responseWriter.write
+- SafeHtmlUtils.fromTrustedString
+- .appendHtmlConstant
+- jspWriter.write
+- jspWriter.print
+param_sources: true
+sanitizers:
+- Encode.forHtml
+- encodeForHTML
+- HtmlUtils.htmlEscape
+- StringEscapeUtils.escapeHtml4
+- StringEscapeUtils.escapeHtml
+- SafeHtmlUtils.fromString
+- SafeHtmlUtils.htmlEscape
+tainted_arg_indices:
+- 0
+remediation: Escape untrusted text via `Encode.forHtml(...)`, `HtmlUtils.htmlEscape(...)`, or `SafeHtmlUtils.fromString(...)` instead of raw HTML sinks.
+test_cases:
+  true_positive:
+    language: java
+    code: "public class GwtView {\n  public Object render(String label) {\n    return SafeHtmlUtils.fromTrustedString(\"<span>\" + label + \"</span>\");\n  }\n}\n"
+  true_negative:
+    language: java
+    code: "public class GwtViewSafe {\n  public Object render(String label) {\n    return SafeHtmlUtils.fromTrustedString(\"<span>\" + HtmlUtils.htmlEscape(label) + \"</span>\");\n  }\n}\n"
