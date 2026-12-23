@@ -15,6 +15,10 @@ mode: taint
 callees:
 - .__setitem__
 - .set_cookie
+- session.update
+- flask.session.update
+- session.setdefault
+- flask.session.setdefault
 sources:
 - random.random
 - random.randint
@@ -22,14 +26,27 @@ sources:
 - random.uniform
 - random.normalvariate
 - random.choice
+- random.choices
+- random.sample
 - random.getrandbits
 - random.gauss
+- random.triangular
+- random.betavariate
+- random.expovariate
+- random.gammavariate
+- random.lognormvariate
+- random.vonmisesvariate
+- random.paretovariate
+- random.weibullvariate
+- random.randbytes
 param_sources: false
 sanitizers:
 - secrets.token_urlsafe
 - secrets.token_hex
 - secrets.randbelow
+- SystemRandom
 tainted_arg_indices:
+- 0
 - 1
 remediation: Generate session identifiers, CSRF tokens, and remember-me cookies strictly with `secrets.token_urlsafe(32)` (`CSPRNG`).
 test_cases:

@@ -14,6 +14,10 @@ languages:
 mode: taint
 callees:
 - flask_route_html_return
+- make_response
+- flask.make_response
+- HTMLResponse
+- .set_data
 sources:
 - request.args
 - request.form
@@ -34,9 +38,21 @@ sanitizers:
 - escape_for_html
 - html.escape
 - markupsafe.escape
+- flask.escape
 - escape
 - bleach.clean
 - cgi.escape
+- urllib.parse.quote
+- urllib.parse.quote_plus
+- quote
+- quote_plus
+- saxutils.escape
+- xml.sax.saxutils.escape
+arg_must_not_contain_any:
+- mimetype='application/json'
+- mimetype="application/json"
+- content_type='application/json'
+- content_type="application/json"
 tainted_arg_indices:
 - 0
 remediation: Render responses via Jinja2 auto-escaped templates (`render_template`) or wrap dynamic values with `markupsafe.escape(...)`.

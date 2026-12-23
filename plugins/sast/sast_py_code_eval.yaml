@@ -15,6 +15,7 @@ mode: taint
 callees:
 - eval
 - exec
+- compile
 sources:
 - request.args
 - request.form

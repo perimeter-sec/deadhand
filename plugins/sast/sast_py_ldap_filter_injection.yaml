@@ -35,6 +35,9 @@ param_sources: true
 sanitizers:
 - escape_filter_chars
 - ldap.filter.escape_filter_chars
+- ldap3.utils.conv.escape_filter_chars
+- conv.escape_filter_chars
+- escape_rdn_chars
 tainted_arg_indices:
 - 1
 - 2

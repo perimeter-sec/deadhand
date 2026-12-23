@@ -15,8 +15,30 @@ mode: taint
 callees:
 - etree.fromstring
 - etree.XML
+- etree.parse
+- etree.XMLID
+- etree.fromstringlist
+- lxml.etree.fromstring
+- lxml.etree.XML
+- lxml.etree.parse
+- pulldom.parseString
+- pulldom.parse
 sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.files
 - request.data
+- request.get_data
+- request.get_json
+- request.view_args
+- request.GET
+- request.POST
+- request.COOKIES
+- request.query_params
 param_sources: true
 sanitizers:
 - defusedxml.fromstring

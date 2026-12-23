@@ -8,8 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::rust_cst_const_container_dfa::{
     build_helper_summaries_ts, eval_bool_cond, eval_int_expr, eval_str_expr,
-    is_quoted_literal_no_interp, unquote_lit, ConstFoldState, ContainerTaintState,
-    HelperSummaryMap,
+    helper_sanitizes_cwe, is_quoted_literal_no_interp, unquote_lit, ConstFoldState,
+    ContainerTaintState, HelperSummaryMap,
 };
 use crate::rust_k8s_posture_auditor::{parse_j_val, JsonVal};
 use crate::rust_sast_ast_cfg_ssa::{
@@ -217,6 +217,10 @@ fn is_safe_infra_param(name: &str) -> bool {
         "self"
             | "cls"
             | "this"
+            | "app"
+            | "router"
+            | "bp"
+            | "blueprint"
             | "db"
             | "conn"
             | "cursor"
@@ -235,14 +239,79 @@ fn is_safe_infra_param(name: &str) -> bool {
     )
 }
 
-fn is_killed_by_dominator(
+fn expr_encloses_var_in_quote(expr: &str, var_name: &str, q: char) -> bool {
+    if expr.is_empty() || var_name.is_empty() {
+        return false;
+    }
+    let brace_tok = format!("{{{var_name}");
+    if let Some(bp) = expr.find(&brace_tok) {
+        let before = &expr[..bp];
+        let after = &expr[bp + brace_tok.len()..];
+        let has_q_before = before.ends_with(q) || before.ends_with(&format!("\\{q}"));
+        let has_q_after = after
+            .find('}')
+            .is_some_and(|rp| after[rp + 1..].starts_with(q) || after[rp + 1..].starts_with(&format!("\\{q}")));
+        if has_q_before && has_q_after {
+            return true;
+        }
+    }
+    // String concatenation form: `"... '" + bar + "'..."` or `'... \'' + bar`
+    if let Some(vp) = expr.find(var_name) {
+        let left = expr[..vp].trim_end();
+        if let Some(before_plus) = left.strip_suffix('+') {
+            let bp_t = before_plus.trim_end();
+            let q_s = if q == '\'' {
+                bp_t.ends_with("'\"") || bp_t.ends_with("\\''")
+            } else {
+                bp_t.ends_with("\"'") || bp_t.ends_with("\\\"\"")
+            };
+            if q_s {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_killed_by_dominator_in_expr(
     var_name: &str,
     line: usize,
     last_assign_line: usize,
+    rule_cwe: &str,
+    expr_ctx: &str,
     kills: &[CfgDominatorGuardKill],
 ) -> bool {
     let clean = var_name.trim().trim_start_matches('$');
     for k in kills {
+        if k.guard_kind == "path_containment_guard"
+            && !matches!(rule_cwe, "CWE-22" | "CWE-23" | "CWE-36" | "CWE-73" | "CWE-98")
+        {
+            continue;
+        }
+        if k.guard_kind == "strict_single_quoted_literal_guard"
+            && !matches!(rule_cwe, "CWE-89" | "CWE-94" | "CWE-95" | "CWE-643")
+        {
+            continue;
+        }
+        if k.guard_kind == "single_quote_rejection_guard" {
+            if !matches!(rule_cwe, "CWE-89" | "CWE-643")
+                || !expr_encloses_var_in_quote(expr_ctx, clean, '\'')
+            {
+                continue;
+            }
+        }
+        if k.guard_kind == "double_quote_rejection_guard" {
+            if !matches!(rule_cwe, "CWE-89" | "CWE-643")
+                || !expr_encloses_var_in_quote(expr_ctx, clean, '"')
+            {
+                continue;
+            }
+        }
+        if k.guard_kind == "url_allowlist_guard"
+            && !matches!(rule_cwe, "CWE-601" | "CWE-918")
+        {
+            continue;
+        }
         let kv = k.var_name.trim().trim_start_matches('$');
         if kv == clean
             && line >= k.effective_from_line
@@ -255,104 +324,235 @@ fn is_killed_by_dominator(
     false
 }
 
+fn is_killed_by_dominator(
+    var_name: &str,
+    line: usize,
+    last_assign_line: usize,
+    rule_cwe: &str,
+    kills: &[CfgDominatorGuardKill],
+) -> bool {
+    is_killed_by_dominator_in_expr(var_name, line, last_assign_line, rule_cwe, "", kills)
+}
+
+fn has_brace_interp_prefix(bytes: &[u8], quote_idx: usize, has_rust_fmt_macro: bool) -> bool {
+    if has_rust_fmt_macro {
+        return true;
+    }
+    if quote_idx == 0 {
+        return false;
+    }
+    let p1 = bytes[quote_idx - 1];
+    if p1 == b'$' {
+        return true;
+    }
+    let mut s = quote_idx;
+    while s > 0 && (bytes[s - 1].is_ascii_alphabetic() || bytes[s - 1] == b'@' || bytes[s - 1] == b'$') {
+        s -= 1;
+    }
+    if s < quote_idx && (s == 0 || (!bytes[s - 1].is_ascii_alphanumeric() && bytes[s - 1] != b'_')) {
+        if let Ok(pref) = std::str::from_utf8(&bytes[s..quote_idx]) {
+            if matches!(
+                pref,
+                "f" | "F" | "fr" | "rf" | "FR" | "RF" | "fR" | "Rf" | "$" | "$@" | "@$"
+            ) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn collect_brace_expr_ids(inner_raw: &str, out: &mut Vec<String>) {
+    let bytes = inner_raw.as_bytes();
+    let mut cut = bytes.len();
+    let mut depth = 0i32;
+    let mut in_q: u8 = 0;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_q != 0 {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == in_q {
+                in_q = 0;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            in_q = b;
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'(' | b'[' | b'{') {
+            depth += 1;
+        } else if matches!(b, b')' | b']' | b'}') {
+            depth -= 1;
+        } else if depth == 0 && b == b':' {
+            cut = i;
+            break;
+        } else if depth == 0
+            && b == b'!'
+            && i + 1 < bytes.len()
+            && matches!(bytes[i + 1], b's' | b'r' | b'a')
+            && (i + 2 == bytes.len() || bytes[i + 2] == b':')
+        {
+            cut = i;
+            break;
+        }
+        i += 1;
+    }
+    if let Ok(expr_part) = std::str::from_utf8(&bytes[..cut]) {
+        for id in extract_identifiers_ascii(expr_part) {
+            out.push(id);
+        }
+    }
+}
+
+fn scan_quoted_string_ids(
+    bytes: &[u8],
+    quote_idx: usize,
+    q_ch: u8,
+    is_triple: bool,
+    brace_interp: bool,
+    out: &mut Vec<String>,
+) -> usize {
+    let q_len = if is_triple { 3 } else { 1 };
+    let mut i = quote_idx + q_len;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\\' {
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if is_triple {
+            if i + 3 <= bytes.len()
+                && bytes[i] == q_ch
+                && bytes[i + 1] == q_ch
+                && bytes[i + 2] == q_ch
+            {
+                return i + 3;
+            }
+        } else if b == q_ch {
+            return i + 1;
+        }
+        // JS/TS/Kotlin/Ruby `${expr}` or `#{expr}` inside backtick or double quotes
+        if (q_ch == b'`' || q_ch == b'"')
+            && (b == b'$' || b == b'#')
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'{'
+        {
+            let mut k = i + 2;
+            let mut depth = 1usize;
+            while k < bytes.len() && depth > 0 {
+                if bytes[k] == b'\\' {
+                    k = (k + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[k] == b'{' {
+                    depth += 1;
+                } else if bytes[k] == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                k += 1;
+            }
+            if let Ok(inner) = std::str::from_utf8(&bytes[(i + 2)..k.min(bytes.len())]) {
+                for sub_id in extract_identifiers_ascii(inner) {
+                    out.push(sub_id);
+                }
+            }
+            i = (k + 1).min(bytes.len());
+            continue;
+        }
+        // PHP / Kotlin `"$var"` or `"{$var}"` inside double quotes (excluding XPath `[@attr=$var]` variable binds)
+        let is_xpath_attr_bind = i > quote_idx + 1
+            && bytes[i - 1] == b'='
+            && bytes[quote_idx..i].contains(&b'@');
+        if q_ch == b'"'
+            && b == b'$'
+            && !is_xpath_attr_bind
+            && i + 1 < bytes.len()
+            && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+        {
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
+                j += 1;
+            }
+            if let Ok(tok) = std::str::from_utf8(&bytes[(i + 1)..j]) {
+                if !tok.is_empty() {
+                    out.push(tok.to_string());
+                }
+            }
+            i = j;
+            continue;
+        }
+        // Python f-string / C# `$"..."` / Rust `format!("...")` `{expr}` interpolation
+        if brace_interp && b == b'{' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                i += 2;
+                continue;
+            }
+            let mut k = i + 1;
+            let mut depth = 1usize;
+            while k < bytes.len() && depth > 0 {
+                if bytes[k] == b'\\' {
+                    k = (k + 2).min(bytes.len());
+                    continue;
+                }
+                if bytes[k] == b'{' {
+                    depth += 1;
+                } else if bytes[k] == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                k += 1;
+            }
+            if let Ok(inner) = std::str::from_utf8(&bytes[(i + 1)..k.min(bytes.len())]) {
+                collect_brace_expr_ids(inner, out);
+            }
+            i = (k + 1).min(bytes.len());
+            continue;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
 fn extract_identifiers_ascii(expr: &str) -> Vec<String> {
     let mut out = Vec::new();
     let bytes = expr.as_bytes();
+    let has_rust_fmt_macro = expr.contains("format!(")
+        || expr.contains("write!(")
+        || expr.contains("writeln!(");
     let mut i = 0usize;
-    let mut in_sq = false;
-    let mut in_dq = false;
-    let mut in_bt = false;
+    let mut paren_depth = 0usize;
     while i < bytes.len() {
         let b = bytes[i];
-        if b == b'\\' && (in_sq || in_dq || in_bt) {
-            i += 2;
-            continue;
-        }
-        if b == b'\'' && !in_dq && !in_bt {
-            in_sq = !in_sq;
+        if b == b'(' {
+            paren_depth += 1;
             i += 1;
             continue;
         }
-        if b == b'"' && !in_sq && !in_bt {
-            in_dq = !in_dq;
+        if b == b')' {
+            paren_depth = paren_depth.saturating_sub(1);
             i += 1;
             continue;
         }
-        if b == b'`' && !in_sq && !in_dq {
-            in_bt = !in_bt;
-            i += 1;
+        if b == b'\'' || b == b'"' {
+            let is_triple = i + 3 <= bytes.len() && bytes[i + 1] == b && bytes[i + 2] == b;
+            let brace_interp = has_brace_interp_prefix(bytes, i, has_rust_fmt_macro);
+            i = scan_quoted_string_ids(bytes, i, b, is_triple, brace_interp, &mut out);
             continue;
         }
-        if in_bt {
-            // Extract JS/TS `${ident}` and Ruby `#{ident}` expressions inside backtick literals
-            if (b == b'$' || b == b'#') && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                let mut k = i + 2;
-                let mut depth = 1usize;
-                while k < bytes.len() && depth > 0 {
-                    if bytes[k] == b'{' {
-                        depth += 1;
-                    } else if bytes[k] == b'}' {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    k += 1;
-                }
-                if let Ok(inner) = std::str::from_utf8(&bytes[(i + 2)..k.min(bytes.len())]) {
-                    for sub_id in extract_identifiers_ascii(inner) {
-                        out.push(sub_id);
-                    }
-                }
-                i = (k + 1).min(bytes.len());
-                continue;
-            }
-            i += 1;
-            continue;
-        }
-        if in_sq || in_dq {
-            // Check interpolated `#{expr}` / `${expr}` inside Ruby/Kotlin/JS double quotes
-            if in_dq && (b == b'#' || b == b'$') && i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                let mut k = i + 2;
-                let mut depth = 1usize;
-                while k < bytes.len() && depth > 0 {
-                    if bytes[k] == b'{' {
-                        depth += 1;
-                    } else if bytes[k] == b'}' {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                    k += 1;
-                }
-                if let Ok(inner) = std::str::from_utf8(&bytes[(i + 2)..k.min(bytes.len())]) {
-                    for sub_id in extract_identifiers_ascii(inner) {
-                        out.push(sub_id);
-                    }
-                }
-                i = (k + 1).min(bytes.len());
-                continue;
-            }
-            // Check interpolated `{var}` or `$var` inside f-strings / template strings / PHP / Kotlin double quotes
-            if b == b'{' || b == b'$' {
-                let start = if b == b'{' { i + 1 } else { i };
-                let mut j = start;
-                while j < bytes.len()
-                    && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_' || bytes[j] == b'$')
-                {
-                    j += 1;
-                }
-                if j > start {
-                    if let Ok(tok) = std::str::from_utf8(&bytes[start..j]) {
-                        let clean = tok.trim_start_matches('$');
-                        if !clean.is_empty() && !clean.bytes().all(|c| c.is_ascii_digit()) {
-                            out.push(clean.to_string());
-                        }
-                    }
-                }
-            }
-            i += 1;
+        if b == b'`' {
+            i = scan_quoted_string_ids(bytes, i, b'`', false, false, &mut out);
             continue;
         }
         if b.is_ascii_alphabetic() || b == b'_' || b == b'$' {
@@ -365,26 +565,60 @@ fn extract_identifiers_ascii(expr: &str) -> Vec<String> {
             }
             if let Ok(tok) = std::str::from_utf8(&bytes[start..i]) {
                 let clean = tok.trim_start_matches('$');
-                let is_py_prefix = matches!(clean, "f" | "r" | "b" | "F" | "R" | "B" | "fr" | "rf")
-                    && i < bytes.len()
+                let is_str_prefix = matches!(
+                    clean,
+                    "f" | "r" | "b" | "u" | "F" | "R" | "B" | "U" | "fr" | "rf" | "FR" | "RF" | "fR" | "Rf" | "br" | "rb"
+                ) && i < bytes.len()
                     && (bytes[i] == b'"' || bytes[i] == b'\'');
-                if !clean.is_empty()
-                    && !is_py_prefix
-                    && !matches!(
-                        clean,
-                        "true"
-                            | "false"
-                            | "True"
-                            | "False"
-                            | "None"
-                            | "null"
-                            | "nil"
-                            | "undefined"
-                            | "new"
-                            | "return"
-                            | "await"
-                    )
+                if is_str_prefix || clean.is_empty() {
+                    continue;
+                }
+                // Check if preceded by `.` and followed by `(` (member method selector `.format(`, `.upper(`, etc.)
+                let mut p_idx = start;
+                while p_idx > 0 && bytes[p_idx - 1].is_ascii_whitespace() {
+                    p_idx -= 1;
+                }
+                let preceded_by_dot = p_idx > 0 && bytes[p_idx - 1] == b'.';
+                let mut n_idx = i;
+                while n_idx < bytes.len() && bytes[n_idx].is_ascii_whitespace() {
+                    n_idx += 1;
+                }
+                let followed_by_lparen = n_idx < bytes.len() && bytes[n_idx] == b'(';
+                if preceded_by_dot && followed_by_lparen {
+                    continue;
+                }
+                // Skip formal keyword-argument labels `kw=val` inside call parens `(kw=val)` (not `==`, `=>`, `:=`)
+                if paren_depth > 0
+                    && !preceded_by_dot
+                    && n_idx < bytes.len()
+                    && bytes[n_idx] == b'='
+                    && (n_idx + 1 >= bytes.len()
+                        || (bytes[n_idx + 1] != b'=' && bytes[n_idx + 1] != b'>'))
                 {
+                    continue;
+                }
+                if !matches!(
+                    clean,
+                    "true"
+                        | "false"
+                        | "True"
+                        | "False"
+                        | "None"
+                        | "null"
+                        | "nil"
+                        | "undefined"
+                        | "new"
+                        | "return"
+                        | "await"
+                        | "async"
+                        | "not"
+                        | "and"
+                        | "or"
+                        | "in"
+                        | "is"
+                        | "typeof"
+                        | "instanceof"
+                ) {
                     out.push(clean.to_string());
                 }
             }
@@ -414,30 +648,122 @@ fn expr_has_sanitizer_call(expr: &str, sanitizers: &[String]) -> bool {
                 if left_ok {
                     return true;
                 }
-                from = pos + 1;
+                let step = trimmed[pos..].chars().next().map_or(1, char::len_utf8);
+                from = pos + step;
             }
         }
     }
     false
 }
 
-fn expr_has_source_token(expr: &str, sources: &[String]) -> bool {
-    for src in sources {
-        let s = src.trim();
-        if !s.is_empty() && expr.contains(s) {
-            return true;
+fn strip_non_interp_string_text(expr: &str) -> String {
+    let bytes = expr.as_bytes();
+    let has_rust_fmt = expr.contains("format!(") || expr.contains("write!(") || expr.contains("writeln!(");
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'\'' || b == b'"' || b == b'`' {
+            let is_triple = b != b'`' && i + 3 <= bytes.len() && bytes[i + 1] == b && bytes[i + 2] == b;
+            let brace_interp = b != b'`' && has_brace_interp_prefix(bytes, i, has_rust_fmt);
+            let q_len = if is_triple { 3 } else { 1 };
+            out.push(b);
+            i += q_len;
+            while i < bytes.len() {
+                let c = bytes[i];
+                if c == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+                if is_triple {
+                    if i + 3 <= bytes.len() && bytes[i] == b && bytes[i + 1] == b && bytes[i + 2] == b {
+                        out.push(b);
+                        i += 3;
+                        break;
+                    }
+                } else if c == b {
+                    out.push(b);
+                    i += 1;
+                    break;
+                }
+                if (b == b'`' || b == b'"')
+                    && (c == b'$' || c == b'#')
+                    && i + 1 < bytes.len()
+                    && bytes[i + 1] == b'{'
+                {
+                    let mut k = i + 2;
+                    let mut dp = 1usize;
+                    while k < bytes.len() && dp > 0 {
+                        if bytes[k] == b'\\' {
+                            k = (k + 2).min(bytes.len());
+                            continue;
+                        }
+                        if bytes[k] == b'{' {
+                            dp += 1;
+                        } else if bytes[k] == b'}' {
+                            dp -= 1;
+                            if dp == 0 {
+                                break;
+                            }
+                        }
+                        k += 1;
+                    }
+                    out.push(b' ');
+                    out.extend_from_slice(&bytes[(i + 2)..k.min(bytes.len())]);
+                    out.push(b' ');
+                    i = (k + 1).min(bytes.len());
+                    continue;
+                }
+                if brace_interp && c == b'{' {
+                    if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
+                        i += 2;
+                        continue;
+                    }
+                    let mut k = i + 1;
+                    let mut dp = 1usize;
+                    while k < bytes.len() && dp > 0 {
+                        if bytes[k] == b'\\' {
+                            k = (k + 2).min(bytes.len());
+                            continue;
+                        }
+                        if bytes[k] == b'{' {
+                            dp += 1;
+                        } else if bytes[k] == b'}' {
+                            dp -= 1;
+                            if dp == 0 {
+                                break;
+                            }
+                        }
+                        k += 1;
+                    }
+                    out.push(b' ');
+                    out.extend_from_slice(&bytes[(i + 1)..k.min(bytes.len())]);
+                    out.push(b' ');
+                    i = (k + 1).min(bytes.len());
+                    continue;
+                }
+                i += 1;
+            }
+            continue;
         }
+        out.push(b);
+        i += 1;
     }
-    if expr.contains("__deadhand_ext_input(") {
-        return true;
-    }
-    false
+    String::from_utf8(out).unwrap_or_else(|_| expr.to_string())
 }
 
 fn expr_has_lang_untrusted_source(expr: &str, lang_key: &str, sources: &[String]) -> bool {
-    if expr_has_source_token(expr, sources) {
+    let code_only = strip_non_interp_string_text(expr);
+    for src in sources {
+        let s = src.trim();
+        if !s.is_empty() && code_only.contains(s) {
+            return true;
+        }
+    }
+    if code_only.contains("__deadhand_ext_input(") {
         return true;
     }
+    let expr = code_only.as_str();
     match lang_key {
         "java" => {
             const JAVA_SRCS: &[&str] = &[
@@ -457,6 +783,48 @@ fn expr_has_lang_untrusted_source(expr: &str, lang_key: &str, sources: &[String]
                 "request.getHeaders(",
             ];
             JAVA_SRCS.iter().any(|tok| expr.contains(tok))
+        }
+        "python" => {
+            const PY_SRCS: &[&str] = &[
+                "request.args",
+                "request.form",
+                "request.json",
+                "request.values",
+                "request.cookies",
+                "request.headers",
+                "request.data",
+                "request.get_data(",
+                "request.get_json(",
+                "request.view_args",
+                "request.files",
+                "request.query_string",
+                "request.environ",
+                "request.full_path",
+                "request.url",
+                "request.GET",
+                "request.POST",
+                "request.COOKIES",
+                "request.META",
+                "request.body",
+                "request.query_params",
+                "request.path_params",
+                "flask.request.",
+            ];
+            PY_SRCS.iter().any(|tok| expr.contains(tok))
+        }
+        "javascript" | "typescript" | "tsx" => {
+            const JS_SRCS: &[&str] = &[
+                "req.query",
+                "req.body",
+                "req.params",
+                "req.headers",
+                "req.cookies",
+                "ctx.query",
+                "ctx.params",
+                "ctx.request.body",
+                "searchParams.get(",
+            ];
+            JS_SRCS.iter().any(|tok| expr.contains(tok))
         }
         "c" | "cpp" => {
             const CPP_SRCS: &[&str] = &[
@@ -527,12 +895,29 @@ pub(crate) enum ContainerWriteOp {
         key: String,
         val_expr: String,
     },
+    InitMap {
+        var: String,
+        entries: Vec<(String, String)>,
+    },
+    InitList {
+        var: String,
+        elem_exprs: Vec<String>,
+    },
+    MapDel {
+        var: String,
+        key: String,
+    },
+    ListDel {
+        var: String,
+        idx: usize,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ExtractedAstStmt {
     pub(crate) line: usize,
     pub(crate) seq: usize,
+    pub(crate) branch_depth: usize,
     pub(crate) is_assign: bool,
     pub(crate) is_return: bool,
     pub(crate) lhs_vars: Vec<String>,
@@ -699,12 +1084,91 @@ fn fold_rhs_ternary_ts(
 }
 
 #[cfg(feature = "treesitter")]
+fn unwrap_flask_make_response_body_ts<'a>(
+    r_n: tree_sitter::Node<'a>,
+    src: &'a [u8],
+) -> Option<&'a str> {
+    if !matches!(r_n.kind(), "call" | "call_expression") {
+        return None;
+    }
+    let fn_n = r_n.child_by_field_name("function").or_else(|| r_n.named_child(0))?;
+    let fn_txt = node_slice(fn_n, src).trim();
+    if fn_txt != "make_response" && fn_txt != "flask.make_response" {
+        return None;
+    }
+    let args_n = r_n.child_by_field_name("arguments")?;
+    let mut wa = args_n.walk();
+    let named_args: Vec<_> = args_n
+        .named_children(&mut wa)
+        .filter(|c| !c.kind().contains("comment"))
+        .collect();
+    let a0 = *named_args.first()?;
+    if a0.kind() == "tuple" || a0.kind() == "parenthesized_expression" {
+        let inner = if a0.kind() == "parenthesized_expression" {
+            a0.named_child(0).unwrap_or(a0)
+        } else {
+            a0
+        };
+        if inner.kind() == "tuple" && inner.named_child_count() >= 2 {
+            let body_n = inner.named_child(0)?;
+            return Some(node_slice(body_n, src).trim());
+        }
+    }
+    if named_args.len() >= 2 {
+        return Some(node_slice(a0, src).trim());
+    }
+    None
+}
+
+#[cfg(feature = "treesitter")]
 fn collect_cst_statements_ts(
     node: tree_sitter::Node<'_>,
     lang_key: &str,
     src: &[u8],
     cstate: &mut ConstFoldState,
     in_flask_route: bool,
+    out: &mut Vec<ExtractedAstStmt>,
+) {
+    let start_idx = out.len();
+    collect_cst_statements_ts_with_depth(node, lang_key, src, cstate, in_flask_route, 0, out);
+    let _ = start_idx;
+}
+
+#[cfg(feature = "treesitter")]
+fn collect_cst_statements_ts_with_depth(
+    node: tree_sitter::Node<'_>,
+    lang_key: &str,
+    src: &[u8],
+    cstate: &mut ConstFoldState,
+    in_flask_route: bool,
+    branch_depth: usize,
+    out: &mut Vec<ExtractedAstStmt>,
+) {
+    let mark = out.len();
+    collect_cst_statements_ts_body(
+        node,
+        lang_key,
+        src,
+        cstate,
+        in_flask_route,
+        branch_depth,
+        out,
+    );
+    for st in &mut out[mark..] {
+        if st.branch_depth == 0 && branch_depth > 0 {
+            st.branch_depth = branch_depth;
+        }
+    }
+}
+
+#[cfg(feature = "treesitter")]
+fn collect_cst_statements_ts_body(
+    node: tree_sitter::Node<'_>,
+    lang_key: &str,
+    src: &[u8],
+    cstate: &mut ConstFoldState,
+    in_flask_route: bool,
+    branch_depth: usize,
     out: &mut Vec<ExtractedAstStmt>,
 ) {
     let kind = node.kind();
@@ -721,18 +1185,125 @@ fn collect_cst_statements_ts(
         return;
     }
 
-    // Track Python `@app.route(...)` decorated view functions
+    // Track Python `@app.route(...)` / FastAPI `@router.get(...)` decorated view functions
     if kind == "decorated_definition" && lang_key == "python" {
         let whole_dec = node_slice(node, src);
         let is_route = whole_dec.contains(".route(")
             || whole_dec.contains(".get(")
-            || whole_dec.contains(".post(");
+            || whole_dec.contains(".post(")
+            || whole_dec.contains(".put(")
+            || whole_dec.contains(".delete(")
+            || whole_dec.contains(".patch(");
         let mut local_cs = cstate.clone();
         let mut w = node.walk();
         for ch in node.children(&mut w) {
             if ch.kind() != "decorator" {
                 collect_cst_statements_ts(ch, lang_key, src, &mut local_cs, is_route, out);
             }
+        }
+        return;
+    }
+
+    // Python `module` or `class_definition`: pre-collect single-assigned constants & pure constant-return helpers
+    if lang_key == "python" && matches!(kind, "module" | "class_definition") {
+        let cls_nm = if kind == "class_definition" {
+            node.child_by_field_name("name")
+                .map(|n| node_slice(n, src).trim().to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let container_n = if kind == "class_definition" {
+            node.child_by_field_name("body").unwrap_or(node)
+        } else {
+            node
+        };
+        let mut w_c = container_n.walk();
+        for ch in container_n.children(&mut w_c) {
+            let asn_opt = if ch.kind() == "assignment" {
+                Some(ch)
+            } else if ch.kind() == "expression_statement" {
+                ch.named_child(0).filter(|sub| sub.kind() == "assignment")
+            } else {
+                None
+            };
+            if let Some(asn) = asn_opt {
+                if let (Some(ln), Some(rn)) = (
+                    asn.child_by_field_name("left"),
+                    asn.child_by_field_name("right"),
+                ) {
+                    let ids = extract_identifiers_ascii(node_slice(ln, src));
+                    let r_clean = node_slice(rn, src).trim();
+                    if ids.len() == 1 {
+                        let nm = &ids[0];
+                        if let Some(iv) = eval_int_expr(r_clean, &cstate.ints, 0) {
+                            cstate.ints.insert(nm.clone(), iv);
+                            if !cls_nm.is_empty() {
+                                cstate.ints.insert(format!("{}.{}", cls_nm, nm), iv);
+                                cstate.ints.insert(format!("self.{}", nm), iv);
+                            }
+                        } else if let Some(sv) = eval_str_expr(r_clean, &cstate.strs, &cstate.ints) {
+                            cstate.strs.insert(nm.clone(), sv.clone());
+                            if !cls_nm.is_empty() {
+                                cstate.strs.insert(format!("{}.{}", cls_nm, nm), sv.clone());
+                                cstate.strs.insert(format!("self.{}", nm), sv);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        invalidate_reassigned_only_ts(container_n, src, cstate);
+        let mut w_m = container_n.walk();
+        for ch in container_n.children(&mut w_m) {
+            if ch.kind() == "function_definition" {
+                if let Some(nn) = ch.child_by_field_name("name") {
+                    let m_nm = node_slice(nn, src).trim();
+                    let non_self_params = ch
+                        .child_by_field_name("parameters")
+                        .map(|pn| {
+                            let mut wp = pn.walk();
+                            pn.named_children(&mut wp)
+                                .filter(|c| {
+                                    let t = node_slice(*c, src).trim();
+                                    !c.kind().contains("comment") && t != "self" && t != "cls"
+                                })
+                                .count()
+                        })
+                        .unwrap_or(99);
+                    if !m_nm.is_empty() && !m_nm.starts_with("__") && non_self_params == 0 {
+                        let b_txt = node_slice(ch, src);
+                        if !b_txt.contains("random") && !b_txt.contains("Random") && !b_txt.contains("request.") {
+                            let mut rets = Vec::new();
+                            crate::rust_cst_const_container_dfa::collect_direct_returns_ts(ch, src, &mut rets, true);
+                            if !rets.is_empty() && rets.iter().all(|r| !r.is_empty()) {
+                                if let Some(fi) = eval_int_expr(&rets[0], &cstate.ints, 0) {
+                                    if rets.iter().skip(1).all(|r| eval_int_expr(r, &cstate.ints, 0) == Some(fi)) {
+                                        cstate.ints.insert(format!("{}()", m_nm), fi);
+                                        if !cls_nm.is_empty() {
+                                            cstate.ints.insert(format!("self.{}()", m_nm), fi);
+                                            cstate.ints.insert(format!("{}.{}()", cls_nm, m_nm), fi);
+                                        }
+                                    }
+                                } else if let Some(fs) = eval_str_expr(&rets[0], &cstate.strs, &cstate.ints) {
+                                    if rets.iter().skip(1).all(|r| eval_str_expr(r, &cstate.strs, &cstate.ints).as_ref() == Some(&fs)) {
+                                        cstate.strs.insert(format!("{}()", m_nm), fs.clone());
+                                        if !cls_nm.is_empty() {
+                                            cstate.strs.insert(format!("self.{}()", m_nm), fs.clone());
+                                            cstate.strs.insert(format!("{}.{}()", cls_nm, m_nm), fs);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut local_cs = cstate.clone();
+        let mut w = container_n.walk();
+        for ch in container_n.children(&mut w) {
+            collect_cst_statements_ts(ch, lang_key, src, &mut local_cs, in_flask_route, out);
         }
         return;
     }
@@ -830,48 +1401,135 @@ fn collect_cst_statements_ts(
         let mut fn_cs = cstate.clone();
         let mut w = node.walk();
         for ch in node.children(&mut w) {
-            collect_cst_statements_ts(ch, lang_key, src, &mut fn_cs, in_flask_route, out);
+            collect_cst_statements_ts_with_depth(ch, lang_key, src, &mut fn_cs, in_flask_route, 0, out);
         }
         return;
     }
 
-    // Constant-folded Dead-Branch Pruning on `if_statement` / `elif_clause`
-    if kind == "if_statement" || kind == "elif_clause" {
-        if let Some(cond_n) = node.child_by_field_name("condition") {
-            let cond_txt = node_slice(cond_n, src).trim();
-            if let Some(cond_val) = eval_bool_cond(cond_txt, &cstate.ints, &cstate.strs, 0) {
-                if cond_val {
-                    if let Some(cons_n) = node.child_by_field_name("consequence") {
-                        collect_cst_statements_ts(cons_n, lang_key, src, cstate, in_flask_route, out);
-                    }
-                } else {
-                    let mut w = node.walk();
-                    for ch in node.children(&mut w) {
-                        let ck = ch.kind();
-                        if ck == "elif_clause" || ck == "else_clause" {
-                            collect_cst_statements_ts(ch, lang_key, src, cstate, in_flask_route, out);
-                            break;
+    // Constant-folded Dead-Branch Pruning on `if_statement` / `elif_clause` (flat Python/PHP & nested JS/Java/Go/C#)
+    if kind == "if_statement" {
+        let mut alt_nodes: Vec<tree_sitter::Node<'_>> = Vec::new();
+        let mut seen_ids: HashSet<usize> = HashSet::new();
+        let mut wa = node.walk();
+        for ch in node.children(&mut wa) {
+            if matches!(ch.kind(), "elif_clause" | "elseif_clause" | "else_clause")
+                && seen_ids.insert(ch.id())
+            {
+                alt_nodes.push(ch);
+            }
+        }
+        if let Some(alt_f) = node.child_by_field_name("alternative") {
+            if seen_ids.insert(alt_f.id()) {
+                alt_nodes.push(alt_f);
+            }
+        }
+
+        let main_eval = node
+            .child_by_field_name("condition")
+            .and_then(|cn| eval_bool_cond(node_slice(cn, src).trim(), &cstate.ints, &cstate.strs, 0));
+
+        match main_eval {
+            Some(true) => {
+                if let Some(cons_n) = node.child_by_field_name("consequence") {
+                    collect_cst_statements_ts_with_depth(
+                        cons_n,
+                        lang_key,
+                        src,
+                        cstate,
+                        in_flask_route,
+                        branch_depth,
+                        out,
+                    );
+                }
+                return;
+            }
+            Some(false) => {
+                for (idx, alt_n) in alt_nodes.iter().enumerate() {
+                    let ak = alt_n.kind();
+                    if ak == "elif_clause" || ak == "elseif_clause" {
+                        let elif_eval = alt_n
+                            .child_by_field_name("condition")
+                            .and_then(|cn| eval_bool_cond(node_slice(cn, src).trim(), &cstate.ints, &cstate.strs, 0));
+                        match elif_eval {
+                            Some(true) => {
+                                if let Some(eb) = alt_n.child_by_field_name("consequence") {
+                                    collect_cst_statements_ts_with_depth(
+                                        eb,
+                                        lang_key,
+                                        src,
+                                        cstate,
+                                        in_flask_route,
+                                        branch_depth,
+                                        out,
+                                    );
+                                }
+                                return;
+                            }
+                            Some(false) => continue,
+                            None => {
+                                for rem_n in &alt_nodes[idx..] {
+                                    let mut br_cs = cstate.clone();
+                                    collect_cst_statements_ts_with_depth(
+                                        *rem_n,
+                                        lang_key,
+                                        src,
+                                        &mut br_cs,
+                                        in_flask_route,
+                                        branch_depth + 1,
+                                        out,
+                                    );
+                                    invalidate_modified_consts_ts(*rem_n, src, cstate);
+                                }
+                                return;
+                            }
                         }
-                    }
-                    if lang_key != "python" {
-                        if let Some(alt_n) = node.child_by_field_name("alternative") {
-                            collect_cst_statements_ts(alt_n, lang_key, src, cstate, in_flask_route, out);
-                        }
+                    } else {
+                        collect_cst_statements_ts_with_depth(
+                            *alt_n,
+                            lang_key,
+                            src,
+                            cstate,
+                            in_flask_route,
+                            branch_depth,
+                            out,
+                        );
+                        return;
                     }
                 }
                 return;
             }
+            None => {
+                if let Some(cons_n) = node.child_by_field_name("consequence") {
+                    let mut br_cs = cstate.clone();
+                    collect_cst_statements_ts_with_depth(
+                        cons_n,
+                        lang_key,
+                        src,
+                        &mut br_cs,
+                        in_flask_route,
+                        branch_depth + 1,
+                        out,
+                    );
+                }
+                for alt_n in &alt_nodes {
+                    let mut br_cs = cstate.clone();
+                    collect_cst_statements_ts_with_depth(
+                        *alt_n,
+                        lang_key,
+                        src,
+                        &mut br_cs,
+                        in_flask_route,
+                        branch_depth + 1,
+                        out,
+                    );
+                }
+                invalidate_modified_consts_ts(node, src, cstate);
+                return;
+            }
         }
-        let mut branch_cs = cstate.clone();
-        let mut w = node.walk();
-        for ch in node.children(&mut w) {
-            collect_cst_statements_ts(ch, lang_key, src, &mut branch_cs, in_flask_route, out);
-        }
-        invalidate_modified_consts_ts(node, src, cstate);
-        return;
     }
 
-    // Constant-folded `switch` / Python `match` pruning
+    // Constant-folded `switch` / Python `match` pruning with exact token boundaries
     if matches!(kind, "switch_statement" | "switch_expression" | "match_statement") {
         let scrut_opt = node
             .child_by_field_name("condition")
@@ -882,60 +1540,115 @@ fn collect_cst_statements_ts(
             let resolved_s = eval_str_expr(sc_txt, &cstate.strs, &cstate.ints)
                 .or_else(|| eval_int_expr(sc_txt, &cstate.ints, 0).map(|v| v.to_string()));
             if let Some(target_val) = resolved_s {
-                if let Some(body_n) = node.child_by_field_name("body") {
-                    let mut matched_any = false;
-                    let mut fallthrough = false;
-                    let mut default_arm: Option<tree_sitter::Node<'_>> = None;
-                    let mut w = body_n.walk();
-                    for arm in body_n.named_children(&mut w) {
-                        let ak = arm.kind();
-                        if !matches!(
-                            ak,
-                            "case_clause"
-                                | "switch_block_statement_group"
-                                | "switch_rule"
-                                | "switch_case"
-                                | "switch_default"
-                        ) {
+                let body_n = node
+                    .child_by_field_name("body")
+                    .or_else(|| {
+                        let mut wb = node.walk();
+                        let found = node.named_children(&mut wb).find(|c| {
+                            matches!(c.kind(), "block" | "switch_body" | "match_body")
+                        });
+                        found
+                    })
+                    .unwrap_or(node);
+                let mut saw_any_arm = false;
+                let mut matched_any = false;
+                let mut fallthrough = false;
+                let mut default_arm: Option<tree_sitter::Node<'_>> = None;
+                let mut w = body_n.walk();
+                for arm in body_n.named_children(&mut w) {
+                    let ak = arm.kind();
+                    if !matches!(
+                        ak,
+                        "case_clause"
+                            | "switch_block_statement_group"
+                            | "switch_rule"
+                            | "switch_case"
+                            | "switch_default"
+                    ) {
+                        continue;
+                    }
+                    saw_any_arm = true;
+                    let arm_txt = node_slice(arm, src).trim();
+                    let header = arm_txt.lines().next().unwrap_or("").trim();
+                    let (is_def_arm, hits_label) = case_header_matches_target(header, &target_val);
+                    if is_def_arm {
+                        default_arm = Some(arm);
+                        if !fallthrough {
                             continue;
                         }
-                        let arm_txt = node_slice(arm, src).trim();
-                        let header = arm_txt.lines().next().unwrap_or("");
-                        if header.starts_with("default") || header.starts_with("case _") {
-                            default_arm = Some(arm);
-                            if !fallthrough {
-                                continue;
-                            }
-                        }
-                        let needle_sq = format!("'{}'", target_val);
-                        let needle_dq = format!("\"{}\"", target_val);
-                        let needle_num = format!("case {}", target_val);
-                        let hits_label = header.contains(&needle_sq)
-                            || header.contains(&needle_dq)
-                            || header.starts_with(&needle_num);
-                        if hits_label || fallthrough {
-                            matched_any = true;
-                            collect_cst_statements_ts(arm, lang_key, src, cstate, in_flask_route, out);
-                            let has_break = arm_txt.contains("break;")
-                                || arm_txt.contains("return ")
-                                || ak == "case_clause"
-                                || ak == "switch_rule";
-                            fallthrough = !has_break;
-                            if !fallthrough {
-                                break;
-                            }
+                    }
+                    if hits_label || fallthrough {
+                        matched_any = true;
+                        collect_cst_statements_ts_with_depth(
+                            arm,
+                            lang_key,
+                            src,
+                            cstate,
+                            in_flask_route,
+                            branch_depth,
+                            out,
+                        );
+                        let has_break = arm_txt.contains("break;")
+                            || arm_txt.contains("return ")
+                            || ak == "case_clause"
+                            || ak == "switch_rule";
+                        fallthrough = !has_break;
+                        if !fallthrough {
+                            break;
                         }
                     }
+                }
+                if saw_any_arm {
                     if !matched_any {
                         if let Some(def_n) = default_arm {
-                            collect_cst_statements_ts(def_n, lang_key, src, cstate, in_flask_route, out);
+                            collect_cst_statements_ts_with_depth(
+                                def_n,
+                                lang_key,
+                                src,
+                                cstate,
+                                in_flask_route,
+                                branch_depth,
+                                out,
+                            );
                         }
                     }
                     return;
                 }
             }
         }
+        let mut sw_cs = cstate.clone();
+        let mut w = node.walk();
+        for ch in node.children(&mut w) {
+            collect_cst_statements_ts_with_depth(
+                ch,
+                lang_key,
+                src,
+                &mut sw_cs,
+                in_flask_route,
+                branch_depth + 1,
+                out,
+            );
+        }
         invalidate_modified_consts_ts(node, src, cstate);
+        return;
+    }
+
+    if matches!(kind, "except_clause" | "catch_clause") {
+        let mut ex_cs = cstate.clone();
+        let mut w = node.walk();
+        for ch in node.children(&mut w) {
+            collect_cst_statements_ts_with_depth(
+                ch,
+                lang_key,
+                src,
+                &mut ex_cs,
+                in_flask_route,
+                branch_depth + 1,
+                out,
+            );
+        }
+        invalidate_modified_consts_ts(node, src, cstate);
+        return;
     }
 
     let line = node.start_position().row + 1;
@@ -970,6 +1683,73 @@ fn collect_cst_statements_ts(
         invalidate_modified_consts_ts(node, src, cstate);
     }
 
+    // Python `del lst[idx]` / `del d['key']` container mutation
+    if kind == "delete_statement" && lang_key == "python" {
+        let mut w = node.walk();
+        for ch in node.named_children(&mut w) {
+            let sub_txt = node_slice(ch, src).trim();
+            if sub_txt.ends_with(']') {
+                if let Some(lb) = sub_txt.find('[') {
+                    let base_obj = sub_txt[..lb].trim();
+                    let idx_or_k = sub_txt[lb + 1..sub_txt.len() - 1].trim();
+                    if !base_obj.is_empty() && !idx_or_k.is_empty() {
+                        if let Some(iv) = eval_int_expr(idx_or_k, &cstate.ints, 0) {
+                            if iv >= 0 {
+                                let seq = out.len();
+                                out.push(ExtractedAstStmt {
+                                    line,
+                                    seq,
+                                    container_write: ContainerWriteOp::ListDel {
+                                        var: base_obj.to_string(),
+                                        idx: iv as usize,
+                                    },
+                                    ..Default::default()
+                                });
+                            }
+                        } else {
+                            let res_k = eval_str_expr(idx_or_k, &cstate.strs, &cstate.ints)
+                                .map(|s| format!("\"{}\"", s))
+                                .unwrap_or_else(|| idx_or_k.to_string());
+                            let seq = out.len();
+                            out.push(ExtractedAstStmt {
+                                line,
+                                seq,
+                                container_write: ContainerWriteOp::MapDel {
+                                    var: base_obj.to_string(),
+                                    key: res_k,
+                                },
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Python `with expr as alias:` context-manager binding
+    if kind == "as_pattern" && lang_key == "python" && node.named_child_count() >= 2 {
+        if let (Some(expr_n), Some(alias_n)) = (
+            node.named_child(0),
+            node.child_by_field_name("alias")
+                .or_else(|| node.named_child(node.named_child_count() - 1)),
+        ) {
+            let alias_ids = extract_identifiers_ascii(node_slice(alias_n, src));
+            let expr_txt = node_slice(expr_n, src).trim();
+            if !alias_ids.is_empty() && !expr_txt.is_empty() {
+                let seq = out.len();
+                out.push(ExtractedAstStmt {
+                    line,
+                    seq,
+                    is_assign: true,
+                    lhs_vars: alias_ids,
+                    rhs_text: expr_txt.to_string(),
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
     // Record general `return expr;` statements for intra-file inter-procedural return summaries
     if kind == "return_statement" {
         let raw_ret = node_slice(node, src).trim();
@@ -997,10 +1777,15 @@ fn collect_cst_statements_ts(
         let ret_expr = raw_ret.strip_prefix("return").unwrap_or("").trim();
         if !ret_expr.is_empty()
             && !ret_expr.starts_with("render_template(")
+            && !ret_expr.starts_with("flask.render_template(")
             && !ret_expr.starts_with("redirect(")
+            && !ret_expr.starts_with("flask.redirect(")
             && !ret_expr.starts_with("jsonify(")
+            && !ret_expr.starts_with("flask.jsonify(")
             && !ret_expr.starts_with("send_file(")
-            && !ret_expr.starts_with("make_response(")
+            && !ret_expr.starts_with("flask.send_file(")
+            && !ret_expr.starts_with("send_from_directory(")
+            && !ret_expr.starts_with("flask.send_from_directory(")
         {
             let seq = out.len();
             out.push(ExtractedAstStmt {
@@ -1048,11 +1833,172 @@ fn collect_cst_statements_ts(
                 }
             });
         if let (Some(l_n), Some(r_n)) = (lhs_opt, rhs_opt) {
+            let l_kind = l_n.kind();
+            let r_kind = r_n.kind();
             let l_txt = node_slice(l_n, src).trim();
-            let r_txt_raw = node_slice(r_n, src).trim();
-            let r_base = r_txt_raw.strip_prefix('=').map(|s| s.trim()).unwrap_or(r_txt_raw);
+            let r_txt_raw = unwrap_flask_make_response_body_ts(r_n, src)
+                .unwrap_or_else(|| node_slice(r_n, src).trim());
+            let r_base_raw = r_txt_raw.strip_prefix('=').map(|s| s.trim()).unwrap_or(r_txt_raw);
+            let r_base = r_base_raw.strip_prefix("await ").map(|s| s.trim()).unwrap_or(r_base_raw);
             let r_folded = fold_rhs_ternary_ts(r_n, lang_key, src, cstate, r_base);
             let r_txt = r_folded.as_str();
+
+            // 1a. Tuple / Array pattern unpacking (`a, b = e1, e2` or `a, b = tup_var`)
+            if matches!(
+                l_kind,
+                "pattern_list" | "tuple_pattern" | "list_pattern" | "array_pattern"
+            ) {
+                let mut wl = l_n.walk();
+                let l_elems: Vec<_> = l_n
+                    .named_children(&mut wl)
+                    .filter(|c| !c.kind().contains("comment"))
+                    .collect();
+                if matches!(r_kind, "expression_list" | "tuple" | "list" | "array") {
+                    let mut wr = r_n.walk();
+                    let r_elems: Vec<_> = r_n
+                        .named_children(&mut wr)
+                        .filter(|c| !c.kind().contains("comment"))
+                        .collect();
+                    if l_elems.len() == r_elems.len() && l_elems.len() >= 2 {
+                        for (le, re) in l_elems.into_iter().zip(r_elems.into_iter()) {
+                            let lids = extract_identifiers_ascii(node_slice(le, src));
+                            let r_el = node_slice(re, src).trim();
+                            if lids.len() == 1 && !r_el.is_empty() {
+                                let nm = &lids[0];
+                                if let Some(iv) = eval_int_expr(r_el, &cstate.ints, 0) {
+                                    cstate.ints.insert(nm.clone(), iv);
+                                    cstate.strs.remove(nm);
+                                } else if let Some(sv) = eval_str_expr(r_el, &cstate.strs, &cstate.ints) {
+                                    cstate.strs.insert(nm.clone(), sv);
+                                    cstate.ints.remove(nm);
+                                } else {
+                                    cstate.ints.remove(nm);
+                                    cstate.strs.remove(nm);
+                                }
+                                let seq = out.len();
+                                out.push(ExtractedAstStmt {
+                                    line,
+                                    seq,
+                                    is_assign: true,
+                                    lhs_vars: lids,
+                                    rhs_text: r_el.to_string(),
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                        let mut cur = node.walk();
+                        for ch in node.children(&mut cur) {
+                            collect_cst_statements_ts(ch, lang_key, src, cstate, in_flask_route, out);
+                        }
+                        return;
+                    }
+                } else if l_elems.len() >= 2
+                    && !r_txt.is_empty()
+                    && r_txt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    for (idx, le) in l_elems.into_iter().enumerate() {
+                        let lids = extract_identifiers_ascii(node_slice(le, src));
+                        if !lids.is_empty() {
+                            for id in &lids {
+                                cstate.ints.remove(id);
+                                cstate.strs.remove(id);
+                            }
+                            let seq = out.len();
+                            out.push(ExtractedAstStmt {
+                                line,
+                                seq,
+                                is_assign: true,
+                                lhs_vars: lids,
+                                rhs_text: format!("{}[{}]", r_txt, idx),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                    let mut cur = node.walk();
+                    for ch in node.children(&mut cur) {
+                        collect_cst_statements_ts(ch, lang_key, src, cstate, in_flask_route, out);
+                    }
+                    return;
+                }
+            }
+
+            // 1b. JS/TS `object_pattern` destructuring (`const { a, b: localB } = obj`)
+            if l_kind == "object_pattern" && !r_txt.is_empty() {
+                let mut wl = l_n.walk();
+                let mut emitted_any = false;
+                for prop_n in l_n.named_children(&mut wl) {
+                    let pk = prop_n.kind();
+                    if pk == "shorthand_property_identifier_pattern" || pk == "identifier" {
+                        let p_nm = node_slice(prop_n, src).trim();
+                        if !p_nm.is_empty() {
+                            cstate.ints.remove(p_nm);
+                            cstate.strs.remove(p_nm);
+                            let seq = out.len();
+                            out.push(ExtractedAstStmt {
+                                line,
+                                seq,
+                                is_assign: true,
+                                lhs_vars: vec![p_nm.to_string()],
+                                rhs_text: format!("{}[\"{}\"]", r_txt, p_nm),
+                                ..Default::default()
+                            });
+                            emitted_any = true;
+                        }
+                    } else if pk == "pair_pattern" {
+                        if let (Some(kn), Some(vn)) = (
+                            prop_n.child_by_field_name("key"),
+                            prop_n.child_by_field_name("value"),
+                        ) {
+                            let raw_k = node_slice(kn, src).trim();
+                            let k_clean = unquote_lit(raw_k);
+                            let eff_k = if k_clean.is_empty() { raw_k } else { k_clean.as_str() };
+                            let vids = extract_identifiers_ascii(node_slice(vn, src));
+                            if !vids.is_empty() && !eff_k.is_empty() {
+                                for id in &vids {
+                                    cstate.ints.remove(id);
+                                    cstate.strs.remove(id);
+                                }
+                                let seq = out.len();
+                                out.push(ExtractedAstStmt {
+                                    line,
+                                    seq,
+                                    is_assign: true,
+                                    lhs_vars: vids,
+                                    rhs_text: format!("{}[\"{}\"]", r_txt, eff_k),
+                                    ..Default::default()
+                                });
+                                emitted_any = true;
+                            }
+                        }
+                    } else if pk == "object_assignment_pattern" {
+                        if let Some(ln_p) = prop_n.child_by_field_name("left").or_else(|| prop_n.named_child(0)) {
+                            let p_nm = node_slice(ln_p, src).trim();
+                            if !p_nm.is_empty() {
+                                cstate.ints.remove(p_nm);
+                                cstate.strs.remove(p_nm);
+                                let seq = out.len();
+                                out.push(ExtractedAstStmt {
+                                    line,
+                                    seq,
+                                    is_assign: true,
+                                    lhs_vars: vec![p_nm.to_string()],
+                                    rhs_text: format!("{}[\"{}\"]", r_txt, p_nm),
+                                    ..Default::default()
+                                });
+                                emitted_any = true;
+                            }
+                        }
+                    }
+                }
+                if emitted_any {
+                    let mut cur = node.walk();
+                    for ch in node.children(&mut cur) {
+                        collect_cst_statements_ts(ch, lang_key, src, cstate, in_flask_route, out);
+                    }
+                    return;
+                }
+            }
+
             let dom_prop_opt = if l_txt.ends_with(".innerHTML") {
                 Some("innerHTML")
             } else if l_txt.ends_with(".outerHTML") {
@@ -1116,8 +2062,99 @@ fn collect_cst_statements_ts(
                     }
                 }
             } else {
-                let lhs_ids = extract_identifiers_ascii(l_txt);
+                let lhs_ids = if l_txt.contains('.') && !l_txt.contains(',') && !l_txt.contains('(') {
+                    let leaf = l_txt.rsplit('.').next().unwrap_or(l_txt);
+                    extract_identifiers_ascii(leaf)
+                } else {
+                    extract_identifiers_ascii(l_txt)
+                };
                 if !lhs_ids.is_empty() && !r_txt.is_empty() {
+                    // Track literal list/tuple/array and dict/object initializers in ContainerTaintState
+                    if kind != "augmented_assignment" && lhs_ids.len() == 1 {
+                        let single_v = &lhs_ids[0];
+                        if matches!(r_kind, "list" | "tuple" | "array" | "expression_list") {
+                            let mut wr = r_n.walk();
+                            let mut elems = Vec::new();
+                            for ch_e in r_n.named_children(&mut wr) {
+                                if ch_e.kind().contains("comment") {
+                                    continue;
+                                }
+                                let raw_e = node_slice(ch_e, src).trim();
+                                if !raw_e.is_empty() {
+                                    let folded_e = if !is_quoted_literal_no_interp(raw_e) {
+                                        eval_str_expr(raw_e, &cstate.strs, &cstate.ints)
+                                            .map(|sv| format!("\"{}\"", sv))
+                                            .unwrap_or_else(|| raw_e.to_string())
+                                    } else {
+                                        raw_e.to_string()
+                                    };
+                                    elems.push(folded_e);
+                                }
+                            }
+                            if !elems.is_empty() {
+                                let seq = out.len();
+                                out.push(ExtractedAstStmt {
+                                    line,
+                                    seq,
+                                    container_write: ContainerWriteOp::InitList {
+                                        var: single_v.clone(),
+                                        elem_exprs: elems,
+                                    },
+                                    ..Default::default()
+                                });
+                            }
+                        } else if matches!(r_kind, "dictionary" | "object") {
+                            let mut wr = r_n.walk();
+                            let mut entries = Vec::new();
+                            for pair_n in r_n.named_children(&mut wr) {
+                                let pk = pair_n.kind();
+                                if pk == "pair" {
+                                    if let (Some(kn), Some(vn)) = (
+                                        pair_n.child_by_field_name("key"),
+                                        pair_n.child_by_field_name("value"),
+                                    ) {
+                                        let raw_k = node_slice(kn, src).trim();
+                                        let res_k = eval_str_expr(raw_k, &cstate.strs, &cstate.ints)
+                                            .map(|sv| format!("\"{}\"", sv))
+                                            .unwrap_or_else(|| {
+                                                if is_quoted_literal_no_interp(raw_k) {
+                                                    raw_k.to_string()
+                                                } else {
+                                                    format!("\"{}\"", raw_k)
+                                                }
+                                            });
+                                        let raw_v = node_slice(vn, src).trim();
+                                        let folded_v = if !is_quoted_literal_no_interp(raw_v) {
+                                            eval_str_expr(raw_v, &cstate.strs, &cstate.ints)
+                                                .map(|sv| format!("\"{}\"", sv))
+                                                .unwrap_or_else(|| raw_v.to_string())
+                                        } else {
+                                            raw_v.to_string()
+                                        };
+                                        entries.push((res_k, folded_v));
+                                    }
+                                } else if pk == "shorthand_property_identifier" {
+                                    let p_nm = node_slice(pair_n, src).trim();
+                                    if !p_nm.is_empty() {
+                                        entries.push((format!("\"{}\"", p_nm), p_nm.to_string()));
+                                    }
+                                }
+                            }
+                            if !entries.is_empty() {
+                                let seq = out.len();
+                                out.push(ExtractedAstStmt {
+                                    line,
+                                    seq,
+                                    container_write: ContainerWriteOp::InitMap {
+                                        var: single_v.clone(),
+                                        entries,
+                                    },
+                                    ..Default::default()
+                                });
+                            }
+                        }
+                    }
+
                     let eff_rhs = if kind == "augmented_assignment" {
                         for id in &lhs_ids {
                             cstate.ints.remove(id);
@@ -1297,13 +2334,53 @@ fn collect_cst_statements_ts(
                 .unwrap_or(&full_c)
                 .trim_start_matches('-')
                 .to_string();
-            let raw_args = match args_node {
+            let mut raw_args = match args_node {
                 Some(an) => extract_call_args_ts(an, src),
                 None => Vec::new(),
             };
+            if lang_key == "python"
+                && (full_c == "make_response" || full_c == "flask.make_response")
+            {
+                if let Some(body_only) = unwrap_flask_make_response_body_ts(node, src) {
+                    raw_args = vec![body_only.to_string()];
+                }
+            }
             let mut whole_txt = node_slice(node, src).trim().to_string();
             let mut args_vec = Vec::with_capacity(raw_args.len());
             for a in raw_args {
+                if let Some((kw_raw, val_raw)) = a.split_once('=') {
+                    let kw = kw_raw.trim();
+                    let val = val_raw.trim();
+                    if !kw.is_empty()
+                        && !val_raw.starts_with('=')
+                        && kw.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                    {
+                        if !is_quoted_literal_no_interp(val) {
+                            if let Some(sv) = eval_str_expr(val, &cstate.strs, &cstate.ints) {
+                                let q = format!("{}=\"{}\"", kw, sv);
+                                whole_txt.push_str(" /*const:");
+                                whole_txt.push_str(&q);
+                                whole_txt.push_str("*/");
+                                args_vec.push(q);
+                                continue;
+                            } else if let Some(bv) = eval_bool_cond(val, &cstate.ints, &cstate.strs, 0) {
+                                let b_lit = if lang_key == "python" {
+                                    if bv { "True" } else { "False" }
+                                } else if bv {
+                                    "true"
+                                } else {
+                                    "false"
+                                };
+                                let q = format!("{}={}", kw, b_lit);
+                                whole_txt.push_str(" /*const:");
+                                whole_txt.push_str(&q);
+                                whole_txt.push_str("*/");
+                                args_vec.push(q);
+                                continue;
+                            }
+                        }
+                    }
+                }
                 if !is_quoted_literal_no_interp(&a) {
                     if let Some(sv) = eval_str_expr(&a, &cstate.strs, &cstate.ints) {
                         let q = format!("\"{}\"", sv);
@@ -1339,8 +2416,67 @@ fn collect_cst_statements_ts(
 
     let mut cur = node.walk();
     for ch in node.children(&mut cur) {
-        collect_cst_statements_ts(ch, lang_key, src, cstate, in_flask_route, out);
+        collect_cst_statements_ts_with_depth(
+            ch,
+            lang_key,
+            src,
+            cstate,
+            in_flask_route,
+            branch_depth,
+            out,
+        );
     }
+}
+
+fn case_header_matches_target(header: &str, target_val: &str) -> (bool, bool) {
+    let h = header.trim();
+    let is_def = h == "default"
+        || h.starts_with("default:")
+        || h.starts_with("default ")
+        || h.starts_with("default->")
+        || h.starts_with("default=>")
+        || h == "case _"
+        || h.starts_with("case _:")
+        || h.starts_with("case _ ");
+    if is_def || target_val.is_empty() {
+        return (is_def, false);
+    }
+    let needle_sq = format!("'{target_val}'");
+    let needle_dq = format!("\"{target_val}\"");
+    if h.contains(&needle_sq) || h.contains(&needle_dq) {
+        return (false, true);
+    }
+    // Unquoted numeric / enum token match with strict left & right non-ident/non-digit boundaries
+    let hb = h.as_bytes();
+    let tb = target_val.as_bytes();
+    if let Some(after_case) = h.strip_prefix("case") {
+        let off = h.len() - after_case.len();
+        let mut from = off;
+        while from + tb.len() <= hb.len() {
+            if let Some(rel) = h[from..].find(target_val) {
+                let pos = from + rel;
+                let prev = if pos > 0 { hb[pos - 1] } else { b' ' };
+                let next = if pos + tb.len() < hb.len() {
+                    hb[pos + tb.len()]
+                } else {
+                    b':'
+                };
+                let left_ok = matches!(prev, b' ' | b'\t' | b'|' | b',' | b'(');
+                let right_ok = matches!(
+                    next,
+                    b':' | b' ' | b'\t' | b'|' | b',' | b')' | b'-' | b'='
+                );
+                if left_ok && right_ok {
+                    return (false, true);
+                }
+                let step = h[pos..].chars().next().map_or(1, char::len_utf8);
+                from = pos + step;
+            } else {
+                break;
+            }
+        }
+    }
+    (false, false)
 }
 
 fn strip_leading_type_cast(raw: &str) -> &str {
@@ -1368,14 +2504,187 @@ fn strip_leading_type_cast(raw: &str) -> &str {
     t
 }
 
+fn is_expr_tainted_with_dom(
+    expr: &str,
+    stmt_line: usize,
+    lang_key: &str,
+    rule: &DeclarativeSastRule,
+    tainted_vars: &HashMap<String, usize>,
+    dominator_kills: &[CfgDominatorGuardKill],
+) -> bool {
+    if is_pure_constant_expr(expr) || expr_has_sanitizer_call(expr, &rule.sanitizers) {
+        return false;
+    }
+    if expr_has_lang_untrusted_source(expr, lang_key, &rule.sources) {
+        return true;
+    }
+    extract_identifiers_ascii(expr).iter().any(|id| {
+        tainted_vars
+            .get(id.as_str())
+            .map(|&asn_ln| {
+                !is_killed_by_dominator_in_expr(
+                    id,
+                    stmt_line,
+                    asn_ln,
+                    &rule.cwe,
+                    expr,
+                    dominator_kills,
+                )
+            })
+            .unwrap_or(false)
+    })
+}
+
+fn apply_container_write_op(
+    op: &ContainerWriteOp,
+    stmt_line: usize,
+    branch_depth: usize,
+    lang_key: &str,
+    rule: &DeclarativeSastRule,
+    tainted_vars: &HashMap<String, usize>,
+    dominator_kills: &[CfgDominatorGuardKill],
+    containers: &mut ContainerTaintState,
+) -> bool {
+    match op {
+        ContainerWriteOp::None => false,
+        ContainerWriteOp::MapSet { var, key, val_expr } => {
+            let vt = is_expr_tainted_with_dom(
+                val_expr,
+                stmt_line,
+                lang_key,
+                rule,
+                tainted_vars,
+                dominator_kills,
+            );
+            let merged = if branch_depth > 0 {
+                containers.get_map_key(var, key).unwrap_or(false) || vt
+            } else {
+                vt
+            };
+            containers.set_map_key(var, key, merged);
+            true
+        }
+        ContainerWriteOp::InitMap { var, entries } => {
+            containers.clear_map(var);
+            for (k, v_expr) in entries {
+                let vt = is_expr_tainted_with_dom(
+                    v_expr,
+                    stmt_line,
+                    lang_key,
+                    rule,
+                    tainted_vars,
+                    dominator_kills,
+                );
+                containers.set_map_key(var, k, vt);
+            }
+            true
+        }
+        ContainerWriteOp::InitList { var, elem_exprs } => {
+            let v_clean = var.trim().trim_start_matches('$').to_string();
+            containers.list_entries.remove(&v_clean);
+            for el in elem_exprs {
+                let vt = is_expr_tainted_with_dom(
+                    el,
+                    stmt_line,
+                    lang_key,
+                    rule,
+                    tainted_vars,
+                    dominator_kills,
+                );
+                containers.list_push(&v_clean, vt);
+            }
+            true
+        }
+        ContainerWriteOp::MapDel { var, key } => {
+            containers.remove_map_key(var, key);
+            true
+        }
+        ContainerWriteOp::ListDel { var, idx } => {
+            containers.list_remove(var, *idx);
+            true
+        }
+    }
+}
+
+fn is_fixed_prefix_query_only_redirect(arg_s: &str) -> bool {
+    let t = arg_s.trim();
+    if t.is_empty() {
+        return false;
+    }
+    // Case 1: `"https://site/path?k=" + param` or `'/login?next=' + param`
+    if let Some(q0) = t.bytes().next() {
+        if q0 == b'\'' || q0 == b'"' {
+            let bytes = t.as_bytes();
+            let mut i = 1usize;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q0 {
+                    if let Ok(lit_prefix) = std::str::from_utf8(&bytes[1..i]) {
+                        if let Some(q_pos) = lit_prefix.find('?') {
+                            let before_q = lit_prefix[..q_pos].trim();
+                            if !before_q.is_empty()
+                                && (before_q.starts_with('/')
+                                    || before_q.starts_with("http://")
+                                    || before_q.starts_with("https://"))
+                            {
+                                return true;
+                            }
+                        }
+                    }
+                    break;
+                }
+                i += 1;
+            }
+        }
+    }
+    // Case 2: Python f-string `f"/login?next={param}"` or JS template `` `/login?next=${param}` ``
+    let inner_opt = if (t.starts_with("f\"") || t.starts_with("F\"")) && t.ends_with('"') && t.len() >= 4 {
+        Some(&t[2..t.len() - 1])
+    } else if (t.starts_with("f'") || t.starts_with("F'")) && t.ends_with('\'') && t.len() >= 4 {
+        Some(&t[2..t.len() - 1])
+    } else if t.starts_with('`') && t.ends_with('`') && t.len() >= 3 {
+        Some(&t[1..t.len() - 1])
+    } else {
+        None
+    };
+    if let Some(inner) = inner_opt {
+        if let Some(q_pos) = inner.find('?') {
+            let before_q = &inner[..q_pos];
+            if !before_q.is_empty()
+                && !before_q.contains('{')
+                && !before_q.contains('$')
+                && (before_q.starts_with('/')
+                    || before_q.starts_with("http://")
+                    || before_q.starts_with("https://"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_container_or_helper_rhs(
     rhs: &str,
+    stmt_line: usize,
+    lang_key: &str,
+    rule: &DeclarativeSastRule,
+    tainted_vars: &HashMap<String, usize>,
+    dominator_kills: &[CfgDominatorGuardKill],
     containers: &ContainerTaintState,
     helpers: &HelperSummaryMap,
     local_clean_fns: &HashSet<String>,
     local_source_fns: &HashSet<String>,
 ) -> Option<bool> {
-    let t = strip_leading_type_cast(rhs);
+    let raw_stripped = strip_leading_type_cast(rhs);
+    let t = raw_stripped
+        .strip_prefix("await ")
+        .map(|s| s.trim())
+        .unwrap_or(raw_stripped);
     // 1. Subscript read `obj['key']` or `lst[0]` (when no outer binary operator `+`)
     if !t.contains(" + ") && t.ends_with(']') {
         if let Some(lb) = t.find('[') {
@@ -1396,7 +2705,6 @@ fn resolve_container_or_helper_rhs(
     // 2. Method call `obj.method(args...)` or `fn(args...)`
     if !t.contains(" + ") && t.ends_with(')') {
         if let Some(lp) = t.rfind('(') {
-            // Handle chained constructor call `new Test().doSomething(req, param)` -> find method `(`
             let outer_lp = find_primary_call_lparen(t).unwrap_or(lp);
             let callee = t[..outer_lp].trim();
             let args_raw = t[outer_lp + 1..t.len() - 1].trim();
@@ -1404,12 +2712,40 @@ fn resolve_container_or_helper_rhs(
                 Some((r, m)) => (r.trim(), m.trim()),
                 None => ("", callee),
             };
-            // Check container `.get(...)` / `.getProperty(...)` FIRST before any helper summary!
-            if !recv.is_empty() && (short_m == "get" || short_m == "getProperty") {
-                if let Some((sec_a, key_a)) = args_raw.split_once(',') {
-                    let comp_k = format!("\"{}:{}\"", unquote_lit(sec_a), unquote_lit(key_a));
+            // Check container `.get(...)` / `.getProperty(...)` / `.getOrDefault(...)` / `.pop(...)` FIRST
+            if !recv.is_empty() && matches!(short_m, "get" | "getProperty" | "getOrDefault") {
+                if let Some((sec_a, def_a)) = args_raw.split_once(',') {
+                    let comp_k = format!("\"{}:{}\"", unquote_lit(sec_a), unquote_lit(def_a));
                     if let Some(mt) = containers.get_map_key(recv, &comp_k) {
                         return Some(mt);
+                    }
+                    if let Some(mt) = containers.get_map_key(recv, sec_a) {
+                        return Some(mt);
+                    }
+                    if containers.has_map(recv) && is_quoted_literal_no_interp(sec_a) {
+                        return Some(is_expr_tainted_with_dom(
+                            def_a,
+                            stmt_line,
+                            lang_key,
+                            rule,
+                            tainted_vars,
+                            dominator_kills,
+                        ));
+                    }
+                } else if let Ok(idx) = args_raw.parse::<usize>() {
+                    if let Some(lt) = containers.list_get(recv, idx) {
+                        return Some(lt);
+                    }
+                } else if let Some(mt) = containers.get_map_key(recv, args_raw) {
+                    return Some(mt);
+                } else if containers.has_map(recv) && is_quoted_literal_no_interp(args_raw) {
+                    return Some(false);
+                }
+            }
+            if !recv.is_empty() && short_m == "pop" {
+                if args_raw.is_empty() {
+                    if let Some(lt) = containers.list_last(recv) {
+                        return Some(lt);
                     }
                 } else if let Ok(idx) = args_raw.parse::<usize>() {
                     if let Some(lt) = containers.list_get(recv, idx) {
@@ -1422,10 +2758,14 @@ fn resolve_container_or_helper_rhs(
             if local_source_fns.contains(short_m) || helpers.source_return_methods.contains(short_m) {
                 return Some(true);
             }
-            if local_clean_fns.contains(short_m)
-                || helpers.const_return_methods.contains(short_m)
-                || helpers.sanitizer_methods.contains(short_m)
-            {
+            if local_clean_fns.contains(short_m) || helpers.const_return_methods.contains(short_m) {
+                return Some(false);
+            }
+            if let Some(&mask) = helpers.sanitizer_method_cwes.get(short_m) {
+                if helper_sanitizes_cwe(mask, &rule.cwe) {
+                    return Some(false);
+                }
+            } else if helpers.sanitizer_methods.contains(short_m) {
                 return Some(false);
             }
         }
@@ -1434,7 +2774,6 @@ fn resolve_container_or_helper_rhs(
 }
 
 fn find_primary_call_lparen(t: &str) -> Option<usize> {
-    // Walks backward from final `)` matching balanced parens to locate the outer call's `(`
     let b = t.as_bytes();
     if b.last().copied() != Some(b')') {
         return None;
@@ -1508,19 +2847,16 @@ fn compute_intra_file_clean_functions(
             if st.line < f.start_line || st.line > f.end_line {
                 continue;
             }
-            if let ContainerWriteOp::MapSet {
-                ref var,
-                ref key,
-                ref val_expr,
-            } = st.container_write
-            {
-                let vt = !is_pure_constant_expr(val_expr)
-                    && !expr_has_sanitizer_call(val_expr, &rule.sanitizers)
-                    && (expr_has_lang_untrusted_source(val_expr, lang_key, &rule.sources)
-                        || extract_identifiers_ascii(val_expr)
-                            .iter()
-                            .any(|id| tv.contains_key(id.as_str())));
-                cont.set_map_key(var, key, vt);
+            if apply_container_write_op(
+                &st.container_write,
+                st.line,
+                st.branch_depth,
+                lang_key,
+                rule,
+                &tv,
+                &ast_sum.dominator_kills,
+                &mut cont,
+            ) {
                 continue;
             }
             if st.is_assign {
@@ -1529,21 +2865,33 @@ fn compute_intra_file_clean_functions(
                     || st.rhs_text.contains("ArrayList")
                     || st.rhs_text.contains("HashMap")
                 {
-                    for lv in &st.lhs_vars {
-                        let c = lv.trim_start_matches('$');
-                        tv.remove(c);
-                        cont.list_entries.remove(c);
+                    if st.branch_depth == 0 {
+                        for lv in &st.lhs_vars {
+                            let c = lv.trim_start_matches('$');
+                            tv.remove(c);
+                            cont.list_entries.remove(c);
+                            cont.clear_map(c);
+                        }
                     }
                     continue;
                 }
-                if let Some(pt) =
-                    resolve_container_or_helper_rhs(&st.rhs_text, &cont, helpers, &empty_clean, &empty_src)
-                {
+                if let Some(pt) = resolve_container_or_helper_rhs(
+                    &st.rhs_text,
+                    st.line,
+                    lang_key,
+                    rule,
+                    &tv,
+                    &ast_sum.dominator_kills,
+                    &cont,
+                    helpers,
+                    &empty_clean,
+                    &empty_src,
+                ) {
                     for lv in &st.lhs_vars {
                         let c = lv.trim_start_matches('$').to_string();
                         if pt {
                             tv.insert(c, st.line);
-                        } else {
+                        } else if st.branch_depth == 0 {
                             tv.remove(&c);
                         }
                     }
@@ -1552,14 +2900,25 @@ fn compute_intra_file_clean_functions(
                 let killed = expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers)
                     || is_pure_constant_expr(&st.rhs_text);
                 if killed {
-                    for lv in &st.lhs_vars {
-                        tv.remove(lv.trim_start_matches('$'));
+                    if st.branch_depth == 0 {
+                        for lv in &st.lhs_vars {
+                            tv.remove(lv.trim_start_matches('$'));
+                        }
                     }
                 } else {
                     let has_t = expr_has_lang_untrusted_source(&st.rhs_text, lang_key, &rule.sources)
                         || extract_identifiers_ascii(&st.rhs_text).iter().any(|id| {
                             tv.get(id.as_str())
-                                .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
+                                .map(|&asn_ln| {
+                                    !is_killed_by_dominator_in_expr(
+                                        id,
+                                        st.line,
+                                        asn_ln,
+                                        &rule.cwe,
+                                        &st.rhs_text,
+                                        &ast_sum.dominator_kills,
+                                    )
+                                })
                                 .unwrap_or(false)
                         });
                     for lv in &st.lhs_vars {
@@ -1568,7 +2927,7 @@ fn compute_intra_file_clean_functions(
                             if !is_safe_infra_param(&c) {
                                 tv.insert(c, st.line);
                             }
-                        } else {
+                        } else if st.branch_depth == 0 {
                             tv.remove(&c);
                         }
                     }
@@ -1578,12 +2937,7 @@ fn compute_intra_file_clean_functions(
             if st.is_call && !st.receiver_var.is_empty() {
                 let sc = st.short_callee.as_str();
                 let arg_t = |a: &str| -> bool {
-                    !is_pure_constant_expr(a)
-                        && !expr_has_sanitizer_call(a, &rule.sanitizers)
-                        && (expr_has_lang_untrusted_source(a, lang_key, &rule.sources)
-                            || extract_identifiers_ascii(a)
-                                .iter()
-                                .any(|id| tv.contains_key(id.as_str())))
+                    is_expr_tainted_with_dom(a, st.line, lang_key, rule, &tv, &ast_sum.dominator_kills)
                 };
                 if (sc == "put" || sc == "setProperty") && st.args_text.len() == 2 {
                     cont.set_map_key(&st.receiver_var, &st.args_text[0], arg_t(&st.args_text[1]));
@@ -1600,32 +2954,42 @@ fn compute_intra_file_clean_functions(
                     if sc == "append" && vt {
                         tv.insert(st.receiver_var.clone(), st.line);
                     }
+                } else if (sc == "extend" || sc == "update" || sc == "write" || sc == "writelines" || sc == "WriteString") && st.args_text.len() == 1 {
+                    if arg_t(&st.args_text[0]) && !is_safe_infra_param(&st.receiver_var) {
+                        tv.insert(st.receiver_var.clone(), st.line);
+                    }
                 } else if (sc == "add" || sc == "insert") && st.args_text.len() == 2 {
                     if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
                         cont.list_insert(&st.receiver_var, idx, arg_t(&st.args_text[1]));
                     }
+                } else if sc == "pop" && st.args_text.is_empty() {
+                    let _ = cont.list_pop_last(&st.receiver_var);
                 } else if (sc == "remove" || sc == "pop") && st.args_text.len() == 1 {
                     if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
                         cont.list_remove(&st.receiver_var, idx);
+                    } else if sc == "pop" {
+                        cont.remove_map_key(&st.receiver_var, &st.args_text[0]);
                     }
                 }
             }
             if st.is_return {
                 saw_ret = true;
                 let r = &st.rhs_text;
-                let ret_t = if let Some(pt) =
-                    resolve_container_or_helper_rhs(r, &cont, helpers, &empty_clean, &empty_src)
-                {
+                let ret_t = if let Some(pt) = resolve_container_or_helper_rhs(
+                    r,
+                    st.line,
+                    lang_key,
+                    rule,
+                    &tv,
+                    &ast_sum.dominator_kills,
+                    &cont,
+                    helpers,
+                    &empty_clean,
+                    &empty_src,
+                ) {
                     pt
-                } else if is_pure_constant_expr(r) || expr_has_sanitizer_call(r, &rule.sanitizers) {
-                    false
                 } else {
-                    expr_has_lang_untrusted_source(r, lang_key, &rule.sources)
-                        || extract_identifiers_ascii(r).iter().any(|id| {
-                            tv.get(id.as_str())
-                                .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
-                                .unwrap_or(false)
-                        })
+                    is_expr_tainted_with_dom(r, st.line, lang_key, rule, &tv, &ast_sum.dominator_kills)
                 };
                 if ret_t {
                     any_tainted_ret = true;
@@ -1639,6 +3003,48 @@ fn compute_intra_file_clean_functions(
         }
     }
     (clean_fns, source_fns)
+}
+
+fn expr_has_shell_exec_flag(s: &str) -> bool {
+    for tok in ["\"-c\"", "'-c'", "\"/c\"", "'/c'", "shell=True", "shell = True"] {
+        if s.contains(tok) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_python_pathlib_receiver_sink(short_c: &str, recv_var: &str) -> bool {
+    if matches!(
+        short_c,
+        "read_text" | "read_bytes" | "write_text" | "write_bytes" | "touch"
+    ) {
+        return !recv_var.is_empty();
+    }
+    if matches!(
+        short_c,
+        "open" | "unlink" | "rmdir" | "mkdir" | "rename" | "replace" | "chmod"
+    ) && !recv_var.is_empty()
+    {
+        return !matches!(
+            recv_var,
+            "io"
+                | "codecs"
+                | "os"
+                | "shutil"
+                | "tarfile"
+                | "zipfile"
+                | "shelve"
+                | "dbm"
+                | "gzip"
+                | "bz2"
+                | "lzma"
+                | "wave"
+                | "urllib.request"
+                | "Image"
+        );
+    }
+    false
 }
 
 fn evaluate_file_against_rules(
@@ -1655,15 +3061,19 @@ fn evaluate_file_against_rules(
     let lines: Vec<&str> = content.lines().collect();
     let mut hits = Vec::new();
     let mut seen_dedup: HashSet<(String, usize)> = HashSet::new();
+    let file_has_py_xml = content.contains("xml")
+        || content.contains("lxml")
+        || content.contains("etree")
+        || content.contains("ElementTree")
+        || content.contains("minidom")
+        || content.contains("pulldom")
+        || content.contains("xpath");
 
     for rule in rules {
         if !rule.languages.contains(lang_key) {
             continue;
         }
 
-        // Build top-level non-overlapping lexical function intervals so sibling functions
-        // never leak local taint or shadow/kill parameters across function boundaries,
-        // while nested closures still inherit outer lexical scope variables.
         let mut sorted_fns = ast_sum.functions.clone();
         sorted_fns.sort_by_key(|f| (f.start_line, std::cmp::Reverse(f.end_line)));
         let mut top_scopes: Vec<(usize, usize, String, Vec<(String, usize)>)> = Vec::new();
@@ -1680,19 +3090,28 @@ fn evaluate_file_against_rules(
                     f_params.push((p.name.trim_start_matches('$').to_string(), p.line));
                 }
             }
-            if let Some(last_sc) = top_scopes.last_mut() {
-                if f.start_line <= last_sc.1 {
-                    if f.end_line > last_sc.1 {
-                        last_sc.1 = f.end_line;
+            // Inherit non-infra parameters from enclosing outer function scopes while keeping sibling inner scopes isolated
+            for (o_s, o_e, _, ref o_params) in &top_scopes {
+                if f.start_line >= *o_s && f.end_line <= *o_e {
+                    for op in o_params {
+                        if !f_params.iter().any(|(nm, _)| nm == &op.0) {
+                            f_params.push(op.clone());
+                        }
                     }
-                    last_sc.3.extend(f_params);
-                    continue;
                 }
             }
             top_scopes.push((f.start_line, f.end_line.max(f.start_line), short_fn, f_params));
         }
 
-        // Sort statements in exact lexical execution order to track SSA reassignments and container mutations
+        let find_innermost_scope = |ln: usize| -> Option<usize> {
+            top_scopes
+                .iter()
+                .enumerate()
+                .filter(|(_, (s_ln, e_ln, _, _))| ln >= *s_ln && ln <= *e_ln)
+                .min_by_key(|(_, (s_ln, e_ln, _, _))| e_ln.saturating_sub(*s_ln))
+                .map(|(idx, _)| idx)
+        };
+
         let mut ordered = stmts.to_vec();
         ordered.sort_by_key(|s| (s.line, s.seq));
         let (local_clean_fns, local_source_fns) =
@@ -1709,9 +3128,7 @@ fn evaluate_file_against_rules(
             let known_fn_names: HashSet<&str> =
                 top_scopes.iter().map(|s| s.2.as_str()).filter(|n| !n.is_empty()).collect();
             for st in &ordered {
-                let enc = top_scopes
-                    .iter()
-                    .position(|(s_ln, e_ln, _, _)| st.line >= *s_ln && st.line <= *e_ln);
+                let enc = find_innermost_scope(st.line);
                 if enc != pre_sc {
                     pre_tv.clear();
                     pre_cont.clear();
@@ -1722,9 +3139,26 @@ fn evaluate_file_against_rules(
                         }
                     }
                 }
+                if apply_container_write_op(
+                    &st.container_write,
+                    st.line,
+                    st.branch_depth,
+                    lang_key,
+                    rule,
+                    &pre_tv,
+                    &ast_sum.dominator_kills,
+                    &mut pre_cont,
+                ) {
+                    continue;
+                }
                 if st.is_assign {
                     if let Some(pt) = resolve_container_or_helper_rhs(
                         &st.rhs_text,
+                        st.line,
+                        lang_key,
+                        rule,
+                        &pre_tv,
+                        &ast_sum.dominator_kills,
                         &pre_cont,
                         helpers,
                         &local_clean_fns,
@@ -1734,15 +3168,17 @@ fn evaluate_file_against_rules(
                             let cl = lv.trim_start_matches('$').to_string();
                             if pt && !is_safe_infra_param(&cl) {
                                 pre_tv.insert(cl, st.line);
-                            } else {
+                            } else if st.branch_depth == 0 {
                                 pre_tv.remove(&cl);
                             }
                         }
                     } else if expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers)
                         || is_pure_constant_expr(&st.rhs_text)
                     {
-                        for lv in &st.lhs_vars {
-                            pre_tv.remove(lv.trim_start_matches('$'));
+                        if st.branch_depth == 0 {
+                            for lv in &st.lhs_vars {
+                                pre_tv.remove(lv.trim_start_matches('$'));
+                            }
                         }
                     } else {
                         let ht = expr_has_lang_untrusted_source(&st.rhs_text, lang_key, &rule.sources)
@@ -1753,7 +3189,7 @@ fn evaluate_file_against_rules(
                             let cl = lv.trim_start_matches('$').to_string();
                             if ht && !is_safe_infra_param(&cl) {
                                 pre_tv.insert(cl, st.line);
-                            } else {
+                            } else if st.branch_depth == 0 {
                                 pre_tv.remove(&cl);
                             }
                         }
@@ -1779,15 +3215,17 @@ fn evaluate_file_against_rules(
 
         let mut tainted_vars: HashMap<String, usize> = HashMap::new();
         let mut containers = ContainerTaintState::default();
+        let mut safe_xml_parser_vars: HashSet<String> = HashSet::new();
+        let mut shell_cmd_list_vars: HashSet<String> = HashSet::new();
         let mut active_scope_idx: Option<usize> = None;
 
         for st in &ordered {
-            let enclosing_idx = top_scopes
-                .iter()
-                .position(|(s_ln, e_ln, _, _)| st.line >= *s_ln && st.line <= *e_ln);
+            let enclosing_idx = find_innermost_scope(st.line);
             if enclosing_idx != active_scope_idx {
                 tainted_vars.clear();
                 containers.clear();
+                safe_xml_parser_vars.clear();
+                shell_cmd_list_vars.clear();
                 active_scope_idx = enclosing_idx;
                 if rule.param_sources {
                     if let Some(sc_i) = enclosing_idx {
@@ -1803,37 +3241,76 @@ fn evaluate_file_against_rules(
                 }
             }
 
-            if let ContainerWriteOp::MapSet {
-                ref var,
-                ref key,
-                ref val_expr,
-            } = st.container_write
-            {
-                let v_tainted = !is_pure_constant_expr(val_expr)
-                    && !expr_has_sanitizer_call(val_expr, &rule.sanitizers)
-                    && (expr_has_lang_untrusted_source(val_expr, lang_key, &rule.sources)
-                        || extract_identifiers_ascii(val_expr)
-                            .iter()
-                            .any(|id| tainted_vars.contains_key(id.as_str())));
-                containers.set_map_key(var, key, v_tainted);
+            if apply_container_write_op(
+                &st.container_write,
+                st.line,
+                st.branch_depth,
+                lang_key,
+                rule,
+                &tainted_vars,
+                &ast_sum.dominator_kills,
+                &mut containers,
+            ) {
+                if let ContainerWriteOp::InitList { ref var, ref elem_exprs } = st.container_write {
+                    if elem_exprs.iter().any(|e| expr_has_shell_exec_flag(e)) {
+                        shell_cmd_list_vars.insert(var.trim_start_matches('$').to_string());
+                    }
+                }
                 continue;
             }
 
             if st.is_assign {
-                if st.rhs_text.trim() == "[]"
-                    || st.rhs_text.trim() == "{}"
+                let rhs_t = st.rhs_text.trim();
+                if rhs_t.contains(".replace('\\'', '&apos;')")
+                    || rhs_t.contains(".replace(\"'\", \"&apos;\")")
+                    || rhs_t.contains(".replace(\"'\", '&apos;')")
+                    || rhs_t.contains(".replace('\\'', \"&apos;\")")
+                {
+                    if rule.cwe == "CWE-643" && st.branch_depth == 0 {
+                        for lv in &st.lhs_vars {
+                            tainted_vars.remove(lv.trim_start_matches('$'));
+                        }
+                        continue;
+                    }
+                }
+                for lv in &st.lhs_vars {
+                    let cl = lv.trim_start_matches('$');
+                    if rhs_t.contains("XMLParser(")
+                        && (rhs_t.contains("resolve_entities=False")
+                            || rhs_t.contains("resolve_entities = False"))
+                    {
+                        safe_xml_parser_vars.insert(cl.to_string());
+                    } else if st.branch_depth == 0 {
+                        safe_xml_parser_vars.remove(cl);
+                    }
+                    if expr_has_shell_exec_flag(rhs_t) {
+                        shell_cmd_list_vars.insert(cl.to_string());
+                    } else if st.branch_depth == 0 && (rhs_t == "[]" || rhs_t == "{}") {
+                        shell_cmd_list_vars.remove(cl);
+                    }
+                }
+                if rhs_t == "[]"
+                    || rhs_t == "{}"
                     || st.rhs_text.contains("ArrayList")
                     || st.rhs_text.contains("HashMap")
                 {
-                    for lv in &st.lhs_vars {
-                        let clean = lv.trim_start_matches('$');
-                        tainted_vars.remove(clean);
-                        containers.list_entries.remove(clean);
+                    if st.branch_depth == 0 {
+                        for lv in &st.lhs_vars {
+                            let clean = lv.trim_start_matches('$');
+                            tainted_vars.remove(clean);
+                            containers.list_entries.remove(clean);
+                            containers.clear_map(clean);
+                        }
                     }
                     continue;
                 }
                 if let Some(precise_taint) = resolve_container_or_helper_rhs(
                     &st.rhs_text,
+                    st.line,
+                    lang_key,
+                    rule,
+                    &tainted_vars,
+                    &ast_sum.dominator_kills,
                     &containers,
                     helpers,
                     &local_clean_fns,
@@ -1845,7 +3322,7 @@ fn evaluate_file_against_rules(
                             if !is_safe_infra_param(&clean_lv) {
                                 tainted_vars.insert(clean_lv, st.line);
                             }
-                        } else {
+                        } else if st.branch_depth == 0 {
                             tainted_vars.remove(&clean_lv);
                         }
                     }
@@ -1854,8 +3331,10 @@ fn evaluate_file_against_rules(
                 let killed_by_san = expr_has_sanitizer_call(&st.rhs_text, &rule.sanitizers);
                 let is_const = is_pure_constant_expr(&st.rhs_text);
                 if killed_by_san || is_const {
-                    for lv in &st.lhs_vars {
-                        tainted_vars.remove(lv.trim_start_matches('$'));
+                    if st.branch_depth == 0 {
+                        for lv in &st.lhs_vars {
+                            tainted_vars.remove(lv.trim_start_matches('$'));
+                        }
                     }
                 } else {
                     let rhs_ids = extract_identifiers_ascii(&st.rhs_text);
@@ -1863,7 +3342,16 @@ fn evaluate_file_against_rules(
                     let has_tainted_id = rhs_ids.iter().any(|id| {
                         tainted_vars
                             .get(id.as_str())
-                            .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
+                            .map(|&asn_ln| {
+                                !is_killed_by_dominator_in_expr(
+                                    id,
+                                    st.line,
+                                    asn_ln,
+                                    &rule.cwe,
+                                    &st.rhs_text,
+                                    &ast_sum.dominator_kills,
+                                )
+                            })
                             .unwrap_or(false)
                     });
                     for lv in &st.lhs_vars {
@@ -1872,7 +3360,7 @@ fn evaluate_file_against_rules(
                             if !is_safe_infra_param(&clean_lv) {
                                 tainted_vars.insert(clean_lv, st.line);
                             }
-                        } else {
+                        } else if st.branch_depth == 0 {
                             tainted_vars.remove(&clean_lv);
                         }
                     }
@@ -1883,13 +3371,20 @@ fn evaluate_file_against_rules(
             // Track stateful Map/List/StringBuilder method mutations before checking sinks
             if st.is_call && !st.receiver_var.is_empty() {
                 let sc = st.short_callee.as_str();
+                if matches!(sc, "append" | "extend" | "insert" | "add" | "push")
+                    && st.args_text.iter().any(|a| expr_has_shell_exec_flag(a))
+                {
+                    shell_cmd_list_vars.insert(st.receiver_var.clone());
+                }
                 let arg_is_tainted = |a: &str| -> bool {
-                    !is_pure_constant_expr(a)
-                        && !expr_has_sanitizer_call(a, &rule.sanitizers)
-                        && (expr_has_lang_untrusted_source(a, lang_key, &rule.sources)
-                            || extract_identifiers_ascii(a)
-                                .iter()
-                                .any(|id| tainted_vars.contains_key(id.as_str())))
+                    is_expr_tainted_with_dom(
+                        a,
+                        st.line,
+                        lang_key,
+                        rule,
+                        &tainted_vars,
+                        &ast_sum.dominator_kills,
+                    )
                 };
                 if (sc == "put" || sc == "setProperty") && st.args_text.len() == 2 {
                     containers.set_map_key(
@@ -1914,6 +3409,10 @@ fn evaluate_file_against_rules(
                     if sc == "append" && t_val && !is_safe_infra_param(&st.receiver_var) {
                         tainted_vars.insert(st.receiver_var.clone(), st.line);
                     }
+                } else if (sc == "extend" || sc == "update" || sc == "write" || sc == "writelines" || sc == "WriteString") && st.args_text.len() == 1 {
+                    if arg_is_tainted(&st.args_text[0]) && !is_safe_infra_param(&st.receiver_var) {
+                        tainted_vars.insert(st.receiver_var.clone(), st.line);
+                    }
                 } else if (sc == "add" || sc == "insert") && st.args_text.len() == 2 {
                     if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
                         containers.list_insert(
@@ -1922,9 +3421,17 @@ fn evaluate_file_against_rules(
                             arg_is_tainted(&st.args_text[1]),
                         );
                     }
+                } else if sc == "clear" && st.args_text.is_empty() {
+                    containers.list_entries.remove(&st.receiver_var);
+                    containers.clear_map(&st.receiver_var);
+                    tainted_vars.remove(&st.receiver_var);
+                } else if sc == "pop" && st.args_text.is_empty() {
+                    let _ = containers.list_pop_last(&st.receiver_var);
                 } else if (sc == "remove" || sc == "pop") && st.args_text.len() == 1 {
                     if let Ok(idx) = st.args_text[0].trim().parse::<usize>() {
                         containers.list_remove(&st.receiver_var, idx);
+                    } else if sc == "pop" {
+                        containers.remove_map_key(&st.receiver_var, &st.args_text[0]);
                     }
                 }
             }
@@ -1943,12 +3450,23 @@ fn evaluate_file_against_rules(
                 {
                     continue;
                 }
+                if rule.cwe == "CWE-601" && is_fixed_prefix_query_only_redirect(rhs) {
+                    continue;
+                }
                 let rhs_ids = extract_identifiers_ascii(rhs);
                 let is_tainted = expr_has_lang_untrusted_source(rhs, lang_key, &rule.sources)
                     || rhs_ids.iter().any(|id| {
                         tainted_vars
                             .get(id.as_str())
-                            .map(|&asn_ln| !is_killed_by_dominator(id, st.line, asn_ln, &ast_sum.dominator_kills))
+                            .map(|&asn_ln| {
+                                !is_killed_by_dominator(
+                                    id,
+                                    st.line,
+                                    asn_ln,
+                                    &rule.cwe,
+                                    &ast_sum.dominator_kills,
+                                )
+                            })
                             .unwrap_or(false)
                     });
                 if !is_tainted {
@@ -1981,11 +3499,97 @@ fn evaluate_file_against_rules(
             if !st.is_call {
                 continue;
             }
-            if !callee_matches_rule(&st.full_callee, &st.short_callee, &rule.callees) {
+
+            let direct_match = callee_matches_rule(&st.full_callee, &st.short_callee, &rule.callees);
+            let mut wrapper_arg_indices: Vec<usize> = Vec::new();
+            if !direct_match && rule.mode == "taint" {
+                if let Some(fwds) = helpers.sink_wrapper_methods.get(st.short_callee.as_str()) {
+                    for fwd in fwds {
+                        if !callee_matches_rule(
+                            &fwd.inner_full_callee,
+                            &fwd.inner_short_callee,
+                            &rule.callees,
+                        ) {
+                            continue;
+                        }
+                        if rule.cwe == "CWE-643"
+                            && lang_key == "python"
+                            && matches!(
+                                fwd.inner_short_callee.as_str(),
+                                "find" | "findall" | "iterfind" | "findtext"
+                            )
+                            && (!file_has_py_xml
+                                || fwd.inner_full_callee.starts_with("re.")
+                                || fwd.inner_full_callee.starts_with("str."))
+                        {
+                            continue;
+                        }
+                        if !rule.arg_must_not_contain_any.is_empty()
+                            && rule
+                                .arg_must_not_contain_any
+                                .iter()
+                                .any(|neg| !neg.is_empty() && fwd.inner_call_text.contains(neg.as_str()))
+                        {
+                            continue;
+                        }
+                        if !rule.arg_must_contain_any.is_empty()
+                            && !rule.arg_must_contain_any.iter().any(|req| {
+                                !req.is_empty()
+                                    && (fwd.inner_call_text.contains(req.as_str())
+                                        || (req == "SAX_EXT_GES_ACTIVE" && file_has_sax_ges))
+                            })
+                        {
+                            continue;
+                        }
+                        if rule.require_single_arg && fwd.inner_arg_idx > 0 {
+                            continue;
+                        }
+                        if !rule.tainted_arg_indices.is_empty()
+                            && !rule.tainted_arg_indices.contains(&fwd.inner_arg_idx)
+                        {
+                            continue;
+                        }
+                        if !wrapper_arg_indices.contains(&fwd.param_idx) {
+                            wrapper_arg_indices.push(fwd.param_idx);
+                        }
+                    }
+                }
+            }
+            if !direct_match && wrapper_arg_indices.is_empty() {
                 continue;
             }
 
-            if !rule.arg_must_not_contain_any.is_empty() {
+            // Gate Python ElementTree `.find` / `.findall` / `.iterfind` / `.findtext` on XML imports & non-`re` receiver
+            if direct_match
+                && rule.cwe == "CWE-643"
+                && lang_key == "python"
+                && matches!(
+                    st.short_callee.as_str(),
+                    "find" | "findall" | "iterfind" | "findtext"
+                )
+            {
+                if !file_has_py_xml
+                    || st.receiver_var == "re"
+                    || st.full_callee.starts_with("re.")
+                    || st.full_callee.starts_with("str.")
+                {
+                    continue;
+                }
+            }
+
+            // Suppress Python `lxml.etree` XXE when a safe `XMLParser(resolve_entities=False)` variable is passed
+            if rule.cwe == "CWE-611" && lang_key == "python" && st.args_text.len() >= 2 {
+                let uses_safe_parser = st.args_text.iter().skip(1).any(|a| {
+                    extract_identifiers_ascii(a)
+                        .iter()
+                        .any(|id| safe_xml_parser_vars.contains(id.as_str()))
+                });
+                if uses_safe_parser {
+                    continue;
+                }
+            }
+
+            if direct_match && !rule.arg_must_not_contain_any.is_empty() {
                 let blocked = rule
                     .arg_must_not_contain_any
                     .iter()
@@ -1994,11 +3598,17 @@ fn evaluate_file_against_rules(
                     continue;
                 }
             }
-            if !rule.arg_must_contain_any.is_empty() {
+            if direct_match && !rule.arg_must_contain_any.is_empty() {
                 let matched_req = rule.arg_must_contain_any.iter().any(|req| {
                     !req.is_empty()
                         && (st.whole_call_text.contains(req.as_str())
-                            || (req == "SAX_EXT_GES_ACTIVE" && file_has_sax_ges))
+                            || (req == "SAX_EXT_GES_ACTIVE" && file_has_sax_ges)
+                            || (req == "SHELL_EXEC_ACTIVE"
+                                && st.args_text.first().is_some_and(|a0| {
+                                    extract_identifiers_ascii(a0)
+                                        .iter()
+                                        .any(|id| shell_cmd_list_vars.contains(id.as_str()))
+                                })))
                 });
                 if !matched_req {
                     continue;
@@ -2031,11 +3641,17 @@ fn evaluate_file_against_rules(
             }
 
             // Default `mode == "taint"`:
-            if st.args_text.is_empty() {
+            let check_pathlib_recv = direct_match
+                && rule.cwe == "CWE-22"
+                && lang_key == "python"
+                && is_python_pathlib_receiver_sink(&st.short_callee, &st.receiver_var);
+
+            if st.args_text.is_empty() && !check_pathlib_recv {
                 continue;
             }
+
             // Parameterized query suppression: e.g. `cursor.execute(sql_const, (uid,))` or `db.Query("... $1", uid)`
-            if rule.require_single_arg && st.args_text.len() >= 2 {
+            if direct_match && rule.require_single_arg && st.args_text.len() >= 2 {
                 let first_arg = &st.args_text[0];
                 let first_ids = extract_identifiers_ascii(first_arg);
                 let first_tainted = expr_has_lang_untrusted_source(first_arg, lang_key, &rule.sources)
@@ -2045,45 +3661,87 @@ fn evaluate_file_against_rules(
                 }
             }
 
-            let check_indices: Vec<usize> = if rule.tainted_arg_indices.is_empty() {
+            let check_indices: Vec<usize> = if !direct_match {
+                wrapper_arg_indices
+            } else if rule.tainted_arg_indices.is_empty() {
                 (0..st.args_text.len()).collect()
             } else {
                 rule.tainted_arg_indices.clone()
             };
 
-            let mut arg_tainted = false;
-            for idx in check_indices {
-                let Some(arg_s) = st.args_text.get(idx) else {
-                    continue;
-                };
-                if is_pure_constant_expr(arg_s) || expr_has_sanitizer_call(arg_s, &rule.sanitizers) {
-                    continue;
-                }
-                if expr_has_lang_untrusted_source(arg_s, lang_key, &rule.sources) {
-                    arg_tainted = true;
-                    break;
-                }
-                let arg_ids = extract_identifiers_ascii(arg_s);
-                for id in arg_ids {
-                    if let Some(&asn_ln) = tainted_vars.get(id.as_str()) {
-                        if !is_killed_by_dominator(&id, st.line, asn_ln, &ast_sum.dominator_kills)
-                        {
-                            // Also check join-point Phi-SSA kills (`!phi.may_tainted` at `join_line <= st.line`)
-                            let phi_clean = ast_sum.phi_nodes.iter().any(|phi| {
-                                phi.var_name.trim_start_matches('$') == id
-                                    && !phi.may_tainted
-                                    && phi.join_line <= st.line
-                                    && asn_ln < phi.join_line
-                            });
-                            if !phi_clean {
-                                arg_tainted = true;
-                                break;
-                            }
-                        }
+            let is_var_live_tainted = |id: &str, expr_ctx: &str| -> bool {
+                if let Some(&asn_ln) = tainted_vars.get(id) {
+                    if !is_killed_by_dominator_in_expr(
+                        id,
+                        st.line,
+                        asn_ln,
+                        &rule.cwe,
+                        expr_ctx,
+                        &ast_sum.dominator_kills,
+                    ) {
+                        let phi_clean = ast_sum.phi_nodes.iter().any(|phi| {
+                            phi.var_name.trim_start_matches('$') == id
+                                && !phi.may_tainted
+                                && phi.join_line <= st.line
+                                && asn_ln < phi.join_line
+                        });
+                        return !phi_clean;
                     }
                 }
-                if arg_tainted {
-                    break;
+                false
+            };
+
+            let mut arg_tainted = false;
+            if check_pathlib_recv {
+                if !is_pure_constant_expr(&st.receiver_var)
+                    && !expr_has_sanitizer_call(&st.receiver_var, &rule.sanitizers)
+                    && (expr_has_lang_untrusted_source(&st.receiver_var, lang_key, &rule.sources)
+                        || extract_identifiers_ascii(&st.receiver_var)
+                            .iter()
+                            .any(|id| is_var_live_tainted(id.as_str(), &st.receiver_var)))
+                {
+                    arg_tainted = true;
+                }
+            }
+
+            if !arg_tainted {
+                for idx in check_indices {
+                    let Some(arg_s) = st.args_text.get(idx) else {
+                        continue;
+                    };
+                    if is_pure_constant_expr(arg_s) || expr_has_sanitizer_call(arg_s, &rule.sanitizers) {
+                        continue;
+                    }
+                    if rule.cwe == "CWE-601" && is_fixed_prefix_query_only_redirect(arg_s) {
+                        continue;
+                    }
+                    if let Some(pt) = resolve_container_or_helper_rhs(
+                        arg_s,
+                        st.line,
+                        lang_key,
+                        rule,
+                        &tainted_vars,
+                        &ast_sum.dominator_kills,
+                        &containers,
+                        helpers,
+                        &local_clean_fns,
+                        &local_source_fns,
+                    ) {
+                        if pt {
+                            arg_tainted = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    if expr_has_lang_untrusted_source(arg_s, lang_key, &rule.sources) {
+                        arg_tainted = true;
+                        break;
+                    }
+                    let arg_ids = extract_identifiers_ascii(arg_s);
+                    if arg_ids.iter().any(|id| is_var_live_tainted(id.as_str(), arg_s)) {
+                        arg_tainted = true;
+                        break;
+                    }
                 }
             }
 

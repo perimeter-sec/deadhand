@@ -29,7 +29,7 @@ sources:
 - searchParams.get
 - location.search
 - location.hash
-param_sources: false
+param_sources: true
 tainted_arg_indices:
 - 0
 remediation: Compile static template files at startup and pass untrusted user data strictly inside the template data context object.

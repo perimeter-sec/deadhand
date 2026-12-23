@@ -17,7 +17,9 @@ callees:
 - .findall
 - .find
 - .iterfind
+- .findtext
 - etree.XPath
+- elementpath.Selector
 sources:
 - request.args
 - request.form
@@ -50,5 +52,7 @@ test_cases:
     code: "def select_account_safe(root, acct_name):\n    return root.xpath(\"//account[@login=$n]\", n=acct_name)\n"
 arg_must_not_contain_any:
 - str.find(
-- .find('
-- .find("
+- re.findall(
+- re.finditer(
+- ".replace('\\'', '&apos;')"
+- '.replace("''", "&apos;")'

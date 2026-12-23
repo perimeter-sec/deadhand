@@ -16,6 +16,10 @@ mode: taint
 callees:
 - fs.readFile
 - fs.readFileSync
+- fs.writeFile
+- fs.writeFileSync
+- fs.promises.readFile
+- fs.promises.writeFile
 - fs.createReadStream
 - res.sendFile
 sources:
@@ -29,7 +33,7 @@ sources:
 - searchParams.get
 - location.search
 - location.hash
-param_sources: false
+param_sources: true
 sanitizers:
 - path.basename
 - sanitizeFilename

@@ -16,6 +16,18 @@ callees:
 - os.system
 - os.popen
 - commands.getoutput
+- commands.getstatusoutput
+- subprocess.getoutput
+- subprocess.getstatusoutput
+- asyncio.create_subprocess_shell
+- pty.spawn
+- os.execl
+- os.execle
+- os.execlp
+- os.execlpe
+- os.spawnl
+- os.spawnle
+- os.spawnlp
 sources:
 - request.args
 - request.form
@@ -23,12 +35,18 @@ sources:
 - request.values
 - request.cookies
 - request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
 - request.GET
 - request.POST
+- request.COOKIES
 - request.query_params
 param_sources: true
 sanitizers:
 - shlex.quote
+- pipes.quote
 - int
 tainted_arg_indices:
 - 0

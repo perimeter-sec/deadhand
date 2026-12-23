@@ -16,6 +16,7 @@ callees:
 - subprocess.Popen
 - subprocess.run
 - subprocess.call
+- subprocess.check_call
 - subprocess.check_output
 sources:
 - request.args
@@ -36,11 +37,13 @@ sources:
 param_sources: true
 sanitizers:
 - shlex.quote
+- pipes.quote
 - int
 tainted_arg_indices:
 - 0
 arg_must_contain_any:
 - shell=True
+- SHELL_EXEC_ACTIVE
 - '''-c'''
 - '"-c"'
 - '''/c'''

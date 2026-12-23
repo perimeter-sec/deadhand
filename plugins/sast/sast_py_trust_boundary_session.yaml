@@ -13,8 +13,13 @@ languages:
 - python
 mode: taint
 callees:
+- .__setitem__
 - session.__setitem__
 - flask.session.__setitem__
+- session.update
+- flask.session.update
+- session.setdefault
+- flask.session.setdefault
 sources:
 - request.args
 - request.form
@@ -30,7 +35,7 @@ sources:
 - request.POST
 - request.COOKIES
 - request.query_params
-param_sources: false
+param_sources: true
 sanitizers:
 - int
 - UUID

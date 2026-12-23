@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-XPATH-ELEMENTPATH
+kind: sast-taint-v1
+title: Python elementpath.select XPath 2.0 Query Evaluated with Unsanitized Input (CWE-643)
+category: Injection / Data-Flow (SAST)
+severity: High
+cvss: 8.2
+cwe: CWE-643
+owasp: A03:2021
+qod: 94
+languages:
+- python
+mode: taint
+callees:
+- elementpath.select
+- elementpath.iter_select
+sources:
+- request.args
+- request.form
+- request.json
+- request.values
+- request.cookies
+- request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
+- request.GET
+- request.POST
+- request.COOKIES
+- request.query_params
+param_sources: true
+sanitizers:
+- int
+- sanitize_xpath_var
+tainted_arg_indices:
+- 1
+arg_must_not_contain_any:
+- ".replace('\\'', '&apos;')"
+- '.replace("''", "&apos;")'
+remediation: "Bind dynamic XPath 2.0 values via `elementpath.select(root, '//user[@id=$uid]', variables={'uid': user_id})` instead of string formatting."
+test_cases:
+  true_positive:
+    language: python
+    code: "import elementpath\ndef query_emp(root, emp_id):\n    q = f\"/Employees/Employee[@id='{emp_id}']\"\n    return elementpath.select(root, q)\n"
+  true_negative:
+    language: python
+    code: "import elementpath\ndef query_emp_safe(root, emp_id):\n    return elementpath.select(root, \"/Employees/Employee[@id=$eid]\", variables={'eid': emp_id})\n"

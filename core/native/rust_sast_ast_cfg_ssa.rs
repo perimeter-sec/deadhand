@@ -503,13 +503,102 @@ fn strip_outer_balanced_parens(mut s: &str) -> &str {
     s
 }
 
-fn extract_guard_var_from_condition(
+fn detect_strict_single_quoted_literal_guard(c: &str) -> Option<String> {
+    // Matches 3-clause disjunction: `not v.startswith("'") or not v.endswith("'") or "'" in v[1:-1]`
+    let mut sw_var = String::new();
+    let mut ew_var = String::new();
+    let mut q_var = String::new();
+    for raw_p in c.split(" or ") {
+        let p = strip_outer_balanced_parens(raw_p);
+        if let Some(nr) = p.strip_prefix("not ") {
+            if let Some(v) = nr
+                .strip_suffix(".startswith('\\'')")
+                .or_else(|| nr.strip_suffix(".startswith(\"'\")"))
+            {
+                let cv = clean_var_ident(v);
+                if !cv.is_empty() && cv.bytes().all(|b| is_ident_byte(b, false)) {
+                    sw_var = cv;
+                }
+            } else if let Some(v) = nr
+                .strip_suffix(".endswith('\\'')")
+                .or_else(|| nr.strip_suffix(".endswith(\"'\")"))
+            {
+                let cv = clean_var_ident(v);
+                if !cv.is_empty() && cv.bytes().all(|b| is_ident_byte(b, false)) {
+                    ew_var = cv;
+                }
+            }
+        } else if let Some(rest) = p.strip_prefix("'\\'' in ").or_else(|| p.strip_prefix("\"'\" in ")) {
+            let base = rest.split('[').next().unwrap_or(rest);
+            let cv = clean_var_ident(base);
+            if !cv.is_empty() && cv.bytes().all(|b| is_ident_byte(b, false)) {
+                q_var = cv;
+            }
+        }
+    }
+    if !sw_var.is_empty() && sw_var == ew_var && sw_var == q_var {
+        Some(sw_var)
+    } else {
+        None
+    }
+}
+
+fn extract_guard_vars_from_condition(
+    cond: &str,
+    lang: SourceLang,
+    recent_err_origins: &HashMap<String, String>,
+) -> Vec<(String, &'static str)> {
+    let c = strip_outer_balanced_parens(cond);
+    let mut out = Vec::new();
+    if c.is_empty() {
+        return out;
+    }
+    // De Morgan disjunction on early-exit (`if BAD_1 or BAD_2: return` -> `!BAD_1 && !BAD_2` post-guard)
+    if !c.contains("&&") && !c.contains(" and ") {
+        if let Some(lit_v) = detect_strict_single_quoted_literal_guard(c) {
+            out.push((lit_v, "strict_single_quoted_literal_guard"));
+        }
+        if c.contains(" || ") {
+            for part in c.split(" || ") {
+                if let Some(hit) = extract_single_guard_clause(part, lang, recent_err_origins) {
+                    if !out.contains(&hit) {
+                        out.push(hit);
+                    }
+                }
+            }
+            return out;
+        }
+        if c.contains(" or ") {
+            for part in c.split(" or ") {
+                if let Some(hit) = extract_single_guard_clause(part, lang, recent_err_origins) {
+                    if !out.contains(&hit) {
+                        out.push(hit);
+                    }
+                }
+            }
+            return out;
+        }
+    }
+    if c.contains("||") || c.contains(" or ") {
+        return out;
+    }
+    if let Some(hit) = extract_single_guard_clause(c, lang, recent_err_origins) {
+        out.push(hit);
+    }
+    out
+}
+
+fn resolve_derived_guard_origin(cand: String, recent_err_origins: &HashMap<String, String>) -> String {
+    recent_err_origins.get(&cand).cloned().unwrap_or(cand)
+}
+
+fn extract_single_guard_clause(
     cond: &str,
     _lang: SourceLang,
     recent_err_origins: &HashMap<String, String>,
 ) -> Option<(String, &'static str)> {
     let c = strip_outer_balanced_parens(cond);
-    if c.is_empty() || c.contains("||") || c.contains(" or ") {
+    if c.is_empty() {
         return None;
     }
     if let Some(semi_pos) = c.find(';') {
@@ -596,6 +685,110 @@ fn extract_guard_var_from_condition(
                 }
             }
         }
+        // Python `if not p.startswith(BASE): return` / `if not str(p).startswith(BASE): return`
+        for p_meth in [".startswith(", ".is_relative_to(", ".startsWith("] {
+            if let Some(mp) = not_rest.find(p_meth) {
+                let arg_slice = not_rest[mp + p_meth.len()..].trim();
+                if arg_slice.starts_with("'\\''")
+                    || arg_slice.starts_with("\"'\"")
+                    || arg_slice.starts_with("'\"'")
+                    || arg_slice.starts_with("\"\\\"\"")
+                {
+                    continue;
+                }
+                let recv = not_rest[..mp]
+                    .trim()
+                    .trim_end_matches(".as_posix()")
+                    .trim_end_matches(".resolve()")
+                    .trim_end_matches(".absolute()")
+                    .trim();
+                let cand = if let Some(inner) = recv
+                    .strip_prefix("os.path.abspath(")
+                    .or_else(|| recv.strip_prefix("os.path.realpath("))
+                    .or_else(|| recv.strip_prefix("os.fspath("))
+                    .or_else(|| recv.strip_prefix("str("))
+                    .and_then(|s| s.strip_suffix(')'))
+                {
+                    clean_var_ident(
+                        inner
+                            .trim_end_matches(".as_posix()")
+                            .trim_end_matches(".resolve()")
+                            .trim_end_matches(".absolute()"),
+                    )
+                } else {
+                    clean_var_ident(recv)
+                };
+                if !cand.is_empty() && cand.bytes().all(|b| is_ident_byte(b, false)) {
+                    return Some((cand, "path_containment_guard"));
+                }
+            }
+        }
+    }
+    // JS/Java `if (!p.startsWith(base)) return`
+    if let Some(bang_rest) = c.strip_prefix('!') {
+        if let Some(mp) = bang_rest.find(".startsWith(") {
+            let recv = clean_var_ident(bang_rest[..mp].trim());
+            if !recv.is_empty() && recv.bytes().all(|b| is_ident_byte(b, true)) {
+                return Some((recv, "path_containment_guard"));
+            }
+        }
+    }
+    for path_tok in [
+        "'../' in ",
+        "\"../\" in ",
+        "'..\\\\' in ",
+        "\"..\\\\\" in ",
+        "'..' in ",
+        "\"..\" in ",
+        "'/' in ",
+        "\"/\" in ",
+        "os.sep in ",
+    ] {
+        if let Some(rest) = c.strip_prefix(path_tok) {
+            let base = rest.split('[').next().unwrap_or(rest);
+            let v = clean_var_ident(base);
+            if !v.is_empty() && v.bytes().all(|b| is_ident_byte(b, false)) {
+                return Some((v, "path_containment_guard"));
+            }
+        }
+    }
+    for (quote_tok, q_kind) in [
+        ("'\\'' in ", "single_quote_rejection_guard"),
+        ("\"'\" in ", "single_quote_rejection_guard"),
+        ("'\"' in ", "double_quote_rejection_guard"),
+        ("\"\\\"\" in ", "double_quote_rejection_guard"),
+    ] {
+        if let Some(rest) = c.strip_prefix(quote_tok) {
+            let base = rest.split('[').next().unwrap_or(rest);
+            let v = clean_var_ident(base);
+            if !v.is_empty() && v.bytes().all(|b| is_ident_byte(b, false)) {
+                return Some((v, q_kind));
+            }
+        }
+    }
+    for url_prop in [".netloc not in ", ".hostname not in ", ".host not in ", ".netloc != ", ".hostname != ", ".host != ", ".origin != "] {
+        if let Some(up) = c.find(url_prop) {
+            let uvar = clean_var_ident(&c[..up]);
+            if !uvar.is_empty() && uvar.bytes().all(|b| is_ident_byte(b, false)) {
+                let orig = resolve_derived_guard_origin(uvar, recent_err_origins);
+                return Some((orig, "url_allowlist_guard"));
+            }
+        }
+    }
+    if c.contains("commonpath(") && c.contains("!=") {
+        if let Some(lb) = c.find('[') {
+            if let Some(rb) = c[lb + 1..].find(']') {
+                for item in c[lb + 1..lb + 1 + rb].split(',') {
+                    let cand = clean_var_ident(item);
+                    if !cand.is_empty()
+                        && cand.bytes().all(|b| is_ident_byte(b, false))
+                        && !c[lb + 1 + rb..].contains(&cand)
+                    {
+                        return Some((cand, "path_containment_guard"));
+                    }
+                }
+            }
+        }
     }
     if let Some(ni_pos) = c.find(" not in ") {
         let lhs = clean_var_ident(&c[..ni_pos]);
@@ -644,6 +837,19 @@ fn extract_positive_guard_var_from_condition(cond: &str) -> Option<(String, &'st
             }
         }
     }
+    for p_meth in [".startswith(", ".is_relative_to(", ".startsWith("] {
+        if let Some(mp) = c.find(p_meth) {
+            let recv = clean_var_ident(
+                c[..mp]
+                    .trim()
+                    .trim_end_matches(".resolve()")
+                    .trim_end_matches(".absolute()"),
+            );
+            if !recv.is_empty() && recv.bytes().all(|b| is_ident_byte(b, true)) {
+                return Some((recv, "path_containment_guard"));
+            }
+        }
+    }
     if let Some(in_pos) = c.find(" in ") {
         if !c.contains(" not in ") {
             let lhs = clean_var_ident(&c[..in_pos]);
@@ -664,6 +870,7 @@ mod ts_compiler {
     struct SsaEnv {
         ver: HashMap<String, u32>,
         tainted: HashMap<String, bool>,
+        proven_clean: HashMap<String, bool>,
     }
 
     struct CfgBuilderState<'a> {
@@ -677,6 +884,7 @@ mod ts_compiler {
         reassignment_kills: usize,
         functions: Vec<IrFunctionSummary>,
         recent_err_origins: HashMap<String, String>,
+        active_try_throw_bounds: Option<(usize, usize, bool)>,
     }
 
     #[inline]
@@ -1216,21 +1424,24 @@ mod ts_compiler {
                         }
                         None
                     });
-                    let alt_opt = stmt.child_by_field_name("alternative").or_else(|| {
-                        let mut a_cur = stmt.walk();
-                        if a_cur.goto_first_child() {
-                            loop {
-                                let n_i = a_cur.node();
-                                if matches!(n_i.kind(), "else_clause" | "elif_clause") {
-                                    return Some(n_i);
-                                }
-                                if !a_cur.goto_next_sibling() {
-                                    break;
-                                }
+                    let mut alt_clauses: Vec<Node<'_>> = Vec::new();
+                    let mut a_cur = stmt.walk();
+                    if a_cur.goto_first_child() {
+                        loop {
+                            let n_i = a_cur.node();
+                            if matches!(n_i.kind(), "elif_clause" | "elseif_clause" | "else_clause") {
+                                alt_clauses.push(n_i);
+                            }
+                            if !a_cur.goto_next_sibling() {
+                                break;
                             }
                         }
-                        None
-                    });
+                    }
+                    if alt_clauses.is_empty() {
+                        if let Some(alt_f) = stmt.child_by_field_name("alternative") {
+                            alt_clauses.push(alt_f);
+                        }
+                    }
 
                     let env_before = env.clone();
                     let mut env_then = env_before.clone();
@@ -1245,92 +1456,197 @@ mod ts_compiler {
                     if then_first_bid < self.blocks.len() {
                         self.blocks[head_bid].succs.push(then_first_bid);
                     }
-
-                    let mut env_else = env_before.clone();
-                    let has_else = alt_opt.is_some();
-                    let else_first_bid = self.blocks.len();
-                    let else_term = if let Some(alt_n) = alt_opt {
-                        let sub_e = subtree_exits_unconditionally(alt_n, self.src, self.lang);
-                        let seq_e = self.eval_stmt_sequence(alt_n, &mut env_else, fn_end_line, in_branch_depth + 1, fn_sum);
-                        sub_e.unwrap_or(seq_e)
-                    } else {
-                        CfgTerminator::Fallthrough
-                    };
-                    if has_else && else_first_bid < self.blocks.len() {
-                        self.blocks[head_bid].succs.push(else_first_bid);
-                    }
-
                     let then_exits = matches!(then_term, CfgTerminator::Return | CfgTerminator::Throw | CfgTerminator::ProcessExit);
-                    let else_exits = has_else
-                        && matches!(else_term, CfgTerminator::Return | CfgTerminator::Throw | CfgTerminator::ProcessExit);
 
-                    if in_branch_depth == 0 && then_exits && !has_else {
-                        if let Some((g_var, g_kind)) =
-                            extract_guard_var_from_condition(&cond_txt, self.lang, &self.recent_err_origins)
-                        {
-                            if e_line + 1 <= fn_end_line {
-                                self.dominator_kills.push(CfgDominatorGuardKill {
+                    let has_any_alt = !alt_clauses.is_empty();
+                    let mut has_true_else = false;
+                    let mut branch_outcomes: Vec<(SsaEnv, CfgTerminator, bool)> = Vec::with_capacity(alt_clauses.len() + 2);
+                    branch_outcomes.push((env_then, then_term.clone(), then_exits));
+
+                    for alt_n in &alt_clauses {
+                        let ak = alt_n.kind();
+                        let mut env_b = env_before.clone();
+                        let b_first_bid = self.blocks.len();
+                        let b_term = if ak == "elif_clause" || ak == "elseif_clause" {
+                            let elif_body = alt_n.child_by_field_name("consequence").or_else(|| {
+                                let mut ec = alt_n.walk();
+                                if ec.goto_first_child() {
+                                    loop {
+                                        let ci = ec.node();
+                                        if matches!(ci.kind(), "block" | "statement_block" | "compound_statement") {
+                                            return Some(ci);
+                                        }
+                                        if !ec.goto_next_sibling() {
+                                            break;
+                                        }
+                                    }
+                                }
+                                None
+                            });
+                            if let Some(eb) = elif_body {
+                                let sub_e = subtree_exits_unconditionally(eb, self.src, self.lang);
+                                let seq_e = self.eval_stmt_sequence(eb, &mut env_b, fn_end_line, in_branch_depth + 1, fn_sum);
+                                sub_e.unwrap_or(seq_e)
+                            } else {
+                                CfgTerminator::Fallthrough
+                            }
+                        } else {
+                            has_true_else = true;
+                            let sub_e = subtree_exits_unconditionally(*alt_n, self.src, self.lang);
+                            let seq_e = self.eval_stmt_sequence(*alt_n, &mut env_b, fn_end_line, in_branch_depth + 1, fn_sum);
+                            sub_e.unwrap_or(seq_e)
+                        };
+                        if b_first_bid < self.blocks.len() {
+                            self.blocks[head_bid].succs.push(b_first_bid);
+                        }
+                        let b_exits = matches!(b_term, CfgTerminator::Return | CfgTerminator::Throw | CfgTerminator::ProcessExit);
+                        branch_outcomes.push((env_b, b_term, b_exits));
+                    }
+
+                    if !has_true_else {
+                        let mut env_fall = env_before.clone();
+                        for v_k in env_fall.ver.keys().cloned().collect::<Vec<_>>() {
+                            env_fall.proven_clean.insert(v_k, false);
+                        }
+                        branch_outcomes.push((env_fall, CfgTerminator::Fallthrough, false));
+                    }
+
+                    let push_scoped_guard_kill = |dom_kills: &mut Vec<CfgDominatorGuardKill>,
+                                                  g_var: String,
+                                                  g_kind: &'static str,
+                                                  exit_term: &CfgTerminator,
+                                                  try_bounds: Option<(usize, usize, bool)>| {
+                        if let Some((try_body_end, try_stmt_end, catches_exit)) = try_bounds {
+                            if e_line + 1 <= try_body_end {
+                                dom_kills.push(CfgDominatorGuardKill {
                                     var_name: g_var.clone(),
                                     guard_line: s_line,
                                     effective_from_line: e_line + 1,
+                                    scope_end_line: try_body_end,
+                                    guard_kind: g_kind,
+                                });
+                            }
+                            let dominates_post_try = match exit_term {
+                                CfgTerminator::Throw => catches_exit,
+                                CfgTerminator::Return | CfgTerminator::ProcessExit => true,
+                                _ => false,
+                            };
+                            if dominates_post_try && try_stmt_end + 1 <= fn_end_line {
+                                dom_kills.push(CfgDominatorGuardKill {
+                                    var_name: g_var,
+                                    guard_line: s_line,
+                                    effective_from_line: try_stmt_end + 1,
                                     scope_end_line: fn_end_line,
                                     guard_kind: g_kind,
                                 });
-                                env_else.tainted.insert(g_var, false);
+                            }
+                        } else if e_line + 1 <= fn_end_line {
+                            dom_kills.push(CfgDominatorGuardKill {
+                                var_name: g_var,
+                                guard_line: s_line,
+                                effective_from_line: e_line + 1,
+                                scope_end_line: fn_end_line,
+                                guard_kind: g_kind,
+                            });
+                        }
+                    };
+
+                    if in_branch_depth == 0 && then_exits && !has_any_alt {
+                        for (g_var, g_kind) in
+                            extract_guard_vars_from_condition(&cond_txt, self.lang, &self.recent_err_origins)
+                        {
+                            push_scoped_guard_kill(
+                                &mut self.dominator_kills,
+                                g_var.clone(),
+                                g_kind,
+                                &then_term,
+                                self.active_try_throw_bounds,
+                            );
+                            if let Some((last_env, _, _)) = branch_outcomes.last_mut() {
+                                last_env.tainted.insert(g_var, false);
                             }
                         }
-                    } else if in_branch_depth == 0 && else_exits && !then_exits {
+                    } else if in_branch_depth == 0
+                        && alt_clauses.len() == 1
+                        && has_true_else
+                        && branch_outcomes.get(1).is_some_and(|(_, _, ex)| *ex)
+                        && !then_exits
+                    {
+                        let else_t = branch_outcomes[1].1.clone();
                         if let Some((g_var, g_kind)) = extract_positive_guard_var_from_condition(&cond_txt) {
-                            if e_line + 1 <= fn_end_line {
-                                self.dominator_kills.push(CfgDominatorGuardKill {
-                                    var_name: g_var.clone(),
-                                    guard_line: s_line,
-                                    effective_from_line: e_line + 1,
-                                    scope_end_line: fn_end_line,
-                                    guard_kind: g_kind,
-                                });
-                                env_then.tainted.insert(g_var, false);
-                            }
+                            push_scoped_guard_kill(
+                                &mut self.dominator_kills,
+                                g_var.clone(),
+                                g_kind,
+                                &else_t,
+                                self.active_try_throw_bounds,
+                            );
+                            branch_outcomes[0].0.tainted.insert(g_var, false);
                         }
                     }
 
-                    if then_exits && else_exits {
+                    let live_envs: Vec<SsaEnv> = branch_outcomes
+                        .into_iter()
+                        .filter(|(_, _, ex)| !*ex)
+                        .map(|(e, _, _)| e)
+                        .collect();
+
+                    if live_envs.is_empty() {
                         return CfgTerminator::Return;
-                    } else if then_exits {
-                        *env = env_else;
-                    } else if else_exits {
-                        *env = env_then;
+                    } else if live_envs.len() == 1 {
+                        *env = live_envs.into_iter().next().unwrap_or_default();
                     } else {
                         let join_ln = e_line + 1;
                         let mut join_phis = Vec::new();
-                        let mut all_vars: HashSet<String> = env_then.ver.keys().cloned().collect();
-                        for k in env_else.ver.keys() {
-                            all_vars.insert(k.clone());
+                        let mut all_vars: HashSet<String> = HashSet::new();
+                        for le in &live_envs {
+                            for k in le.ver.keys() {
+                                all_vars.insert(k.clone());
+                            }
                         }
                         let mut sorted_vars: Vec<String> = all_vars.into_iter().collect();
                         sorted_vars.sort();
                         for v_name in sorted_vars {
-                            let vt = env_then.ver.get(&v_name).copied().unwrap_or(0);
-                            let ve = env_else.ver.get(&v_name).copied().unwrap_or(0);
-                            let tt = env_then.tainted.get(&v_name).copied().unwrap_or(false);
-                            let te = env_else.tainted.get(&v_name).copied().unwrap_or(false);
-                            if vt != ve && (vt > 0 || ve > 0) {
+                            let vb = env_before.ver.get(&v_name).copied().unwrap_or(0);
+                            let vers: Vec<u32> = live_envs
+                                .iter()
+                                .map(|le| le.ver.get(&v_name).copied().unwrap_or(0))
+                                .collect();
+                            let any_ver_diff = vers.windows(2).any(|w| w[0] != w[1]);
+                            let any_ver_pos = vers.iter().any(|&v| v > 0);
+                            let any_t = live_envs
+                                .iter()
+                                .any(|le| le.tainted.get(&v_name).copied().unwrap_or(false));
+                            let all_overwritten_clean = has_true_else
+                                && live_envs.iter().all(|le| {
+                                    let lv = le.ver.get(&v_name).copied().unwrap_or(0);
+                                    let lc = le.proven_clean.get(&v_name).copied().unwrap_or(false);
+                                    let lt = le.tainted.get(&v_name).copied().unwrap_or(false);
+                                    lv != vb && lc && !lt
+                                });
+                            if any_ver_diff && any_ver_pos {
                                 let nv = self.next_ver.get(&v_name).copied().unwrap_or(0) + 1;
                                 self.next_ver.insert(v_name.clone(), nv);
-                                let may_t = tt || te;
+                                let may_t = !all_overwritten_clean || any_t;
                                 env.ver.insert(v_name.clone(), nv);
-                                env.tainted.insert(v_name.clone(), may_t);
+                                env.tainted.insert(v_name.clone(), any_t);
+                                env.proven_clean.insert(v_name.clone(), all_overwritten_clean);
                                 let phi = CfgPhiNode {
                                     var_name: v_name.clone(),
                                     dst_version: nv,
-                                    incoming_versions: vec![vt, ve],
+                                    incoming_versions: vers,
                                     may_tainted: may_t,
                                     join_line: join_ln,
                                 };
                                 self.phi_nodes.push(phi.clone());
                                 join_phis.push(phi);
                                 let was_t = env_before.tainted.get(&v_name).copied().unwrap_or(false);
-                                if in_branch_depth == 0 && has_else && was_t && !may_t && join_ln <= fn_end_line {
+                                if in_branch_depth == 0
+                                    && all_overwritten_clean
+                                    && was_t
+                                    && self.active_try_throw_bounds.is_none()
+                                    && join_ln <= fn_end_line
+                                {
                                     self.reassignment_kills += 1;
                                     self.dominator_kills.push(CfgDominatorGuardKill {
                                         var_name: v_name,
@@ -1341,15 +1657,18 @@ mod ts_compiler {
                                     });
                                 }
                             } else {
-                                if vt > 0 {
-                                    env.ver.insert(v_name.clone(), vt);
+                                if let Some(&v0) = vers.first() {
+                                    if v0 > 0 {
+                                        env.ver.insert(v_name.clone(), v0);
+                                    }
                                 }
-                                env.tainted.insert(v_name, tt || te);
+                                env.tainted.insert(v_name.clone(), any_t);
+                                env.proven_clean.insert(v_name, all_overwritten_clean);
                             }
                         }
                         if !join_phis.is_empty() {
                             let join_bid = self.blocks.len();
-                            if !has_else {
+                            if !has_true_else {
                                 self.blocks[head_bid].succs.push(join_bid);
                             }
                             self.blocks.push(CfgBasicBlock {
@@ -1420,6 +1739,37 @@ mod ts_compiler {
                             }
                         }
                     }
+                    // Walk `try` body with bounded `active_try_throw_bounds` so `raise`/`throw` never leaks into `except` or past swallowed `except`
+                    let prev_try_bounds = self.active_try_throw_bounds;
+                    let mut tw = stmt.walk();
+                    if tw.goto_first_child() {
+                        loop {
+                            let cn = tw.node();
+                            let ck = cn.kind();
+                            if ck == "block" || ck == "statement_block" || ck == "compound_statement" {
+                                let try_body_end = node_end_line(cn);
+                                self.active_try_throw_bounds = Some((try_body_end, e_line, saw_catch && all_catches_exit));
+                                let _ = self.eval_stmt_sequence(cn, env, fn_end_line, in_branch_depth, fn_sum);
+                                self.active_try_throw_bounds = prev_try_bounds;
+                            } else if ck == "finally_clause" {
+                                self.active_try_throw_bounds = prev_try_bounds;
+                                let _ = self.eval_stmt_sequence(cn, env, fn_end_line, in_branch_depth, fn_sum);
+                            } else if matches!(ck, "catch_clause" | "except_clause" | "else_clause") {
+                                self.active_try_throw_bounds = prev_try_bounds;
+                                let mut c_env = env.clone();
+                                let _ = self.eval_stmt_sequence(cn, &mut c_env, fn_end_line, in_branch_depth + 1, fn_sum);
+                            }
+                            if !tw.goto_next_sibling() {
+                                break;
+                            }
+                        }
+                    }
+                    self.active_try_throw_bounds = prev_try_bounds;
+                    blk_start = e_line + 1;
+                    if !wc.goto_next_sibling() {
+                        break;
+                    }
+                    continue;
                 }
 
                 self.extract_stmt_assigns_and_calls(stmt, env, &mut cur_defs, fn_end_line, in_branch_depth, fn_sum);
@@ -1565,10 +1915,27 @@ mod ts_compiler {
                             }
                         }
 
+                        if lhs_bindings.len() == 1 {
+                            if let Some(rhs_n) = rhs_opt {
+                                let rt = node_text(rhs_n, self.src);
+                                for upat in ["urlparse(", "urlsplit(", "new URL("] {
+                                    if let Some(pos) = rt.find(upat) {
+                                        let after = &rt[pos + upat.len()..];
+                                        let rp = after.find([',', ')']).unwrap_or(after.len());
+                                        let src_v = clean_var_ident(&after[..rp]);
+                                        if !src_v.is_empty() && src_v.bytes().all(|b| is_ident_byte(b, false)) {
+                                            self.recent_err_origins.insert(lhs_bindings[0].0.clone(), src_v);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         let ln = node_start_line(cur);
                         for (v_name, _is_fld, _destruct) in lhs_bindings {
                             let prev_ver = self.next_ver.get(&v_name).copied().unwrap_or(0);
                             self.bump_ssa(&v_name, rhs_tainted, env, cur_defs);
+                            env.proven_clean.insert(v_name.clone(), rhs_clean_kill);
                             if in_branch_depth == 0 && prev_ver >= 1 && rhs_clean_kill && ln + 1 <= fn_end_line {
                                 self.reassignment_kills += 1;
                                 self.dominator_kills.push(CfgDominatorGuardKill {
@@ -1726,6 +2093,7 @@ mod ts_compiler {
             reassignment_kills: 0,
             functions: Vec::new(),
             recent_err_origins: HashMap::new(),
+            active_try_throw_bounds: None,
         };
         let mut root_env = SsaEnv::default();
         let _ = state.eval_stmt_sequence(tree.root_node(), &mut root_env, total_lines, 0, &mut None);
@@ -1941,8 +2309,8 @@ fn fallback_analyze_lexical_cfg_ssa(raw_src: &str, lang: SourceLang) -> FileAstC
         let trimmed = raw_ln.trim();
         if trimmed.starts_with("if ") || trimmed.starts_with("if(") {
             let cond = trimmed.trim_start_matches("if").trim();
-            if let Some((gv, gk)) = extract_guard_var_from_condition(cond, lang, &recent_err_origins) {
-                if trimmed.contains("return") || trimmed.contains("throw ") || trimmed.contains("raise ") {
+            if trimmed.contains("return") || trimmed.contains("throw ") || trimmed.contains("raise ") {
+                for (gv, gk) in extract_guard_vars_from_condition(cond, lang, &recent_err_origins) {
                     dominator_kills.push(CfgDominatorGuardKill {
                         var_name: gv,
                         guard_line: lineno,

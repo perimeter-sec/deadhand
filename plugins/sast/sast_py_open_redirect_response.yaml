@@ -14,8 +14,11 @@ languages:
 mode: taint
 callees:
 - HttpResponseRedirect
+- HttpResponsePermanentRedirect
 - RedirectResponse
 - flask.redirect
+- redirect
+- werkzeug.utils.redirect
 sources:
 - request.args
 - request.form
@@ -23,10 +26,15 @@ sources:
 - request.values
 - request.cookies
 - request.headers
+- request.data
+- request.get_data
+- request.get_json
+- request.view_args
 - request.GET
 - request.POST
+- request.COOKIES
 - request.query_params
-param_sources: false
+param_sources: true
 sanitizers:
 - url_has_allowed_host_and_scheme
 - validate_redirect_target

@@ -14,8 +14,21 @@ languages:
 mode: taint
 callees:
 - pickle.loads
+- pickle.load
+- _pickle.loads
+- _pickle.load
+- cPickle.loads
+- cPickle.load
 - marshal.loads
+- marshal.load
+- dill.loads
+- dill.load
+- cloudpickle.loads
+- cloudpickle.load
+- shelve.open
 - yaml.load
+- yaml.unsafe_load
+- yaml.full_load
 sources:
 - request.args
 - request.form

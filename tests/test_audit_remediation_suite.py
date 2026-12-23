@@ -15912,6 +15912,306 @@ def test_m11_rust_spa_rsc_flight_hydration_and_server_actions_boundary() -> None
         rsc_live.server_close()
 
 
+def test_m12_python_pep249_pathlib_dominator_and_jsts_destruct() -> None:
+    from core.native_bridge import fast_rust_eval_declarative_sast_rules
+    from core.plugin_sdk import load_declarative_sast_rules, validate_plugin_target
+
+    root_dir = Path(__file__).resolve().parent.parent
+    rules = load_declarative_sast_rules()
+    assert len(rules) >= 261, len(rules)
+
+    # 1. Validate all 261+ declarative SAST rules including M-12 Python & TS additions (`tp >= 1`, `tn == 0`)
+    v_res = validate_plugin_target(root_dir / "plugins" / "sast")
+    assert v_res.get("ok") is True and v_res.get("sast_rules_checked", 0) >= 261, v_res
+
+    helper_files = [
+        {
+            "path": "html_util.py",
+            "content": (
+                "import html\n"
+                "BASE_DIR = '/srv/docs'\n"
+                "def escape_for_html(val: str) -> str:\n"
+                "    return html.escape(val)\n"
+                "def run_db_script(cur, script_sql: str):\n"
+                "    return cur.executescript(script_sql)\n"
+            ),
+        }
+    ]
+
+    # 2. Positive batch: May-Taint conditional default (`if not p: p = ""`), CWE-scoped HTML helper not masking SQLi/Path,
+    #    pathlib receiver taint, elementpath.select arg-1 taint, match/case constant folding, and TS DTO destructuring
+    tp_files = [
+        {
+            "path": "py_sqli_may_taint.py",
+            "language": "python",
+            "content": (
+                "from flask import request\n"
+                "import html_util\n"
+                "def audit_user(cur):\n"
+                "    uid = request.form.get('uid')\n"
+                "    if not uid:\n"
+                "        uid = ''\n"
+                "    escaped_html = html_util.escape_for_html(uid)\n"
+                "    sql = f\"SELECT id FROM accounts WHERE login = '{escaped_html}'\"\n"
+                "    return html_util.run_db_script(cur, sql)\n"
+            ),
+        },
+        {
+            "path": "py_pathlib_recv_tp.py",
+            "language": "python",
+            "content": (
+                "import pathlib\n"
+                "from flask import request\n"
+                "def load_doc():\n"
+                "    rel = request.args.get('doc')\n"
+                "    choices = 'XYZ'\n"
+                "    pick = choices[0]\n"
+                "    match pick:\n"
+                "        case 'X':\n"
+                "            chosen = rel\n"
+                "        case _:\n"
+                "            chosen = 'index.txt'\n"
+                "    p = pathlib.Path('/srv/docs') / chosen\n"
+                "    return p.read_text()\n"
+            ),
+        },
+        {
+            "path": "py_elementpath_tp.py",
+            "language": "python",
+            "content": (
+                "import io, elementpath\n"
+                "from flask import request\n"
+                "def find_emp(root):\n"
+                "    emp = request.cookies.get('emp')\n"
+                "    buf = io.StringIO()\n"
+                "    buf.write(\"/Employees/Employee[@id='\")\n"
+                "    buf.write(emp)\n"
+                "    buf.write(\"']\")\n"
+                "    return elementpath.select(root, buf.getvalue())\n"
+            ),
+        },
+        {
+            "path": "ts_destruct_tp.ts",
+            "language": "typescript",
+            "content": (
+                "import * as fs from 'fs';\n"
+                "export async function readBundle(req: any) {\n"
+                "  const dto = { safeName: 'manifest.json', targetPath: req.query.file };\n"
+                "  const { targetPath: localFile } = dto;\n"
+                "  return await fs.promises.readFile(localFile, 'utf-8');\n"
+                "}\n"
+            ),
+        },
+    ]
+    tp_rep = fast_rust_eval_declarative_sast_rules(rules, tp_files, helper_files=helper_files)
+    assert tp_rep.get("ok") is True, tp_rep
+    tp_by_file: dict[str, set[str]] = {}
+    for h in tp_rep.get("findings") or []:
+        tp_by_file.setdefault(str(h.get("file")), set()).add(str(h.get("cwe")))
+    assert "CWE-89" in tp_by_file.get("py_sqli_may_taint.py", set()), tp_rep
+    assert "CWE-22" in tp_by_file.get("py_pathlib_recv_tp.py", set()), tp_rep
+    assert "CWE-643" in tp_by_file.get("py_elementpath_tp.py", set()), tp_rep
+    assert "CWE-22" in tp_by_file.get("ts_destruct_tp.ts", set()), tp_rep
+
+    # 3. Negative batch: pathlib `str(p).startswith(...)` dominator guard inside `try:`, De Morgan quote-rejection guard,
+    #    Flask `make_response((clean_body, {'X-Custom': tainted}))`, XPath `[@id=$name]` variable bind, and TS safe DTO property
+    tn_files = [
+        {
+            "path": "py_pathlib_guarded_tn.py",
+            "language": "python",
+            "content": (
+                "import pathlib\n"
+                "from flask import request\n"
+                "def load_doc_safe():\n"
+                "    base = pathlib.Path('/srv/docs').resolve()\n"
+                "    rel = request.args.get('doc', '')\n"
+                "    try:\n"
+                "        p = (base / rel).resolve()\n"
+                "        if not str(p).startswith(str(base)):\n"
+                "            return 'denied'\n"
+                "        return p.read_text()\n"
+                "    except OSError:\n"
+                "        return 'err'\n"
+            ),
+        },
+        {
+            "path": "py_xpath_and_flask_hdr_tn.py",
+            "language": "python",
+            "content": (
+                "import lxml.etree\n"
+                "from flask import Flask, request, make_response\n"
+                "app = Flask(__name__)\n"
+                "@app.route('/employee')\n"
+                "def view_emp():\n"
+                "    name = request.args.get('name', '')\n"
+                "    root = lxml.etree.fromstring(b'<Employees/>', lxml.etree.XMLParser(resolve_entities=False))\n"
+                "    query = f'/Employees/Employee[@emplid=$name]'\n"
+                "    _ = root.xpath(query, name=name)\n"
+                "    body = 'Static summary response'\n"
+                "    resp = make_response((body, {'X-Lookup-Key': name}))\n"
+                "    return resp\n"
+            ),
+        },
+        {
+            "path": "py_eval_quote_guard_tn.py",
+            "language": "python",
+            "content": (
+                "from flask import request\n"
+                "def eval_literal_only():\n"
+                "    bar = request.cookies.get('lit', '')\n"
+                "    if not bar.startswith(\"'\") or not bar.endswith(\"'\") or \"'\" in bar[1:-1]:\n"
+                "        return 'rejected'\n"
+                "    return eval(bar)\n"
+            ),
+        },
+        {
+            "path": "ts_destruct_tn.ts",
+            "language": "typescript",
+            "content": (
+                "import * as fs from 'fs';\n"
+                "export async function readBundleSafe(req: any) {\n"
+                "  const dto = { safeName: 'manifest.json', targetPath: req.query.file };\n"
+                "  const { safeName: localFile } = dto;\n"
+                "  return await fs.promises.readFile(localFile, 'utf-8');\n"
+                "}\n"
+            ),
+        },
+    ]
+    tn_rep = fast_rust_eval_declarative_sast_rules(rules, tn_files, helper_files=helper_files)
+    assert tn_rep.get("ok") is True and len(tn_rep.get("findings") or []) == 0, tn_rep
+
+    # 4. Hostile QA Round-1 regressions: multi-byte UTF-8 sanitizer boundary, flat Python `if/elif/else`,
+    #    `match` numeric boundary (`1` vs `10`), swallowed `try/except` `raise`, bare single-quote guard on `eval`,
+    #    and `HelperSinkForward` preservation of `arg_must_contain_any` (`shell=False` subprocess wrapper = 0 FP)
+    utf8_rep = fast_rust_eval_declarative_sast_rules(
+        [{"id": "R-UTF8", "callees": ["os.system"], "languages": ["python"], "sanitizers": ["λ_esc"], "cwe": "CWE-78"}],
+        [{"path": "u2.py", "language": "python", "content": "import os\ndef f(y):\n    z = aλ_esc(y)\n    os.system(z)\n"}],
+    )
+    assert utf8_rep.get("ok") is True and len(utf8_rep.get("findings") or []) == 1, utf8_rep
+
+    qa_helpers = [
+        {
+            "path": "safe_git.py",
+            "content": (
+                "import subprocess\n"
+                "def safe_diff_helper(p: str):\n"
+                "    return subprocess.run(['git', 'diff', '--', p], check=True)\n"
+            ),
+        },
+        {
+            "path": "DbUtil.java",
+            "content": (
+                "import java.sql.*;\n"
+                "public class DbUtil {\n"
+                "    public static void execRaw(Connection conn, String rawSql) throws Exception {\n"
+                "        Statement st = conn.createStatement();\n"
+                "        st.execute(rawSql);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    qa_files = [
+        {
+            "path": "elif_phi_tp.py",
+            "language": "python",
+            "content": (
+                "import os\nfrom flask import request\n"
+                "def run_a(m: int):\n"
+                "    x = request.args.get('cmd')\n"
+                "    if m == 1:\n        x = 'ls'\n"
+                "    elif m == 2:\n        x = 'pwd'\n"
+                "    os.system(x)\n"
+            ),
+        },
+        {
+            "path": "elif_const_else_tp.py",
+            "language": "python",
+            "content": (
+                "import os\nfrom flask import request\n"
+                "def run_b():\n"
+                "    a = 0\n"
+                "    if a == 1:\n        cmd = 's1'\n"
+                "    elif a == 2:\n        cmd = 's2'\n"
+                "    else:\n        cmd = request.args.get('cmd')\n"
+                "    os.system(cmd)\n"
+            ),
+        },
+        {
+            "path": "match_num_boundary_tp.py",
+            "language": "python",
+            "content": (
+                "import os\nfrom flask import request\n"
+                "def run_c():\n"
+                "    x = 1\n"
+                "    match x:\n"
+                "        case 10:\n            cmd = 'echo safe'\n"
+                "        case 1:\n            cmd = request.args.get('cmd')\n"
+                "    os.system(cmd)\n"
+            ),
+        },
+        {
+            "path": "swallowed_raise_tp.py",
+            "language": "python",
+            "content": (
+                "from flask import request\n"
+                "def read_d():\n"
+                "    p = request.args.get('p')\n"
+                "    try:\n"
+                "        if '../' in p:\n            raise ValueError('bad')\n"
+                "    except ValueError:\n        pass\n"
+                "    return open(p, 'r')\n"
+            ),
+        },
+        {
+            "path": "bare_squote_eval_tp.py",
+            "language": "python",
+            "content": (
+                "from flask import request\n"
+                "def eval_e():\n"
+                "    code = request.args.get('c')\n"
+                "    if \"'\" in code:\n        return 'no'\n"
+                "    return eval(code)\n"
+            ),
+        },
+        {
+            "path": "safe_subproc_wrapper_tn.py",
+            "language": "python",
+            "content": (
+                "from flask import request\nimport safe_git\n"
+                "def diff_f():\n"
+                "    p = request.args.get('p')\n"
+                "    return safe_git.safe_diff_helper(p)\n"
+            ),
+        },
+        {
+            "path": "JavaTypedWrapTp.java",
+            "language": "java",
+            "content": (
+                "import java.sql.*;\nimport javax.servlet.http.*;\n"
+                "public class JavaTypedWrapTp {\n"
+                "    public void handle(HttpServletRequest request, Connection c) throws Exception {\n"
+                "        String q = \"SELECT * FROM t WHERE k = '\" + request.getParameter(\"k\") + \"'\";\n"
+                "        DbUtil.execRaw(c, q);\n"
+                "    }\n"
+                "}\n"
+            ),
+        },
+    ]
+    qa_rep = fast_rust_eval_declarative_sast_rules(rules, qa_files, helper_files=qa_helpers)
+    assert qa_rep.get("ok") is True, qa_rep
+    qa_by_f: dict[str, set[str]] = {}
+    for h in qa_rep.get("findings") or []:
+        qa_by_f.setdefault(str(h.get("file")), set()).add(str(h.get("cwe")))
+    assert "CWE-78" in qa_by_f.get("elif_phi_tp.py", set()), qa_rep
+    assert "CWE-78" in qa_by_f.get("elif_const_else_tp.py", set()), qa_rep
+    assert "CWE-78" in qa_by_f.get("match_num_boundary_tp.py", set()), qa_rep
+    assert "CWE-22" in qa_by_f.get("swallowed_raise_tp.py", set()), qa_rep
+    assert "CWE-94" in qa_by_f.get("bare_squote_eval_tp.py", set()), qa_rep
+    assert "safe_subproc_wrapper_tn.py" not in qa_by_f, qa_rep
+    assert "CWE-89" in qa_by_f.get("JavaTypedWrapTp.java", set()), qa_rep
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -16043,4 +16343,5 @@ if __name__ == "__main__":
     test_m09_nvt_v3_safe_expr_dsl_cpp17_mmh3_parity_and_top45_appliance_dag()
     test_m10_58_ai_mlops_vector_agentic_and_mcp_sse_streamable_http_pack()
     test_m11_rust_spa_rsc_flight_hydration_and_server_actions_boundary()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_130_OF_130")
+    test_m12_python_pep249_pathlib_dominator_and_jsts_destruct()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_131_OF_131")
