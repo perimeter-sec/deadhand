@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-CMDI-EXECVP-FILE
+kind: sast-taint-v1
+title: "C/C++ execvp / execvpe / posix_spawnp Untrusted Binary Path Search (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "execvp"
+- "execvpe"
+- "posix_spawnp"
+param_sources: true
+sanitizers:
+- "allowlist_binary"
+tainted_arg_indices:
+- 0
+remediation: "Invoke `execve` with an absolute allowlisted binary path instead of PATH-searching `execvp`."
+test_cases:
+  true_positive:
+    language: c
+    code: "void launch_tool(const char *prog, char *const argv[]) {\n    execvp(prog, argv);\n}\n"
+  true_negative:
+    language: c
+    code: "void launch_tool_safe(char *const argv[]) {\n    execvp(\"/usr/bin/env\", argv);\n}\n"

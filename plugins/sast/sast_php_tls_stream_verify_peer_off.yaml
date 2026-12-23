@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-TLS-STREAM-VERIFYPEER-OFF
+kind: sast-taint-v1
+title: "PHP stream_context_create Disabling SSL verify_peer Validation (CWE-295)"
+category: "Cryptographic Posture (SAST)"
+severity: High
+cvss: 7.8
+cwe: CWE-295
+owasp: A02:2021
+qod: 95
+languages:
+- php
+mode: call-ast
+callees:
+- "stream_context_create"
+arg_must_contain_any:
+- "'verify_peer' => false"
+- "\"verify_peer\" => false"
+remediation: "Keep `'verify_peer' => true` and `'verify_peer_name' => true` in all PHP SSL stream contexts."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction makeCtx() {\n  return stream_context_create(['ssl' => ['verify_peer' => false]]);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction makeCtxSafe() {\n  return stream_context_create(['ssl' => ['verify_peer' => true, 'verify_peer_name' => true]]);\n}\n"

@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-GRPC-USEPLAINTEXT
+kind: sast-taint-v1
+title: "Java gRPC ManagedChannelBuilder Enabling Cleartext usePlaintext() Transport (CWE-295)"
+category: "Cryptographic Posture (SAST)"
+severity: High
+cvss: 7.5
+cwe: CWE-295
+owasp: A02:2021
+qod: 94
+languages:
+- java
+mode: call-ast
+callees:
+- "grpcBuilder.usePlaintext"
+remediation: "Use `useTransportSecurity()` with TLS 1.3 / mTLS credentials on gRPC client channels."
+test_cases:
+  true_positive:
+    language: java
+    code: "public class RpcCfg {\n    public void configure(io.grpc.ManagedChannelBuilder<?> grpcBuilder) {\n        grpcBuilder.usePlaintext();\n    }\n}\n"
+  true_negative:
+    language: java
+    code: "public class RpcCfg {\n    public void configureSafe(io.grpc.ManagedChannelBuilder<?> grpcBuilder) {\n        grpcBuilder.useTransportSecurity();\n    }\n}\n"

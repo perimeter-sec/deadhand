@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-SSRF-RESTTEMPLATE
+kind: sast-taint-v1
+title: "Kotlin Spring RestTemplate getForObject / postForObject Untrusted Target URL SSRF (CWE-918)"
+category: "Server-Side Request Forgery (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A10:2021
+qod: 94
+languages:
+- kotlin
+mode: taint
+callees:
+- "restTemplate.getForObject"
+- "restTemplate.getForEntity"
+param_sources: true
+sanitizers:
+- "allowlistUri"
+tainted_arg_indices:
+- 0
+remediation: "Validate target hosts against an explicit origin allowlist and block private/IMDS CIDR ranges."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun callPartner(restTemplate: RestTemplate, url: String): Any? {\n    return restTemplate.getForObject(url, String::class.java)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun callPartnerSafe(restTemplate: RestTemplate, url: String): Any? {\n    val safe = allowlistUri(url)\n    return restTemplate.getForObject(safe, String::class.java)\n}\n"

@@ -1,0 +1,36 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-CMDI-SPAWN-SHELL-TRUE
+kind: sast-taint-v1
+title: "TypeScript/JS child_process.spawn / spawnSync with shell: true Option (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- javascript
+- typescript
+- tsx
+mode: taint
+callees:
+- "child_process.spawn"
+- "child_process.spawnSync"
+- "cp.spawn"
+- "cp.spawnSync"
+param_sources: true
+tainted_arg_indices:
+- 0
+- 1
+arg_must_contain_any:
+- "shell: true"
+- "shell:true"
+remediation: "Remove `{ shell: true }` so `spawn` passes arguments directly via `execve` without shell evaluation."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function archive(cp: any, dir: string) {\n  return cp.spawn('tar', ['-cf', 'a.tar', dir], { shell: true });\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function archiveSafe(cp: any, dir: string) {\n  return cp.spawn('tar', ['-cf', 'a.tar', dir], { shell: false });\n}\n"

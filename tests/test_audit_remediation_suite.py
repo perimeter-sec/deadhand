@@ -16776,6 +16776,286 @@ def test_m13_java_8hop_cha_bean_xxe_zipslip_spel():
         assert "NIST CSF 2.0" in str(ctrl.get("nist_csf_2") or "")
 
 
+def test_m14_ccpp_buffer_bounds_multi_carrier_and_400_yaml_rules():
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.native_bridge import fast_rust_eval_declarative_sast_rules
+    from core.plugin_sdk import load_declarative_sast_rules, validate_plugin_target
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    sast_dir = Path(__file__).resolve().parent.parent / "plugins" / "sast"
+    val_rep = validate_plugin_target(sast_dir)
+    assert val_rep.get("ok") is True and int(val_rep.get("passed") or 0) >= 400, val_rep
+    rules = load_declarative_sast_rules(sast_dir)
+    assert len(rules) >= 400, len(rules)
+
+    # 1. Stack, alloca, heap malloc(10) vs 10*sizeof(int), off-by-one CWE-193, malloc(sizeof(ptr)) CWE-467, & array index
+    bad_ccpp = (
+        "#include <stdlib.h>\n#include <string.h>\n"
+        "typedef union { int * first; int * second; } PtrUnion;\n"
+        "void bad_suite(int idx, const char *net_in) {\n"
+        "    char stack_small[8];\n"
+        "    char src16[16];\n"
+        "    memset(src16, 'A', 15);\n"
+        "    memcpy(stack_small, src16, 16);\n"
+        "    int *heap_short = (int *)malloc(10);\n"
+        "    int src_ints[10] = {0};\n"
+        "    PtrUnion u;\n"
+        "    u.first = heap_short;\n"
+        "    int *dst = u.second;\n"
+        "    memmove(dst, src_ints, 10 * sizeof(int));\n"
+        "    int grid[10] = {0};\n"
+        "    if (idx >= 0) { grid[idx] = 1; }\n"
+        "}\n"
+    )
+    bad_hits = fast_rust_eval_declarative_sast_rules(rules, [{"path": "bad_bounds.c", "content": bad_ccpp}]).get("findings", [])
+    bad_cwes = {h.get("cwe") for h in bad_hits}
+    assert "CWE-121" in bad_cwes and "CWE-122" in bad_cwes, bad_hits
+
+    # 2. Safe stack/heap capacities, full 0 <= idx < 10 bound guard, & internal variadic vprintf helper -> 0 FPs
+    good_ccpp = (
+        "#include <stdarg.h>\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
+        "static void safe_va_sink(const char *fmt, ...) {\n"
+        "    va_list args;\n"
+        "    va_start(args, fmt);\n"
+        "    vprintf(fmt, args);\n"
+        "    va_end(args);\n"
+        "}\n"
+        "void good_suite(int idx) {\n"
+        "    char stack_ok[16];\n"
+        "    char src16[16];\n"
+        "    memset(src16, 'A', 15);\n"
+        "    memcpy(stack_ok, src16, 16);\n"
+        "    int *heap_ok = (int *)malloc(10 * sizeof(int));\n"
+        "    int src_ints[10] = {0};\n"
+        "    memmove(heap_ok, src_ints, 10 * sizeof(int));\n"
+        "    int grid[10] = {0};\n"
+        "    if (idx >= 0 && idx < (10)) { grid[idx] = 1; }\n"
+        "    safe_va_sink(\"%s\", \"fixed\");\n"
+        "}\n"
+    )
+    good_hits = fast_rust_eval_declarative_sast_rules(rules, [{"path": "good_bounds.c", "content": good_ccpp}]).get("findings", [])
+    assert good_hits == [], good_hits
+
+    # 3. Multi-carrier C++ virtual dispatch + #ifdef _WIN32/#else POSIX macro expansion + Ruby bang/block CST
+    cpp_virt = [
+        {
+            "path": "Runner.h",
+            "content": (
+                "class BaseRunner { public: virtual void action(char * data) const = 0; };\n"
+                "class PosixRunner : public BaseRunner { public: virtual void action(char * data) const; };\n"
+            ),
+        },
+        {
+            "path": "Main.cpp",
+            "content": (
+                "#ifdef _WIN32\n#define CMD_BIN \"cmd.exe\"\n#define CMD_A1 \"/c\"\n"
+                "#else\n#define CMD_BIN \"/bin/sh\"\n#define CMD_A1 \"-c\"\n#endif\n"
+                "#define CMD_PAYLOAD data\n"
+                "void PosixRunner::action(char * data) const {\n"
+                "    execl(CMD_BIN, CMD_BIN, CMD_A1, CMD_PAYLOAD, NULL);\n"
+                "}\n"
+                "void entry(void) {\n"
+                "    char buf[128] = \"\";\n"
+                "    char * data = buf;\n"
+                "    fgets(data, 100, stdin);\n"
+                "    const BaseRunner &r = PosixRunner();\n"
+                "    r.action(data);\n"
+                "}\n"
+            ),
+        },
+    ]
+    virt_hits = fast_rust_eval_declarative_sast_rules(rules, [cpp_virt[1]], [cpp_virt[0]]).get("findings", [])
+    assert any(h.get("cwe") == "CWE-78" for h in virt_hits), virt_hits
+
+    # 4. Round-14 Hostile QA Regressions:
+    #    - malformed `new T][4;` fuzz panic resistance,
+    #    - multi-byte UTF-8 string `"あ"` (3B + NUL = 4B) in `char u8[4]` -> 0 FP,
+    #    - `#if !defined(_WIN32)` + `#if 1 / #elif / #else` POSIX branch accuracy,
+    #    - no backwards taint before `int n = recv(sock, cmd, ...)` -> 0 FP,
+    #    - multi-level `char **pp = malloc(10 * sizeof(*pp))` & `double **dp = malloc(sizeof(dp))` -> 0 FP,
+    #    - early-exit `if (idx < 0 || (size_t)idx >= (sizeof(dst) / sizeof(dst[0]))) return -1;` -> 0 FP,
+    #    - ISO C99 `strncpy(dst10, "hello", 100)` zero-pad overflow -> CWE-121 TP,
+    #    - universal call-site `proven_safe_lines` (`copy_h("ok")` + `copy_h(tainted)`) -> CWE-120 TP,
+    #    - Ruby `attrs = params.permit!`, `attrs = params.require(:u).permit!`, `User.create(params.permit!)` -> CWE-915 TP.
+    qa_safe_ccpp = (
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n"
+        "#if !defined(_WIN32)\n#define SAFE_CMD \"/usr/bin/id\"\n#else\n#define SAFE_CMD bad_var\n#endif\n"
+        "#if 1\n#define BRANCH_OK 16\n#elif 1\n#define BRANCH_OK 2\n#else\n#define BRANCH_OK 1\n#endif\n"
+        "int qa_zero_fp(int sock, const char *bad_var, double *d_ref) {\n"
+        "    int *fuzz = new int][4;\n"
+        "    (void)fuzz;\n"
+        "    char u8[4];\n"
+        "    strcpy(u8, \"\\xe3\\x81\\x82\");\n"
+        "    char utf8_direct[4];\n"
+        "    strcpy(utf8_direct, \"あ\");\n"
+        "    char **pp = (char **)malloc(10 * sizeof(*pp));\n"
+        "    char *src_ptrs[10] = {0};\n"
+        "    memcpy(pp, src_ptrs, 10 * sizeof(char *));\n"
+        "    double **dp = (double **)malloc(sizeof(dp));\n"
+        "    *dp = d_ref;\n"
+        "    char cmd[BRANCH_OK];\n"
+        "    snprintf(cmd, sizeof(cmd), \"%s\", SAFE_CMD);\n"
+        "    system(cmd);\n"
+        "    int n = recv(sock, cmd, sizeof(cmd) - 1, 0);\n"
+        "    int dst[10] = {0};\n"
+        "    if (n < 0 || (size_t)n >= (sizeof(dst) / sizeof(dst[0]))) { return -1; }\n"
+        "    dst[n] = 42;\n"
+        "    return dst[0];\n"
+        "}\n"
+    )
+    qa_safe_hits = fast_rust_eval_declarative_sast_rules(rules, [{"path": "qa_safe.cpp", "content": qa_safe_ccpp}]).get("findings", [])
+    assert qa_safe_hits == [], qa_safe_hits
+
+    qa_tp_ccpp = (
+        "#include <stdio.h>\n#include <string.h>\n"
+        "static void copy_h(const char *s) {\n"
+        "    char d[8];\n"
+        "    strcpy(d, s);\n"
+        "}\n"
+        "void qa_must_catch(void) {\n"
+        "    char dst10[10];\n"
+        "    strncpy(dst10, \"hello\", 100);\n"
+        "    copy_h(\"ok\");\n"
+        "    char ext[128] = \"\";\n"
+        "    fgets(ext, 100, stdin);\n"
+        "    copy_h(ext);\n"
+        "}\n"
+    )
+    qa_tp_hits = fast_rust_eval_declarative_sast_rules(rules, [{"path": "qa_tp.c", "content": qa_tp_ccpp}]).get("findings", [])
+    qa_tp_cwes = {h.get("cwe") for h in qa_tp_hits}
+    assert "CWE-121" in qa_tp_cwes and "CWE-120" in qa_tp_cwes, qa_tp_hits
+
+    rb_bang_src = (
+        "def create_user(params)\n"
+        "  a1 = params.permit!\n"
+        "  a2 = params.require(:user).permit!\n"
+        "  User.create(params.permit!)\n"
+        "end\n"
+    )
+    rb_hits = [
+        h for h in fast_rust_eval_declarative_sast_rules(rules, [{"path": "users_controller.rb", "content": rb_bang_src}]).get("findings", [])
+        if h.get("rule_id") == "SAST-RB-AUTHZ-PARAMS-PERMIT-BANG"
+    ]
+    assert {h.get("line") for h in rb_hits} == {2, 3, 4}, rb_hits
+
+    # 5. Round-2 Hostile QA Regressions:
+    #    - D14-R2-1: `int idx = 0; scanf("%d", &idx); if (idx < 0 || idx >= 10) return -1; dst[idx] = 42;` -> 0 FP,
+    #                `int data = -1; fscanf(stdin, "%d", &data); if (data >= 0) { buf[data] = 1; }` -> CWE-121 TP,
+    #    - D14-R2-2: braceless `if (k >= 10)\n puts("warn");\n buf[k] = 1;\n return;` -> CWE-121 TP (not masked by trailing return),
+    #    - D14-R2-3: C-casted RHS reader `ssize_t r = (ssize_t)read(fd, &m, sizeof(m)); arr[m] = 1;` -> CWE-121 TP.
+    r2_safe = (
+        "#include <stdio.h>\n"
+        "int r2_guarded(void) {\n"
+        "    int idx = 0;\n"
+        "    int dst[10] = {0};\n"
+        "    scanf(\"%d\", &idx);\n"
+        "    if (idx < 0 || idx >= 10) {\n"
+        "        return -1;\n"
+        "    }\n"
+        "    dst[idx] = 42;\n"
+        "    return dst[0];\n"
+        "}\n"
+    )
+    assert fast_rust_eval_declarative_sast_rules(rules, [{"path": "r2_safe.c", "content": r2_safe}]).get("findings", []) == []
+
+    r2_tp = (
+        "#include <stdio.h>\n#include <unistd.h>\n"
+        "void r2_bad_fscanf(void) {\n"
+        "    int data = -1;\n"
+        "    int buf[10] = {0};\n"
+        "    fscanf(stdin, \"%d\", &data);\n"
+        "    if (data >= 0) {\n"
+        "        buf[data] = 1;\n"
+        "    }\n"
+        "}\n"
+        "void r2_bad_braceless_and_cast(int fd) {\n"
+        "    int k = 0;\n"
+        "    int m = 0;\n"
+        "    int buf[10] = {0};\n"
+        "    int arr[10] = {0};\n"
+        "    scanf(\"%d\", &k);\n"
+        "    if (k >= 10)\n"
+        "        puts(\"warn\");\n"
+        "    buf[k] = 1;\n"
+        "    ssize_t r = (ssize_t)read(fd, &m, sizeof(m));\n"
+        "    (void)r;\n"
+        "    arr[m] = 1;\n"
+        "    return;\n"
+        "}\n"
+    )
+    r2_hits = [
+        h for h in fast_rust_eval_declarative_sast_rules(rules, [{"path": "r2_tp.c", "content": r2_tp}]).get("findings", [])
+        if h.get("cwe") == "CWE-121"
+    ]
+    assert {h.get("line") for h in r2_hits} == {8, 19, 22}, r2_hits
+
+    # 6. Round-3 Hostile QA Regressions:
+    #    - D14-R3-1: C++ `T &data` mutated via `fscanf`/`fgets` without `=`, C pointer `&idx` out-param,
+    #                unknown-RHS reassignment invalidating `int_const`, and stale `active_upper_guards` eviction on re-read,
+    #    - D14-R3-2: String-literal `"usage: fgets(cmd, 16, stdin)"` -> 0 FP; `can_read(fd) && read(fd, &m, sizeof(m))` -> TP,
+    #    - D14-R3-3: Comment/blank line between `}` and `else` does not synthesize false early-exit dominator guard.
+    r3_safe = (
+        "#include <stdlib.h>\n"
+        "void r3_no_string_lit_fp(void) {\n"
+        "    char cmd[16] = \"id\";\n"
+        "    const char *help = \"usage: fgets(cmd, 16, stdin)\";\n"
+        "    (void)help;\n"
+        "    system(cmd);\n"
+        "}\n"
+    )
+    assert fast_rust_eval_declarative_sast_rules(rules, [{"path": "r3_safe.c", "content": r3_safe}]).get("findings", []) == []
+
+    r3_tp = (
+        "#include <stdio.h>\n#include <unistd.h>\n"
+        "static int can_read(int fd) { return fd >= 0; }\n"
+        "static void bad_ref_src(int &data) {\n"
+        "    fscanf(stdin, \"%d\", &data);\n"
+        "}\n"
+        "void r3_all_cases(int fd) {\n"
+        "    int data = -1;\n"
+        "    int buf1[10] = {0};\n"
+        "    bad_ref_src(data);\n"
+        "    if (data >= 0) { buf1[data] = 1; }\n"
+        "    int idx = 0;\n"
+        "    int buf2[10] = {0};\n"
+        "    scanf(\"%d\", &idx);\n"
+        "    if (idx < 0 || idx >= 10) { return; }\n"
+        "    buf2[idx] = 1;\n"
+        "    scanf(\"%d\", &idx);\n"
+        "    buf2[idx] = 2;\n"
+        "    int m = 0;\n"
+        "    int buf3[10] = {0};\n"
+        "    if (can_read(fd) && read(fd, &m, sizeof(m)) > 0) {\n"
+        "        if (m >= 10) {\n"
+        "            return;\n"
+        "        }\n"
+        "        /* comment before else */\n"
+        "        else {\n"
+        "            m = m + 0;\n"
+        "        }\n"
+        "    }\n"
+        "    int q = 0;\n"
+        "    int buf4[10] = {0};\n"
+        "    if (can_read(fd) && read(fd, &q, sizeof(q)) > 0) {\n"
+        "        buf4[q] = 1;\n"
+        "    }\n"
+        "}\n"
+    )
+    r3_hits = [
+        h for h in fast_rust_eval_declarative_sast_rules(rules, [{"path": "r3_tp.cpp", "content": r3_tp}]).get("findings", [])
+        if h.get("cwe") == "CWE-121"
+    ]
+    assert {h.get("line") for h in r3_hits} == {11, 18, 33}, r3_hits
+
+    for cwe_id in ("CWE-121", "CWE-122", "CWE-193", "CWE-467", "CWE-614"):
+        f_triad = {"cwe": cwe_id, "title": f"Static Verification ({cwe_id})", "category": "Memory Safety (SAST)", "asset": "src/buf.c:14"}
+        assert "sed -n" in build_safe_reproducer(f_triad)
+        p_txt = build_fix_patch_snippet(f_triad)
+        assert p_txt and p_txt != "Apply vendor security hardening baseline.", (cwe_id, p_txt)
+        comp = map_finding_compliance_controls(f_triad)
+        assert comp.get("mitre_attack_v15") and comp.get("nist_csf_2"), (cwe_id, comp)
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -16909,4 +17189,5 @@ if __name__ == "__main__":
     test_m11_rust_spa_rsc_flight_hydration_and_server_actions_boundary()
     test_m12_python_pep249_pathlib_dominator_and_jsts_destruct()
     test_m13_java_8hop_cha_bean_xxe_zipslip_spel()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_132_OF_132")
+    test_m14_ccpp_buffer_bounds_multi_carrier_and_400_yaml_rules()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_133_OF_133")

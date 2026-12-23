@@ -15,8 +15,13 @@ mode: taint
 callees:
 - "std::ifstream"
 - "std::ofstream"
+- "std::fstream"
 - "ifstream"
 - "ofstream"
+- "fstream"
+- "ifstream.open"
+- "ofstream.open"
+- "fstream.open"
 param_sources: true
 sanitizers:
 - "canonical_jail"

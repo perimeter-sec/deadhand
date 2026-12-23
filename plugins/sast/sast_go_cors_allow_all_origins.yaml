@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-CORS-ALLOWALL
+kind: sast-taint-v1
+title: "Go rs/cors cors.AllowAll Permissive Cross-Origin Policy (CWE-346)"
+category: "Authentication & Access Control (SAST)"
+severity: Medium
+cvss: 6.5
+cwe: CWE-346
+owasp: A05:2021
+qod: 93
+languages:
+- go
+mode: call-ast
+callees:
+- "cors.AllowAll"
+remediation: "Use `cors.New(cors.Options{AllowedOrigins: []string{\"https://app.example.com\"}})`."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nfunc mw() interface{} {\n\treturn cors.AllowAll()\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nfunc mwSafe() interface{} {\n\treturn cors.Default()\n}\n"

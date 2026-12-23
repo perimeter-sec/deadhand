@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-DESER-PICKLE-FROM-SLICE
+kind: sast-taint-v1
+title: "Rust serde-pickle from_slice / from_reader Untrusted Pickle Stream Deserialization (CWE-502)"
+category: "Insecure Deserialization (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-502
+owasp: A08:2021
+qod: 93
+languages:
+- rust
+mode: taint
+callees:
+- "serde_pickle::from_slice"
+- "serde_pickle::de::from_slice"
+param_sources: true
+sanitizers:
+- "verify_ed25519_payload"
+tainted_arg_indices:
+- 0
+remediation: "Use strongly-typed `serde_json::from_slice` with bounded input size instead of Python Pickle formats."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn decode_job(raw: &[u8]) {\n    let _ = serde_pickle::from_slice(raw, Default::default());\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn decode_job_safe(raw: &[u8]) {\n    let verified = verify_ed25519_payload(raw);\n    let _ = serde_pickle::from_slice(verified, Default::default());\n}\n"

@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CORS-RACK-WILDCARD
+kind: sast-taint-v1
+title: "Ruby Rack::Cors Configured with Wildcard origins '*' Policy (CWE-346)"
+category: "Authentication & Access Control (SAST)"
+severity: Medium
+cvss: 6.5
+cwe: CWE-346
+owasp: A05:2021
+qod: 92
+languages:
+- ruby
+mode: call-ast
+callees:
+- "cors.origins"
+arg_must_contain_any:
+- "'*'"
+- "\"*\""
+remediation: "Specify explicit trusted HTTPS origins in `Rack::Cors` (`origins 'https://app.example.com'`)."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def setup_cors(cors)\n  cors.origins('*')\nend\n"
+  true_negative:
+    language: ruby
+    code: "def setup_cors_safe(cors)\n  cors.origins('https://app.example.com')\nend\n"

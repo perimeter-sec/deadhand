@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-SQLI-BUN-NEWRAW
+kind: sast-taint-v1
+title: "Go uptrace/bun db.NewRaw Unparameterized SQL Query (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.5
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- go
+mode: taint
+callees:
+- "db.NewRaw"
+param_sources: true
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: "Pass `?` placeholders in `db.NewRaw(\"SELECT * FROM users WHERE id = ?\", id)`."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nfunc find(db *BunDB, uid string) {\n\tdb.NewRaw(\"SELECT * FROM users WHERE id = \" + uid)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nfunc findSafe(db *BunDB, uid string) {\n\tdb.NewRaw(\"SELECT * FROM users WHERE id = ?\", uid)\n}\n"

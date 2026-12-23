@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-CMDI-CGI-HANDLER
+kind: sast-taint-v1
+title: "Go net/http/cgi.Handler Executing Untrusted CGI Script Path (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-78
+owasp: A03:2021
+qod: 92
+languages:
+- go
+mode: taint
+callees:
+- "exec.LookPath"
+param_sources: true
+sanitizers:
+- "allowlistToolName"
+tainted_arg_indices:
+- 0
+remediation: "Resolve external tool binaries from static configuration constants rather than user-supplied binary names."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nimport \"os/exec\"\nfunc findBin(userTool string) (string, error) {\n\treturn exec.LookPath(userTool)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nimport \"os/exec\"\nfunc findBinSafe() (string, error) {\n\treturn exec.LookPath(\"git\")\n}\n"

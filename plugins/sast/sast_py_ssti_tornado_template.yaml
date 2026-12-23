@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SSTI-TORNADO-TEMPLATE
+kind: sast-taint-v1
+title: "Python tornado.template.Template Untrusted Inline Template Compilation (CWE-1336)"
+category: "Server-Side Template Injection (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-1336
+owasp: A03:2021
+qod: 96
+languages:
+- python
+mode: taint
+callees:
+- "tornado.template.Template"
+param_sources: true
+tainted_arg_indices:
+- 0
+remediation: "Load static template files via `tornado.template.Loader('/app/templates').load('view.html')`."
+test_cases:
+  true_positive:
+    language: python
+    code: "import tornado.template\ndef compile_view(raw_tpl: str):\n    return tornado.template.Template(raw_tpl)\n"
+  true_negative:
+    language: python
+    code: "import tornado.template\ndef compile_view_safe():\n    return tornado.template.Template(\"<html>{{ title }}</html>\")\n"

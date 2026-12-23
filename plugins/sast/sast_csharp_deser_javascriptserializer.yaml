@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-DESER-SIMPLETYPERESOLVER
+kind: sast-taint-v1
+title: "C# JavaScriptSerializer with SimpleTypeResolver Arbitrary Type Resolution (CWE-502)"
+category: "Insecure Deserialization (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-502
+owasp: A08:2021
+qod: 96
+languages:
+- csharp
+mode: call-ast
+callees:
+- "JavaScriptSerializer"
+arg_must_contain_any:
+- "SimpleTypeResolver"
+remediation: "Replace `JavaScriptSerializer(new SimpleTypeResolver())` with `System.Text.Json.JsonSerializer`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class S { public void Init() { var js = new JavaScriptSerializer(new SimpleTypeResolver()); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class S { public void Init() { var js = new JavaScriptSerializer(); } }\n"

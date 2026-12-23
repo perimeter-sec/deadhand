@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-SQLI-OLEDB-ODBC
+kind: sast-taint-v1
+title: "C# OleDbCommand / OdbcCommand Concatenated SQL Query (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- csharp
+mode: taint
+callees:
+- "OleDbCommand"
+- "OdbcCommand"
+param_sources: true
+sanitizers:
+- "Parameters.Add"
+tainted_arg_indices:
+- 0
+remediation: "Use `?` positional placeholders in `OleDbCommand`/`OdbcCommand` and bind values via `cmd.Parameters.Add`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class Db { public object Q(string userId, OleDbConnection c) { return new OleDbCommand(\"SELECT * FROM t WHERE id=\" + userId, c); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class Db { public object Q(OleDbConnection c) { return new OleDbCommand(\"SELECT * FROM t WHERE id = ?\", c); } }\n"

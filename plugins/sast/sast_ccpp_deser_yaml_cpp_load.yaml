@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-DESER-BOOST-ARCHIVE
+kind: sast-taint-v1
+title: "C++ Boost.Serialization Polymorphic Archive Untrusted Stream Load (CWE-502)"
+category: "Insecure Deserialization (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-502
+owasp: A08:2021
+qod: 91
+languages:
+- cpp
+mode: taint
+callees:
+- "boost::archive::text_iarchive"
+- "boost::archive::binary_iarchive"
+param_sources: true
+sanitizers:
+- "verify_hmac_stream"
+tainted_arg_indices:
+- 0
+remediation: "Authenticate serialized streams with HMAC-SHA256 or use schema-bounded Protobuf / FlatBuffers."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void load_obj(std::istream &untrusted_in) {\n    boost::archive::binary_iarchive(untrusted_in);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void load_obj_safe(std::istream &untrusted_in) {\n    auto ok = verify_hmac_stream(untrusted_in);\n    boost::archive::binary_iarchive(ok);\n}\n"

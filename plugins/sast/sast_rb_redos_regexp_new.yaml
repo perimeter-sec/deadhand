@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-REDOS-REGEXP-NEW
+kind: sast-taint-v1
+title: "Ruby Regexp.new / Regexp.compile Untrusted Pattern ReDoS Risk (CWE-1333)"
+category: "Denial of Service (SAST)"
+severity: Medium
+cvss: 6.5
+cwe: CWE-1333
+owasp: A05:2021
+qod: 91
+languages:
+- ruby
+mode: taint
+callees:
+- "Regexp.new"
+- "Regexp.compile"
+param_sources: true
+sanitizers:
+- "Regexp.escape"
+tainted_arg_indices:
+- 0
+remediation: "Escape user search terms via `Regexp.escape(term)` or configure `Regexp.timeout = 0.05` (Ruby 3.2+)."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def build_matcher(raw_pat)\n  Regexp.new(raw_pat)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def build_matcher_safe(raw_pat)\n  Regexp.new(Regexp.escape(raw_pat))\nend\n"

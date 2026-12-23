@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-CRYPTO-JAVA-UTIL-RANDOM
+kind: sast-taint-v1
+title: "Kotlin Non-Cryptographic java.util.Random Token Generation (CWE-330)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.4
+cwe: CWE-330
+owasp: A02:2021
+qod: 92
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "java.util.Random"
+remediation: "Use `java.security.SecureRandom()` for generating tokens, nonces, and OTP secrets."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun tokenRng(): Any {\n    return java.util.Random()\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun tokenRngSafe(): Any {\n    return java.security.SecureRandom()\n}\n"

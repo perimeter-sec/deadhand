@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-XXE-XERCES-DTD
+kind: sast-taint-v1
+title: "C++ Xerces-C XML Parser Enabling External DTD / Entity Resolution (CWE-611)"
+category: "XML External Entity (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-611
+owasp: A05:2021
+qod: 94
+languages:
+- cpp
+mode: call-ast
+callees:
+- "setLoadExternalDTD"
+- "setDisableDefaultEntityResolution"
+arg_must_contain_any:
+- "true"
+arg_must_not_contain_any:
+- "setDisableDefaultEntityResolution(true)"
+remediation: "Call `parser->setDisableDefaultEntityResolution(true)` and `parser->setLoadExternalDTD(false)`."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void cfg_xml(XercesDOMParser *p) {\n    p->setLoadExternalDTD(true);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void cfg_xml_safe(XercesDOMParser *p) {\n    p->setLoadExternalDTD(false);\n}\n"

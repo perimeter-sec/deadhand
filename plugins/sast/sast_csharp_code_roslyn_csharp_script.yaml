@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-CODE-ROSLYN-SCRIPT
+kind: sast-taint-v1
+title: "C# Roslyn CSharpScript.EvaluateAsync Untrusted Code Execution (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-94
+owasp: A03:2021
+qod: 97
+languages:
+- csharp
+mode: taint
+callees:
+- "CSharpScript.EvaluateAsync"
+- "CSharpScript.RunAsync"
+param_sources: true
+sanitizers:
+- "AllowlistedFormula"
+tainted_arg_indices:
+- 0
+remediation: "Remove dynamic Roslyn C# compilation on user input; evaluate expressions with a declarative safe AST DSL."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class E { public object Eval(string code) { return CSharpScript.EvaluateAsync(code); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class E { public object Eval() { return CSharpScript.EvaluateAsync(\"1 + 2\"); } }\n"

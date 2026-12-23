@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-ZIPSLIP-EXTRACTTO
+kind: sast-taint-v1
+title: "PHP ZipArchive / PharData extractTo Untrusted Destination or Unchecked Entries (CWE-22)"
+category: "Path Traversal (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-22
+owasp: A01:2021
+qod: 93
+languages:
+- php
+mode: taint
+callees:
+- "zip.extractTo"
+- "phar.extractTo"
+param_sources: true
+sanitizers:
+- "realpath"
+tainted_arg_indices:
+- 0
+remediation: "Validate every `getNameIndex($i)` entry against `..` and leading `/` and extract into a static `realpath`-verified directory."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction unpackUpload($zip, $destDir) {\n  return $zip->extractTo($destDir);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction unpackUploadSafe($zip) {\n  return $zip->extractTo('/var/app/uploads/staging');\n}\n"

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-PERM-CHMOD-0777
+kind: sast-taint-v1
+title: "C/C++ chmod / fchmod World-Writable 0777 or 0666 File Mode (CWE-732)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.8
+cwe: CWE-732
+owasp: A05:2021
+qod: 95
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "chmod"
+- "fchmod"
+arg_must_contain_any:
+- "0777"
+- "0666"
+remediation: "Apply least-privilege file modes (`0600` for secrets/configs, `0750` for directories)."
+test_cases:
+  true_positive:
+    language: c
+    code: "int relax_perm(const char *p) {\n    return chmod(p, 0777);\n}\n"
+  true_negative:
+    language: c
+    code: "int strict_perm(const char *p) {\n    return chmod(p, 0600);\n}\n"

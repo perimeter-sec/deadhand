@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SQLI-DUCKDB-CLICKHOUSE
+kind: sast-taint-v1
+title: "Python DuckDB / ClickHouse Connect Unparameterized Analytics SQL Query (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- python
+mode: taint
+callees:
+- "duckdb.sql"
+- "ch_client.command"
+param_sources: true
+tainted_arg_indices:
+- 0
+require_single_arg: true
+remediation: "Pass bound parameters (`duckdb.execute('SELECT * FROM events WHERE org = ?', [org])`) instead of f-strings."
+test_cases:
+  true_positive:
+    language: python
+    code: "import duckdb\ndef query_events(org_id: str):\n    return duckdb.sql(f\"SELECT * FROM events WHERE org = '{org_id}'\")\n"
+  true_negative:
+    language: python
+    code: "import duckdb\ndef query_events_safe():\n    return duckdb.sql(\"SELECT count(*) FROM events\")\n"

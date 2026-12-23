@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-CORS-SETISORIGINALLOWED-TRUE
+kind: sast-taint-v1
+title: "C# ASP.NET CORS SetIsOriginAllowed Wildcard Lambda Returning true (CWE-346)"
+category: "Authentication & Access Control (SAST)"
+severity: High
+cvss: 7.7
+cwe: CWE-346
+owasp: A05:2021
+qod: 95
+languages:
+- csharp
+mode: call-ast
+callees:
+- "policy.SetIsOriginAllowed"
+- "builder.SetIsOriginAllowed"
+arg_must_contain_any:
+- "=> true"
+remediation: "Replace `SetIsOriginAllowed(_ => true)` with explicit `policy.WithOrigins(\"https://app.example.com\")`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class Startup { public void Cfg(CorsPolicyBuilder policy) { policy.SetIsOriginAllowed(origin => true); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class Startup { public void Cfg(CorsPolicyBuilder policy) { policy.WithOrigins(\"https://portal.example.com\"); } }\n"

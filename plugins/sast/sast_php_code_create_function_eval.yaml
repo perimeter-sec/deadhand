@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-CODE-CREATE-FUNCTION
+kind: sast-taint-v1
+title: "PHP Deprecated create_function Dynamic Eval-Backed Lambda Injection (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-94
+owasp: A03:2021
+qod: 96
+languages:
+- php
+mode: taint
+callees:
+- "create_function"
+param_sources: true
+tainted_arg_indices:
+- 0
+- 1
+remediation: "Replace deprecated `create_function` (which executes `eval()` internally) with static PHP closures (`fn($x) => ...`)."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction buildSorter($expr) {\n  return create_function('$a,$b', $expr);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction buildSorterSafe() {\n  return create_function('$a,$b', 'return $a <=> $b;');\n}\n"

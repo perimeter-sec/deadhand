@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-SSTI-TERA-ONEOFF
+kind: sast-taint-v1
+title: "Rust Tera::one_off / render_str Untrusted Template Evaluation (CWE-1336)"
+category: "Server-Side Template Injection (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-1336
+owasp: A03:2021
+qod: 94
+languages:
+- rust
+mode: taint
+callees:
+- "Tera::one_off"
+- "tera.render_str"
+param_sources: true
+tainted_arg_indices:
+- 0
+remediation: "Register static template files in `Tera::new(\"templates/**/*\")` and pass user values only through `tera::Context`."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn render_custom(user_tpl: &str, ctx: &Context) {\n    let _ = Tera::one_off(user_tpl, ctx, true);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn render_custom_safe(ctx: &Context) {\n    let _ = Tera::one_off(\"Hello {{ name }}\", ctx, true);\n}\n"

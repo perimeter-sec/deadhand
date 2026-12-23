@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SSRF-JSOUP-CONNECT
+kind: sast-taint-v1
+title: "Java Jsoup.connect Untrusted Remote URL Server-Side Request Forgery (CWE-918)"
+category: "Server-Side Request Forgery (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A10:2021
+qod: 94
+languages:
+- java
+mode: taint
+callees:
+- "Jsoup.connect"
+param_sources: true
+sanitizers:
+- "validatePublicHttpsUrl"
+tainted_arg_indices:
+- 0
+remediation: "Allowlist target origins and verify resolved IPs are outside private, loopback, and IMDS blocks before `Jsoup.connect`."
+test_cases:
+  true_positive:
+    language: java
+    code: "public class Scraper {\n    public Object previewUrl(String pageUrl) {\n        return Jsoup.connect(pageUrl);\n    }\n}\n"
+  true_negative:
+    language: java
+    code: "public class Scraper {\n    public Object previewUrlSafe(String pageUrl) {\n        String ok = validatePublicHttpsUrl(pageUrl);\n        return Jsoup.connect(ok);\n    }\n}\n"

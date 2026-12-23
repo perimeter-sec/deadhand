@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-CMDI-NIX-EXECVE
+kind: sast-taint-v1
+title: "Rust nix::unistd::execve / execvp Untrusted Executable Path Execution (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- rust
+mode: taint
+callees:
+- "nix::unistd::execve"
+- "nix::unistd::execvp"
+param_sources: true
+sanitizers:
+- "allowlist_bin"
+tainted_arg_indices:
+- 0
+remediation: "Execute only static allowlisted binary `CStr` constants via `execve`."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn exec_tool(bin: &CStr, args: &[&CStr], env: &[&CStr]) {\n    let _ = nix::unistd::execve(bin, args, env);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn exec_tool_safe(bin: &CStr, args: &[&CStr], env: &[&CStr]) {\n    let clean = allowlist_bin(bin);\n    let _ = nix::unistd::execve(clean, args, env);\n}\n"

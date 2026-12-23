@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-XPATH-SELECT
+kind: sast-taint-v1
+title: "TypeScript/JS xpath.select / document.evaluate Untrusted XPath Query (CWE-643)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-643
+owasp: A03:2021
+qod: 94
+languages:
+- javascript
+- typescript
+- tsx
+mode: taint
+callees:
+- "xpath.select"
+- "xpath.select1"
+param_sources: true
+sanitizers:
+- "sanitizeXPath"
+tainted_arg_indices:
+- 0
+remediation: "Validate identifiers against `/^[A-Za-z0-9_-]+$/` before interpolating into XPath expressions."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function findNode(xpath: any, doc: any, userQuery: string) {\n  return xpath.select(userQuery, doc);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function findNodeSafe(xpath: any, doc: any) {\n  return xpath.select('//item[@active=\"true\"]', doc);\n}\n"

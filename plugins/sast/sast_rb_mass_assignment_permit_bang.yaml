@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-AUTHZ-PARAMS-PERMIT-BANG
+kind: sast-taint-v1
+title: "Ruby on Rails Strong Parameters params.permit! Unrestricted Mass Assignment (CWE-915)"
+category: "Authentication & Access Control (SAST)"
+severity: High
+cvss: 8.1
+cwe: CWE-915
+owasp: A01:2021
+qod: 95
+languages:
+- ruby
+mode: call-ast
+callees:
+- "params.permit!"
+remediation: "Explicitly allowlist permitted attributes via `params.require(:user).permit(:display_name, :locale)`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def user_attrs(params)\n  params.permit!\nend\n"
+  true_negative:
+    language: ruby
+    code: "def user_attrs_safe(params)\n  params.permit(:display_name)\nend\n"

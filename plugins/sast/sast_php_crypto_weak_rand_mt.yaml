@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-CRYPTO-MT-RAND
+kind: sast-taint-v1
+title: "PHP mt_rand / lcg_value Non-Cryptographic PRNG Usage (CWE-330)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.4
+cwe: CWE-330
+owasp: A02:2021
+qod: 93
+languages:
+- php
+mode: call-ast
+callees:
+- "mt_rand"
+- "lcg_value"
+- "srand"
+- "mt_srand"
+remediation: "Replace `mt_rand()` / `lcg_value()` with CSPRNG `random_int()` or `bin2hex(random_bytes(32))`."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction nextOtp() {\n  return mt_rand(100000, 999999);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction nextOtpSafe() {\n  return random_int(100000, 999999);\n}\n"

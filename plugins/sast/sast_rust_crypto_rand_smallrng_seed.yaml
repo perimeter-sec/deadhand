@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-CRYPTO-SEED-FROM-U64
+kind: sast-taint-v1
+title: "Rust SmallRng / StdRng Seeded Deterministically via seed_from_u64 (CWE-330)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.6
+cwe: CWE-330
+owasp: A02:2021
+qod: 94
+languages:
+- rust
+mode: call-ast
+callees:
+- "SmallRng::seed_from_u64"
+- "StdRng::seed_from_u64"
+remediation: "Seed security-sensitive generators from OS entropy via `OsRng` or `StdRng::from_entropy()`."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn make_rng() {\n    let _ = SmallRng::seed_from_u64(12345);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn make_rng_safe() {\n    let _ = StdRng::from_entropy();\n}\n"

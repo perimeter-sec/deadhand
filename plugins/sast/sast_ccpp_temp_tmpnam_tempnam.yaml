@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-TEMP-TMPNAM
+kind: sast-taint-v1
+title: "C/C++ Predictable tmpnam / tempnam TOCTOU Temporary Path Generation (CWE-377)"
+category: "Memory Safety (SAST)"
+severity: Medium
+cvss: 6.7
+cwe: CWE-377
+owasp: A01:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "tmpnam"
+- "tempnam"
+remediation: "Replace `tmpnam`/`tempnam` with `mkostemp(tmpl, O_CLOEXEC)` which atomically creates the file with `0600` mode."
+test_cases:
+  true_positive:
+    language: c
+    code: "char *make_tmp(char *buf) {\n    return tmpnam(buf);\n}\n"
+  true_negative:
+    language: c
+    code: "int make_tmp_safe(char *tmpl) {\n    return mkstemp(tmpl);\n}\n"

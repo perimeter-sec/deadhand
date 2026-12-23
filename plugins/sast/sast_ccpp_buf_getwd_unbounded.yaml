@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-BUF-GETWD
+kind: sast-taint-v1
+title: "C/C++ Deprecated getwd() Unbounded Working-Directory Buffer Write (CWE-120)"
+category: "Memory Safety (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-120
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "getwd"
+remediation: "Replace `getwd(buf)` with bounded `getcwd(buf, sizeof(buf))`."
+test_cases:
+  true_positive:
+    language: c
+    code: "char *cwd_bad(char *buf) {\n    return getwd(buf);\n}\n"
+  true_negative:
+    language: c
+    code: "char *cwd_good(char *buf) {\n    return getcwd(buf, 256);\n}\n"

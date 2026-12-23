@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-SQLI-DOCTRINE-DQL
+kind: sast-taint-v1
+title: "PHP Doctrine EntityManager createQuery / Connection executeQuery Dynamic SQL/DQL (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- php
+mode: taint
+callees:
+- "em.createQuery"
+- "conn.executeQuery"
+- "conn.executeStatement"
+param_sources: true
+sanitizers:
+- "intval"
+tainted_arg_indices:
+- 0
+remediation: "Use named DQL/SQL placeholders (`:email`) with `->setParameter('email', $email)`."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction queryUsers($em, $email) {\n  $dql = \"SELECT u FROM App\\\\User u WHERE u.email = '\" . $email . \"'\";\n  return $em->createQuery($dql);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction queryUsersSafe($em) {\n  return $em->createQuery('SELECT u FROM App\\\\User u WHERE u.email = :email');\n}\n"

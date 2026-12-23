@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-CRYPTO-CREATECIPHER-NO-IV
+kind: sast-taint-v1
+title: "TypeScript/JS Node crypto.createCipher Deprecated Static-MD5 Key/IV Derivation (CWE-327)"
+category: "Cryptographic Posture (SAST)"
+severity: High
+cvss: 7.6
+cwe: CWE-327
+owasp: A02:2021
+qod: 96
+languages:
+- javascript
+- typescript
+- tsx
+mode: call-ast
+callees:
+- "crypto.createCipher"
+- "crypto.createDecipher"
+remediation: "Use `crypto.createCipheriv('aes-256-gcm', key, crypto.randomBytes(12))` with HKDF/scrypt key derivation."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import * as crypto from 'crypto';\nexport function encLegacy(pw: string) {\n  return crypto.createCipher('aes192', pw);\n}\n"
+  true_negative:
+    language: typescript
+    code: "import * as crypto from 'crypto';\nexport function encSafe(key: Buffer, iv: Buffer) {\n  return crypto.createCipheriv('aes-256-gcm', key, iv);\n}\n"

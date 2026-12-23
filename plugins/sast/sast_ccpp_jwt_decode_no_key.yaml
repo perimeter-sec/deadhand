@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-JWT-LIBJWT-NOKEY
+kind: sast-taint-v1
+title: "C/C++ libjwt jwt_decode with NULL Verification Key (CWE-347)"
+category: "Authentication & Access Control (SAST)"
+severity: Critical
+cvss: 9.1
+cwe: CWE-347
+owasp: A07:2021
+qod: 95
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "jwt_decode"
+arg_must_contain_any:
+- "NULL, 0"
+- "nullptr, 0"
+remediation: "Pass a pinned public key and non-zero key length to `jwt_decode` and check `jwt_get_alg(jwt)`."
+test_cases:
+  true_positive:
+    language: c
+    code: "int parse_tok(void **jwt, const char *tok) {\n    return jwt_decode(jwt, tok, NULL, 0);\n}\n"
+  true_negative:
+    language: c
+    code: "int parse_tok_safe(void **jwt, const char *tok, const unsigned char *pub, int plen) {\n    return jwt_decode(jwt, tok, pub, plen);\n}\n"

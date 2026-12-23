@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-CRYPTO-ECB-CIPHER
+kind: sast-taint-v1
+title: "Rust RustCrypto Block Cipher Instantiated in Deterministic ECB Mode (CWE-327)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 95
+languages:
+- rust
+mode: call-ast
+callees:
+- "Aes128EcbEnc::new"
+- "Aes256EcbEnc::new"
+- "Ecb::new_from_slices"
+remediation: "Use `aes_gcm::Aes256Gcm` or `chacha20poly1305::ChaCha20Poly1305` AEAD constructions."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn init_ecb(key: &[u8]) {\n    let _ = Aes256EcbEnc::new(key.into());\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn init_gcm(key: &[u8]) {\n    let _ = Aes256Gcm::new(key.into());\n}\n"

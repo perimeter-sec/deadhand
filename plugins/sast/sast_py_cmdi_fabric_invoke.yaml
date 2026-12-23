@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-CMDI-FABRIC-INVOKE
+kind: sast-taint-v1
+title: "Python Fabric / Invoke Connection.run / sudo Untrusted Remote Shell Command (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.7
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- python
+mode: taint
+callees:
+- "fabric_conn.run"
+- "fabric_conn.sudo"
+- "invoke_ctx.run"
+param_sources: true
+sanitizers:
+- "shlex.quote"
+tainted_arg_indices:
+- 0
+remediation: "Quote every interpolated argument with `shlex.quote()` and validate target service identifiers against an allowlist."
+test_cases:
+  true_positive:
+    language: python
+    code: "def restart_remote(fabric_conn, svc_name: str):\n    return fabric_conn.run(f\"systemctl status {svc_name}\")\n"
+  true_negative:
+    language: python
+    code: "import shlex\ndef restart_remote_safe(fabric_conn, svc_name: str):\n    safe = shlex.quote(svc_name)\n    return fabric_conn.run(safe)\n"

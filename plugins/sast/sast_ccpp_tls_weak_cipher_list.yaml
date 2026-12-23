@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-TLS-WEAK-CIPHER-LIST
+kind: sast-taint-v1
+title: "C/C++ OpenSSL SSL_CTX_set_cipher_list Enabling NULL / EXPORT / RC4 Suites (CWE-327)"
+category: "Cryptographic Posture (SAST)"
+severity: High
+cvss: 7.8
+cwe: CWE-327
+owasp: A02:2021
+qod: 95
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "SSL_CTX_set_cipher_list"
+- "SSL_set_cipher_list"
+arg_must_contain_any:
+- "aNULL"
+- "eNULL"
+- "EXPORT"
+- "ALL:NULL"
+- "RC4"
+remediation: "Configure modern AEAD cipher lists (`ECDHE+AESGCM:ECDHE+CHACHA20:!aNULL:!eNULL:!EXPORT:!RC4`)."
+test_cases:
+  true_positive:
+    language: c
+    code: "void cfg_tls(void *ctx) {\n    SSL_CTX_set_cipher_list(ctx, \"ALL:eNULL:RC4\");\n}\n"
+  true_negative:
+    language: c
+    code: "void cfg_tls_safe(void *ctx) {\n    SSL_CTX_set_cipher_list(ctx, \"ECDHE-ECDSA-AES256-GCM-SHA384\");\n}\n"

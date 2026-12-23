@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-SSTI-VELOCITY-EVAL
+kind: sast-taint-v1
+title: "Kotlin Apache Velocity / Pebble Inline Template String Evaluation (CWE-1336)"
+category: "Server-Side Template Injection (SAST)"
+severity: Critical
+cvss: 9.5
+cwe: CWE-1336
+owasp: A03:2021
+qod: 95
+languages:
+- kotlin
+mode: taint
+callees:
+- "Velocity.evaluate"
+- "pebbleEngine.getLiteralTemplate"
+param_sources: true
+tainted_arg_indices:
+- 0
+- 3
+remediation: "Load static classpath templates and bind untrusted values exclusively as template context variables."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun evalTpl(pebbleEngine: PebbleEngine, rawTpl: String): Any {\n    return pebbleEngine.getLiteralTemplate(rawTpl)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun evalTplSafe(pebbleEngine: PebbleEngine): Any {\n    return pebbleEngine.getLiteralTemplate(\"Hello {{ user }}\")\n}\n"

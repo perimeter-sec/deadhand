@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-JWT-PARSE-CLAIMS-UNSIGNED
+kind: sast-taint-v1
+title: "Kotlin JJWT parseClaimsJwt Unsigned JWT Acceptance (CWE-347)"
+category: "Authentication & Access Control (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-347
+owasp: A07:2021
+qod: 96
+languages:
+- kotlin
+mode: taint
+callees:
+- "jwtParser.parseClaimsJwt"
+param_sources: true
+sanitizers:
+- "parseSignedClaims"
+tainted_arg_indices:
+- 0
+remediation: "Call `parseClaimsJws(token)` / `parseSignedClaims(token)` with a pinned `verifyWith(secretKey)` parser."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun readClaims(jwtParser: JwtParser, token: String): Any {\n    return jwtParser.parseClaimsJwt(token)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun readClaimsSafe(jwtParser: JwtParser): Any {\n    return jwtParser.parseClaimsJwt(\"eyJhbGciOiJub25lIn0.e30.\")\n}\n"

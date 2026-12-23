@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-SSTI-HANDLEBARS-RENDER
+kind: sast-taint-v1
+title: "Rust Handlebars render_template Untrusted Template String Injection (CWE-1336)"
+category: "Server-Side Template Injection (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-1336
+owasp: A03:2021
+qod: 93
+languages:
+- rust
+mode: taint
+callees:
+- "hbs.render_template"
+param_sources: true
+tainted_arg_indices:
+- 0
+remediation: "Pre-register named templates with `register_template_file` and render via `hbs.render(\"welcome\", &data)`."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn hbs_eval(hbs: &Handlebars, raw_tpl: &str, data: &Value) {\n    let _ = hbs.render_template(raw_tpl, data);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn hbs_eval_safe(hbs: &Handlebars, data: &Value) {\n    let _ = hbs.render_template(\"<h1>{{title}}</h1>\", data);\n}\n"

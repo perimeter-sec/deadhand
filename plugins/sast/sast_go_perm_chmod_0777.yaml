@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-PERM-CHMOD-0777
+kind: sast-taint-v1
+title: "Go os.Chmod / os.MkdirAll World-Writable 0777 or 0666 File Mode (CWE-732)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.8
+cwe: CWE-732
+owasp: A05:2021
+qod: 95
+languages:
+- go
+mode: call-ast
+callees:
+- "os.Chmod"
+- "os.OpenFile"
+arg_must_contain_any:
+- "0777"
+- "0o777"
+- "0666"
+- "0o666"
+remediation: "Use `0o600` for sensitive files and `0o750` for application directories."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nimport \"os\"\nfunc badPerm(f string) error {\n\treturn os.Chmod(f, 0777)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nimport \"os\"\nfunc goodPerm(f string) error {\n\treturn os.Chmod(f, 0600)\n}\n"

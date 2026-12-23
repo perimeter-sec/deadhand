@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-GRPC-USEPLAINTEXT
+kind: sast-taint-v1
+title: "Kotlin gRPC ManagedChannelBuilder Configured with Cleartext usePlaintext() (CWE-295)"
+category: "Cryptographic Posture (SAST)"
+severity: High
+cvss: 7.5
+cwe: CWE-295
+owasp: A02:2021
+qod: 94
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "channelBuilder.usePlaintext"
+remediation: "Enable TLS transport security (`useTransportSecurity()`) with mTLS or verified CA roots on gRPC channels."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun cfgChannel(channelBuilder: ManagedChannelBuilder<*>) {\n    channelBuilder.usePlaintext()\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun cfgChannelSafe(channelBuilder: ManagedChannelBuilder<*>) {\n    channelBuilder.useTransportSecurity()\n}\n"

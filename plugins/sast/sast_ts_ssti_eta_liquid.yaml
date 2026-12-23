@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-SSTI-ETA-RENDERSTRING
+kind: sast-taint-v1
+title: "TypeScript/JS Eta / Squirrelly renderString Untrusted Template Evaluation (CWE-1336)"
+category: "Server-Side Template Injection (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-1336
+owasp: A03:2021
+qod: 95
+languages:
+- javascript
+- typescript
+- tsx
+mode: taint
+callees:
+- "eta.renderString"
+- "eta.compile"
+- "Sqrl.render"
+param_sources: true
+tainted_arg_indices:
+- 0
+remediation: "Load static template files from disk via `eta.render('welcome.eta', data)` instead of `renderString(userInput)`."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function renderBanner(eta: any, tpl: string, ctx: any) {\n  return eta.renderString(tpl, ctx);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function renderBannerSafe(eta: any, ctx: any) {\n  return eta.renderString('<h1><%= it.title %></h1>', ctx);\n}\n"

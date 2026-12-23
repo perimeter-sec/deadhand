@@ -1,0 +1,34 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-FMT-FPRINTF-SYSLOG
+kind: sast-taint-v1
+title: "C/C++ fprintf / vfprintf / syslog Externally Controlled Format String (CWE-134)"
+category: "Memory Safety (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-134
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "fprintf"
+- "vfprintf"
+- "dprintf"
+- "syslog"
+- "vsyslog"
+param_sources: true
+sanitizers:
+- "sanitize_fmt"
+tainted_arg_indices:
+- 1
+remediation: "Always pass a constant format string literal at argument 1: `fprintf(stream, \"%s\", user_str)` / `syslog(LOG_INFO, \"%s\", user_str)`."
+test_cases:
+  true_positive:
+    language: c
+    code: "#include <stdio.h>\nvoid log_err(FILE *fp, const char *user_msg) {\n    fprintf(fp, user_msg);\n}\n"
+  true_negative:
+    language: c
+    code: "#include <stdio.h>\nvoid log_err_safe(FILE *fp, const char *user_msg) {\n    fprintf(fp, \"%s\", user_msg);\n}\n"

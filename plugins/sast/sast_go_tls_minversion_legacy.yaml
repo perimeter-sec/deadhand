@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-TLS-LEGACY-VERSION
+kind: sast-taint-v1
+title: "Go crypto/tls Configured with Deprecated SSLv3 / TLS 1.0 / TLS 1.1 Constant (CWE-327)"
+category: "Cryptographic Posture (SAST)"
+severity: High
+cvss: 7.4
+cwe: CWE-327
+owasp: A02:2021
+qod: 95
+languages:
+- go
+mode: call-ast
+callees:
+- "tls.Dial"
+- "tls.Server"
+- "tls.Client"
+arg_must_contain_any:
+- "VersionSSL30"
+- "VersionTLS10"
+- "VersionTLS11"
+remediation: "Enforce `MinVersion: tls.VersionTLS12` (or `tls.VersionTLS13`) on all `tls.Config` instances."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nimport \"crypto/tls\"\nfunc connectOld(addr string) {\n\ttls.Dial(\"tcp\", addr, &tls.Config{MinVersion: tls.VersionTLS10})\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nimport \"crypto/tls\"\nfunc connectSafe(addr string) {\n\ttls.Dial(\"tcp\", addr, &tls.Config{MinVersion: tls.VersionTLS13})\n}\n"

@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-CMDI-SYSCALL-EXEC
+kind: sast-taint-v1
+title: "Go syscall.Exec / unix.Exec Untrusted Binary Path Execution (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.7
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- go
+mode: taint
+callees:
+- "syscall.Exec"
+- "unix.Exec"
+param_sources: true
+sanitizers:
+- "allowlistBin"
+tainted_arg_indices:
+- 0
+remediation: "Pin the executable path to a constant binary and avoid invoking `/bin/sh -c`."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nimport \"syscall\"\nfunc runBin(binPath string, argv []string) error {\n\treturn syscall.Exec(binPath, argv, nil)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nimport \"syscall\"\nfunc runBinSafe(argv []string) error {\n\treturn syscall.Exec(\"/usr/bin/id\", argv, nil)\n}\n"

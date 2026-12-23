@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-HEAP-BUFFER-BOUNDS
+kind: sast-taint-v1
+title: "C/C++ Heap Allocation Capacity / sizeof(T) Mismatch or Out-of-Bounds Write (CWE-122)"
+category: "Memory Safety (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-122
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "__ccpp_heap_overflow"
+param_sources: false
+remediation: "Multiply element counts by `sizeof(*ptr)` in `malloc`/`calloc` and verify `copy_bytes <= alloc_bytes` and `0 <= idx < count` before writing."
+test_cases:
+  true_positive:
+    language: c
+    code: "#include <stdlib.h>\n#include <string.h>\nvoid bad_heap_copy(void) {\n    int *dst = (int *)malloc(10);\n    int src[10] = {0};\n    memcpy(dst, src, 10 * sizeof(int));\n    free(dst);\n}\n"
+  true_negative:
+    language: c
+    code: "#include <stdlib.h>\n#include <string.h>\nvoid good_heap_copy(void) {\n    int *dst = (int *)malloc(10 * sizeof(int));\n    int src[10] = {0};\n    memcpy(dst, src, 10 * sizeof(int));\n    free(dst);\n}\n"

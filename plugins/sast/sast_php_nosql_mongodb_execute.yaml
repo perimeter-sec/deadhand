@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-NOSQL-MONGODB-CMD
+kind: sast-taint-v1
+title: "PHP MongoDB Driver executeCommand Untrusted Command Payload (CWE-943)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-943
+owasp: A03:2021
+qod: 93
+languages:
+- php
+mode: taint
+callees:
+- "mongoManager.executeCommand"
+param_sources: true
+sanitizers:
+- "strval"
+tainted_arg_indices:
+- 1
+remediation: "Cast query fields to scalar `string`/`int` types and disable server-side JavaScript `$where` / `eval`."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction runMongo($mongoManager, $rawCmd) {\n  return $mongoManager->executeCommand('appdb', $rawCmd);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction runMongoSafe($mongoManager, $rawCmd) {\n  $clean = strval($rawCmd);\n  return $mongoManager->executeCommand('appdb', $clean);\n}\n"

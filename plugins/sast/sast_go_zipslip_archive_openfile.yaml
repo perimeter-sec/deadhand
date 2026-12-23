@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-ZIPSLIP-OPENFILE
+kind: sast-taint-v1
+title: "Go archive/zip Entry Name Passed Directly to os.OpenFile / os.Create (CWE-22)"
+category: "Path Traversal (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-22
+owasp: A01:2021
+qod: 94
+languages:
+- go
+mode: taint
+callees:
+- "os.Create"
+param_sources: true
+sanitizers:
+- "filepath.Base"
+tainted_arg_indices:
+- 0
+remediation: "Clean archive entry paths and assert `strings.HasPrefix(target, filepath.Clean(destDir)+string(os.PathSeparator))`."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nimport \"os\"\nfunc createOut(entryPath string) (*os.File, error) {\n\treturn os.Create(entryPath)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nimport (\n\t\"os\"\n\t\"path/filepath\"\n)\nfunc createOutSafe(entryPath string) (*os.File, error) {\n\treturn os.Create(filepath.Base(entryPath))\n}\n"

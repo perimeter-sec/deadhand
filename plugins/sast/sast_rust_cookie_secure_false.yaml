@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-COOKIE-SECURE-FALSE
+kind: sast-taint-v1
+title: "Rust cookie::Cookie / CookieBuilder Explicitly Setting secure(false) (CWE-614)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.1
+cwe: CWE-614
+owasp: A05:2021
+qod: 94
+languages:
+- rust
+mode: call-ast
+callees:
+- "cookie.set_secure"
+- "CookieBuilder::secure"
+arg_must_contain_any:
+- "false"
+remediation: "Enforce `.secure(true)`, `.http_only(true)`, and `.same_site(SameSite::Lax)` on session cookies."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn mk_cookie(cookie: &mut Cookie) {\n    cookie.set_secure(false);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn mk_cookie_safe(cookie: &mut Cookie) {\n    cookie.set_secure(true);\n}\n"

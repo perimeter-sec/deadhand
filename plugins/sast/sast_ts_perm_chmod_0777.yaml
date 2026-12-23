@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-PERM-CHMOD-0777
+kind: sast-taint-v1
+title: "TypeScript/JS fs.chmod / fs.chmodSync World-Writable 0o777 Permission (CWE-732)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.6
+cwe: CWE-732
+owasp: A05:2021
+qod: 95
+languages:
+- javascript
+- typescript
+- tsx
+mode: call-ast
+callees:
+- "fs.chmod"
+- "fs.chmodSync"
+arg_must_contain_any:
+- "0o777"
+- "0777"
+- "'777'"
+- "\"777\""
+remediation: "Apply restrictive `0o600` or `0o640` permissions on application files."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import * as fs from 'fs';\nexport function unlock(p: string) {\n  fs.chmodSync(p, 0o777);\n}\n"
+  true_negative:
+    language: typescript
+    code: "import * as fs from 'fs';\nexport function lock(p: string) {\n  fs.chmodSync(p, 0o600);\n}\n"

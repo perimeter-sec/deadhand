@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-XSS-TEMPLATE-JS-CAST
+kind: sast-taint-v1
+title: "Go html/template.JS / JSStr / HTMLAttr Unescaped Type Conversion (CWE-79)"
+category: "Cross-Site Scripting (SAST)"
+severity: High
+cvss: 8.0
+cwe: CWE-79
+owasp: A03:2021
+qod: 94
+languages:
+- go
+mode: taint
+callees:
+- "template.JS"
+- "template.JSStr"
+- "template.HTMLAttr"
+param_sources: true
+sanitizers:
+- "template.JSEscapeString"
+- "template.HTMLEscapeString"
+tainted_arg_indices:
+- 0
+remediation: "Pass untrusted strings as plain `string` values so `html/template` applies contextual auto-escaping."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nimport \"html/template\"\nfunc toJs(userCode string) template.JS {\n\treturn template.JS(userCode)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nimport \"html/template\"\nfunc toJsSafe() template.JS {\n\treturn template.JS(\"true\")\n}\n"

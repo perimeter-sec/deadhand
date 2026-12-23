@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-SSRF-REVERSE-PROXY
+kind: sast-taint-v1
+title: "Go httputil.NewSingleHostReverseProxy Untrusted Upstream Target (CWE-918)"
+category: "Server-Side Request Forgery (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-918
+owasp: A10:2021
+qod: 93
+languages:
+- go
+mode: taint
+callees:
+- "httputil.NewSingleHostReverseProxy"
+param_sources: true
+sanitizers:
+- "lookupAllowedBackend"
+tainted_arg_indices:
+- 0
+remediation: "Resolve upstream `url.URL` targets strictly from a static backend service registry."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nimport (\n\t\"net/http/httputil\"\n\t\"net/url\"\n)\nfunc proxyTo(u *url.URL) *httputil.ReverseProxy {\n\treturn httputil.NewSingleHostReverseProxy(u)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nimport (\n\t\"net/http/httputil\"\n\t\"net/url\"\n)\nfunc proxyToSafe(raw *url.URL) *httputil.ReverseProxy {\n\tclean := lookupAllowedBackend(raw)\n\treturn httputil.NewSingleHostReverseProxy(clean)\n}\n"

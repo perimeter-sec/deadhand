@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-DESER-NETDATACONTRACT
+kind: sast-taint-v1
+title: "C# NetDataContractSerializer CLR Type-Embedded Deserialization (CWE-502)"
+category: "Insecure Deserialization (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 96
+languages:
+- csharp
+mode: call-ast
+callees:
+- "NetDataContractSerializer"
+remediation: "Migrate from `NetDataContractSerializer` to `DataContractSerializer` with explicit known-type contracts or `System.Text.Json`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class S { public object Load(Stream s) { var d = new NetDataContractSerializer(); return d.ReadObject(s); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class S { public object Load(string s) { return JsonSerializer.Deserialize<Dto>(s); } }\n"

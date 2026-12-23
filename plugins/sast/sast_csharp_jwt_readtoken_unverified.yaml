@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-JWT-READJWTTOKEN-UNVERIFIED
+kind: sast-taint-v1
+title: "C# JwtSecurityTokenHandler.ReadJwtToken Without Signature Validation (CWE-347)"
+category: "Authentication & Access Control (SAST)"
+severity: High
+cvss: 8.7
+cwe: CWE-347
+owasp: A07:2021
+qod: 93
+languages:
+- csharp
+mode: taint
+callees:
+- "handler.ReadJwtToken"
+- "JwtSecurityTokenHandler().ReadJwtToken"
+param_sources: true
+sanitizers:
+- "ValidateToken"
+tainted_arg_indices:
+- 0
+remediation: "Use `JwtSecurityTokenHandler.ValidateToken(jwt, validationParameters, out validatedToken)` with `ValidateIssuerSigningKey = true`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class Auth { public object Parse(JwtSecurityTokenHandler handler, string rawJwt) { return handler.ReadJwtToken(rawJwt); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class Auth { public object Parse(JwtSecurityTokenHandler handler) { return handler.ReadJwtToken(\"eyJhbGciOiJub25lIn0.e30.\"); } }\n"

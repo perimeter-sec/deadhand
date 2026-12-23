@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-ANDROID-WEBVIEW-JSINTERFACE
+kind: sast-taint-v1
+title: "Kotlin Android WebView addJavascriptInterface Exposing Native Bridge to Untrusted Origin (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-94
+owasp: A03:2021
+qod: 92
+languages:
+- kotlin
+mode: taint
+callees:
+- "webView.addJavascriptInterface"
+param_sources: true
+sanitizers:
+- "verifyPinnedOriginBridge"
+tainted_arg_indices:
+- 0
+- 1
+remediation: "Use `WebViewCompat.addWebMessageListener` restricted to an explicit set of HTTPS `allowedOriginRules`."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun bindBridge(webView: WebView, bridgeName: String) {\n    webView.addJavascriptInterface(Object(), bridgeName)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun bindBridgeSafe(webView: WebView) {\n    webView.addJavascriptInterface(Object(), \"StaticInternalBridge\")\n}\n"

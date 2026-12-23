@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-CMDI-MAIL-FIFTH-PARAM
+kind: sast-taint-v1
+title: "PHP mail() Untrusted 5th additional_params Sendmail Argument Injection (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-78
+owasp: A03:2021
+qod: 95
+languages:
+- php
+mode: taint
+callees:
+- "mail"
+param_sources: true
+sanitizers:
+- "escapeshellcmd"
+tainted_arg_indices:
+- 4
+remediation: "Never pass user-supplied flags into the 5th `$additional_params` argument of `mail()`; use SMTP via Symfony Mailer."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction sendNotice($to, $senderFlag) {\n  mail($to, 'Alert', 'Body', 'From: noreply@example.com', \"-f\" . $senderFlag);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction sendNoticeSafe($to) {\n  mail($to, 'Alert', 'Body', 'From: noreply@example.com', '-fnoreply@example.com');\n}\n"

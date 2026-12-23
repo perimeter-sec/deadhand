@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-REFLECTION-CLASS-FORNAME
+kind: sast-taint-v1
+title: "Kotlin Class.forName Untrusted Class Identifier Loading (CWE-470)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-470
+owasp: A03:2021
+qod: 93
+languages:
+- kotlin
+mode: taint
+callees:
+- "Class.forName"
+param_sources: true
+sanitizers:
+- "allowlistClassName"
+tainted_arg_indices:
+- 0
+remediation: "Resolve handler classes from a closed `Map<String, KClass<*>>` registry rather than `Class.forName`."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun loadDriver(clsName: String): Any {\n    return Class.forName(clsName)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun loadDriverSafe(clsName: String): Any {\n    val ok = allowlistClassName(clsName)\n    return Class.forName(ok)\n}\n"

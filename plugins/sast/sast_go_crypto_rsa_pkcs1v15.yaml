@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-CRYPTO-RSA-PKCS1V15
+kind: sast-taint-v1
+title: "Go crypto/rsa.EncryptPKCS1v15 Bleichenbacher Padding Oracle Vulnerable Mode (CWE-327)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.8
+cwe: CWE-327
+owasp: A02:2021
+qod: 95
+languages:
+- go
+mode: call-ast
+callees:
+- "rsa.EncryptPKCS1v15"
+- "rsa.DecryptPKCS1v15"
+remediation: "Replace `rsa.EncryptPKCS1v15` with `rsa.EncryptOAEP(sha256.New(), rand.Reader, pub, msg, nil)`."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n)\nfunc enc(pub *rsa.PublicKey, msg []byte) ([]byte, error) {\n\treturn rsa.EncryptPKCS1v15(rand.Reader, pub, msg)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nimport (\n\t\"crypto/rand\"\n\t\"crypto/rsa\"\n\t\"crypto/sha256\"\n)\nfunc encSafe(pub *rsa.PublicKey, msg []byte) ([]byte, error) {\n\treturn rsa.EncryptOAEP(sha256.New(), rand.Reader, pub, msg, nil)\n}\n"

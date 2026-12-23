@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-CORS-VERY-PERMISSIVE
+kind: sast-taint-v1
+title: "Rust tower-http / actix-cors CorsLayer::very_permissive Credentialed Wildcard CORS (CWE-346)"
+category: "Authentication & Access Control (SAST)"
+severity: High
+cvss: 7.9
+cwe: CWE-346
+owasp: A05:2021
+qod: 95
+languages:
+- rust
+mode: call-ast
+callees:
+- "CorsLayer::very_permissive"
+- "Cors::permissive"
+remediation: "Configure explicit `CorsLayer::new().allow_origin(\"https://app.example.com\".parse::<HeaderValue>()?)`."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn cors_bad() {\n    let _ = CorsLayer::very_permissive();\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn cors_good() {\n    let _ = CorsLayer::new();\n}\n"

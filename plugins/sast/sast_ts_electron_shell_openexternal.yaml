@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-ELECTRON-OPENEXTERNAL
+kind: sast-taint-v1
+title: "Electron shell.openExternal Untrusted URI Scheme OS Handler Execution (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 94
+languages:
+- javascript
+- typescript
+- tsx
+mode: taint
+callees:
+- "shell.openExternal"
+param_sources: true
+sanitizers:
+- "ensureHttpsUrl"
+tainted_arg_indices:
+- 0
+remediation: "Parse the URL with `new URL(u)` and allow strictly `https:` protocol before calling `shell.openExternal`."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function openLink(shell: any, rawUrl: string) {\n  return shell.openExternal(rawUrl);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function openLinkSafe(shell: any, rawUrl: string) {\n  return shell.openExternal(ensureHttpsUrl(rawUrl));\n}\n"

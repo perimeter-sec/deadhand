@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-CRYPTO-PSEUDORANDOMBYTES
+kind: sast-taint-v1
+title: "TypeScript/JS Node crypto.pseudoRandomBytes Deprecated Non-CSPRNG Call (CWE-330)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.7
+cwe: CWE-330
+owasp: A02:2021
+qod: 95
+languages:
+- javascript
+- typescript
+- tsx
+mode: call-ast
+callees:
+- "crypto.pseudoRandomBytes"
+remediation: "Replace `crypto.pseudoRandomBytes(n)` with `crypto.randomBytes(n)`."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import * as crypto from 'crypto';\nexport function nonce() {\n  return crypto.pseudoRandomBytes(16);\n}\n"
+  true_negative:
+    language: typescript
+    code: "import * as crypto from 'crypto';\nexport function nonceSafe() {\n  return crypto.randomBytes(16);\n}\n"

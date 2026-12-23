@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-PERM-CHMOD-0777
+kind: sast-taint-v1
+title: "Ruby File.chmod / FileUtils.chmod World-Writable 0777 or 0666 Mode (CWE-732)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.8
+cwe: CWE-732
+owasp: A05:2021
+qod: 95
+languages:
+- ruby
+mode: call-ast
+callees:
+- "File.chmod"
+- "FileUtils.chmod"
+arg_must_contain_any:
+- "0777"
+- "0666"
+- "0o777"
+remediation: "Apply least-privilege file modes (`0600` for secrets, `0640` for application files)."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def relax_file(p)\n  File.chmod(0777, p)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def lock_file(p)\n  File.chmod(0600, p)\nend\n"

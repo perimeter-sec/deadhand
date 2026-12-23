@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-SSRF-HTTPLIB-GET
+kind: sast-taint-v1
+title: "Ruby HTTParty / Faraday / RestClient Untrusted URL Server-Side Request Forgery (CWE-918)"
+category: "Server-Side Request Forgery (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A10:2021
+qod: 94
+languages:
+- ruby
+mode: taint
+callees:
+- "HTTParty.get"
+- "Faraday.get"
+- "RestClient.get"
+param_sources: true
+sanitizers:
+- "allowlist_url"
+tainted_arg_indices:
+- 0
+remediation: "Use `ssrf_filter` gem or validate the resolved IP against RFC1918, loopback, and IMDS ranges."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def fetch_hook(webhook_url)\n  HTTParty.get(webhook_url)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def fetch_hook_safe(webhook_url)\n  safe = allowlist_url(webhook_url)\n  HTTParty.get(safe)\nend\n"

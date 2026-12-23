@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-ZIPSLIP-FILE-CREATE
+kind: sast-taint-v1
+title: "Rust std::fs::File::create Untrusted Path Without enclosed_name / Canonical Prefix Guard (CWE-22)"
+category: "Path Traversal (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-22
+owasp: A01:2021
+qod: 93
+languages:
+- rust
+mode: taint
+callees:
+- "File::create"
+- "std::fs::File::create"
+param_sources: true
+sanitizers:
+- "enclosed_name"
+- "file_name"
+tainted_arg_indices:
+- 0
+remediation: "Use `zip_file.enclosed_name()` or extract `Path::new(p).file_name()` inside an isolated base directory."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn write_entry(entry_name: &str) {\n    let _ = File::create(entry_name);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn write_entry_safe(entry_name: &str) {\n    let clean = file_name(entry_name);\n    let _ = File::create(clean);\n}\n"

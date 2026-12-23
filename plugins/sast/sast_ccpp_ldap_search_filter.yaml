@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-LDAP-SEARCH-FILTER
+kind: sast-taint-v1
+title: "C/C++ OpenLDAP ldap_search_ext_s Untrusted Filter Expression (CWE-90)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 93
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "ldap_search_ext_s"
+- "ldap_search_s"
+param_sources: true
+sanitizers:
+- "escape_ldap_filter"
+tainted_arg_indices:
+- 3
+remediation: "RFC 4515 hex-escape `*`, `(`, `)`, `\\`, and NUL bytes in user filter values."
+test_cases:
+  true_positive:
+    language: c
+    code: "int find_user(void *ld, const char *flt, void **res) {\n    return ldap_search_s(ld, \"dc=corp,dc=local\", 2, flt, 0, 0, res);\n}\n"
+  true_negative:
+    language: c
+    code: "int find_user_safe(void *ld, const char *flt, void **res) {\n    const char *ok = escape_ldap_filter(flt);\n    return ldap_search_s(ld, \"dc=corp,dc=local\", 2, ok, 0, 0, res);\n}\n"

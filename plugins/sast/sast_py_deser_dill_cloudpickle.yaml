@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-DESER-DILL-CLOUDPICKLE
+kind: sast-taint-v1
+title: "Python dill / cloudpickle / joblib Untrusted Arbitrary Bytecode Deserialization (CWE-502)"
+category: "Insecure Deserialization (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 97
+languages:
+- python
+mode: taint
+callees:
+- "dill.loads"
+- "cloudpickle.loads"
+- "joblib.load"
+param_sources: true
+sanitizers:
+- "verify_hmac_blob"
+tainted_arg_indices:
+- 0
+remediation: "Replace `dill`/`cloudpickle`/`joblib` on untrusted data with JSON, `safetensors`, or ONNX formats."
+test_cases:
+  true_positive:
+    language: python
+    code: "import cloudpickle\ndef unpack_task(blob: bytes):\n    return cloudpickle.loads(blob)\n"
+  true_negative:
+    language: python
+    code: "import cloudpickle\ndef unpack_task_safe(blob: bytes):\n    verified = verify_hmac_blob(blob)\n    return cloudpickle.loads(verified)\n"

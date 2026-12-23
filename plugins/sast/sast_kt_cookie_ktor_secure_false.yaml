@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-COOKIE-SECURE-FALSE
+kind: sast-taint-v1
+title: "Kotlin Ktor ResponseCookies.append Configured with secure = false (CWE-614)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.1
+cwe: CWE-614
+owasp: A05:2021
+qod: 94
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "cookies.append"
+arg_must_contain_any:
+- "secure = false"
+remediation: "Set `secure = true` and `httpOnly = true` when appending session cookies in Ktor."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun setSid(cookies: ResponseCookies, v: String) {\n    cookies.append(\"sid\", v, secure = false)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun setSidSafe(cookies: ResponseCookies, v: String) {\n    cookies.append(\"sid\", v, secure = true, httpOnly = true)\n}\n"

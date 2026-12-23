@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-ENV-PUTENV-UNTRUSTED
+kind: sast-taint-v1
+title: "C/C++ putenv / setenv Untrusted Environment Variable Mutation (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.1
+cwe: CWE-78
+owasp: A03:2021
+qod: 91
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "putenv"
+- "setenv"
+param_sources: true
+sanitizers:
+- "validate_env_key"
+tainted_arg_indices:
+- 0
+- 1
+remediation: "Allowlist environment keys and forbid user control over `PATH`, `LD_PRELOAD`, or `LD_LIBRARY_PATH`."
+test_cases:
+  true_positive:
+    language: c
+    code: "int apply_env(char *raw_kv) {\n    return putenv(raw_kv);\n}\n"
+  true_negative:
+    language: c
+    code: "int apply_env_safe(void) {\n    return setenv(\"LC_ALL\", \"C\", 1);\n}\n"

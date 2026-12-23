@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-SSRF-RESTSHARP-CLIENT
+kind: sast-taint-v1
+title: "C# RestSharp RestClient Untrusted Base URL Server-Side Request Forgery (CWE-918)"
+category: "Server-Side Request Forgery (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-918
+owasp: A10:2021
+qod: 93
+languages:
+- csharp
+mode: taint
+callees:
+- "RestClient"
+param_sources: true
+sanitizers:
+- "ValidateUpstreamUri"
+tainted_arg_indices:
+- 0
+remediation: "Enforce an HTTPS host allowlist and reject private/loopback/link-local IPs before constructing `RestClient`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class Api { public object Call(string endpointUrl) { return new RestClient(endpointUrl); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class Api { public object Call(string endpointUrl) { return new RestClient(ValidateUpstreamUri(endpointUrl)); } }\n"

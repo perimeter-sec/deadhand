@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-SSRF-HTTPLIB-CLIENT
+kind: sast-taint-v1
+title: "C++ cpp-httplib / CPR Outbound HTTP Client Untrusted Target Host (CWE-918)"
+category: "Server-Side Request Forgery (SAST)"
+severity: High
+cvss: 8.3
+cwe: CWE-918
+owasp: A10:2021
+qod: 92
+languages:
+- cpp
+mode: taint
+callees:
+- "httplib::Client"
+- "cpr::Get"
+param_sources: true
+sanitizers:
+- "allowlist_origin"
+tainted_arg_indices:
+- 0
+remediation: "Allowlist outbound upstream origins and block RFC1918, loopback, and link-local IMDS addresses."
+test_cases:
+  true_positive:
+    language: cpp
+    code: "void proxy_fetch(const std::string &upstream_url) {\n    httplib::Client(upstream_url);\n}\n"
+  true_negative:
+    language: cpp
+    code: "void proxy_fetch_safe(const std::string &upstream_url) {\n    auto ok = allowlist_origin(upstream_url);\n    httplib::Client(ok);\n}\n"

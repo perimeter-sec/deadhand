@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-XPATH-QUERY
+kind: sast-taint-v1
+title: "PHP SimpleXMLElement::xpath / DOMXPath::query Untrusted XPath Expression (CWE-643)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-643
+owasp: A03:2021
+qod: 94
+languages:
+- php
+mode: taint
+callees:
+- "xml.xpath"
+- "domxpath.query"
+- "domxpath.evaluate"
+param_sources: true
+sanitizers:
+- "preg_replace"
+tainted_arg_indices:
+- 0
+remediation: "Restrict XPath predicates to allowlisted alphanumeric identifiers."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction findXml($xml, $userCode) {\n  $q = \"//account[@code='\" . $userCode . \"']\";\n  return $xml->xpath($q);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction findXmlSafe($xml) {\n  return $xml->xpath('//account[@active=\"1\"]');\n}\n"

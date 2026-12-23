@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-ANDROID-WORLD-READABLE
+kind: sast-taint-v1
+title: "Kotlin Android SharedPreferences / File Created with MODE_WORLD_READABLE or MODE_WORLD_WRITABLE (CWE-732)"
+category: "Security Misconfiguration (SAST)"
+severity: High
+cvss: 7.4
+cwe: CWE-732
+owasp: A05:2021
+qod: 96
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "getSharedPreferences"
+- "openFileOutput"
+arg_must_contain_any:
+- "MODE_WORLD_READABLE"
+- "MODE_WORLD_WRITABLE"
+remediation: "Use `Context.MODE_PRIVATE` and `EncryptedSharedPreferences` for sensitive mobile app storage."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun openPrefs() {\n    getSharedPreferences(\"auth\", MODE_WORLD_READABLE)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun openPrefsSafe() {\n    getSharedPreferences(\"auth\", MODE_PRIVATE)\n}\n"

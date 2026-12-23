@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-TEMP-GETTEMPFILENAME
+kind: sast-taint-v1
+title: "C# Path.GetTempFileName Legacy 65,535-Slot Shared Temp File Creation (CWE-377)"
+category: "Security Misconfiguration (SAST)"
+severity: Low
+cvss: 4.8
+cwe: CWE-377
+owasp: A01:2021
+qod: 90
+languages:
+- csharp
+mode: call-ast
+callees:
+- "Path.GetTempFileName"
+remediation: "Create files inside an isolated `0700` per-service directory using `Path.GetRandomFileName()` and `FileMode.CreateNew`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class T { public string Tmp() { return Path.GetTempFileName(); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class T { public string Tmp() { return Path.GetRandomFileName(); } }\n"

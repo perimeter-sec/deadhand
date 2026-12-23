@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-XPATH-LIBXML-EVAL
+kind: sast-taint-v1
+title: "C/C++ libxml2 xmlXPathEvalExpression Untrusted XPath Query (CWE-643)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-643
+owasp: A03:2021
+qod: 94
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "xmlXPathEvalExpression"
+- "xmlXPathEval"
+param_sources: true
+sanitizers:
+- "xmlXPathRegisterVariable"
+tainted_arg_indices:
+- 0
+remediation: "Bind untrusted inputs via `xmlXPathRegisterVariable` instead of concatenating XPath expressions."
+test_cases:
+  true_positive:
+    language: c
+    code: "void *query_xml(const unsigned char *user_xpath, void *ctx) {\n    return xmlXPathEvalExpression(user_xpath, ctx);\n}\n"
+  true_negative:
+    language: c
+    code: "void *query_xml_safe(void *ctx) {\n    return xmlXPathEvalExpression(\"/users/user[@id=$uid]\", ctx);\n}\n"

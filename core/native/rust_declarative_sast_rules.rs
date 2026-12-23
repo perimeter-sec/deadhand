@@ -3683,6 +3683,7 @@ fn is_python_pathlib_receiver_sink(short_c: &str, recv_var: &str) -> bool {
     false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_file_against_rules(
     file_path: &str,
     lang_key: &str,
@@ -3692,6 +3693,7 @@ fn evaluate_file_against_rules(
     ast_sum: &FileAstCfgSsaSummary,
     stmts: &[ExtractedAstStmt],
     helpers: &HelperSummaryMap,
+    ccpp_bounds: Option<&crate::rust_ccpp_buffer_bounds::CCppBoundsReport>,
 ) -> Vec<DeclarativeSastHit> {
     let _ = lexer_lang;
     let lines: Vec<&str> = content.lines().collect();
@@ -3817,7 +3819,10 @@ fn evaluate_file_against_rules(
                         st.receiver_var.as_str(),
                         "this" | "self" | "$this" | "cls" | "super"
                     )
-                    || file_type_names.contains(st.receiver_var.as_str());
+                    || file_type_names.contains(st.receiver_var.as_str())
+                    || (matches!(lang_key, "c" | "cpp")
+                        && ccpp_bounds
+                            .is_some_and(|b| b.cpp_method_names.contains(st.short_callee.as_str())));
                 if !recv_ok {
                     return None;
                 }
@@ -3829,6 +3834,12 @@ fn evaluate_file_against_rules(
                     }
                     let decl_arity = scope_total_arities.get(ti).copied().unwrap_or(0);
                     if decl_arity == call_arity {
+                        return Some(format!("{}#{decl_arity}", sc.2));
+                    }
+                    if matches!(lang_key, "c" | "cpp")
+                        && call_arity > decl_arity
+                        && ccpp_bounds.is_some_and(|b| b.variadic_fns.contains(sc.2.as_str()))
+                    {
                         return Some(format!("{}#{decl_arity}", sc.2));
                     }
                     if lang_key != "java" && call_arity < decl_arity && fallback_ti.is_none() {
@@ -4858,6 +4869,21 @@ fn evaluate_file_against_rules(
                 }
             }
 
+            if arg_tainted
+                && matches!(lang_key, "c" | "cpp")
+                && matches!(
+                    rule.cwe.as_str(),
+                    "CWE-119" | "CWE-120" | "CWE-121" | "CWE-122" | "CWE-787"
+                )
+                && !matches!(
+                    st.short_callee.as_str(),
+                    "__ccpp_stack_overflow" | "__ccpp_heap_overflow"
+                )
+                && ccpp_bounds.is_some_and(|b| b.proven_safe_lines.contains(&st.line))
+            {
+                continue;
+            }
+
             if arg_tainted && seen_dedup.insert((rule.id.clone(), st.line)) {
                 let snip = lines
                     .get(st.line.saturating_sub(1))
@@ -4934,6 +4960,7 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
         helpers.factory_return_types.retain(|k, _| k.contains('.'));
     }
 
+    let ccpp_hdr_env = crate::rust_ccpp_buffer_bounds::build_ccpp_header_env(&helper_pairs);
     let mut all_hits: Vec<DeclarativeSastHit> = Vec::new();
     let mut files_scanned = 0usize;
 
@@ -4981,6 +5008,13 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
                 &helpers.const_strs,
             );
         }
+        let ccpp_rep = if matches!(lang_key, "c" | "cpp") {
+            let rep = crate::rust_ccpp_buffer_bounds::analyze_ccpp_unit(content, &ccpp_hdr_env);
+            stmts.extend(rep.synth_stmts.clone());
+            Some(rep)
+        } else {
+            None
+        };
         let file_hits = evaluate_file_against_rules(
             &path,
             lang_key,
@@ -4990,6 +5024,7 @@ pub fn evaluate_declarative_sast_rules_json(in_json: &str) -> String {
             &ast_sum,
             &stmts,
             &helpers,
+            ccpp_rep.as_ref(),
         );
         all_hits.extend(file_hits);
     }

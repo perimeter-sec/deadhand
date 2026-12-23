@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-XXE-XMLURLRESOLVER
+kind: sast-taint-v1
+title: "C# XmlUrlResolver External DTD / Entity Network Resolution Enabled (CWE-611)"
+category: "XML External Entity (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-611
+owasp: A05:2021
+qod: 95
+languages:
+- csharp
+mode: call-ast
+callees:
+- "XmlUrlResolver"
+remediation: "Set `XmlResolver = null` and `DtdProcessing = DtdProcessing.Prohibit` on `XmlReaderSettings` / `XmlDocument`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class X { public object MakeResolver() { return new XmlUrlResolver(); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class X { public object MakeSettings() { return new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit }; } }\n"

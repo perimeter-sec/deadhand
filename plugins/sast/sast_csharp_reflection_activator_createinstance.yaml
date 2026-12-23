@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-REFLECTION-TYPE-GETTYPE
+kind: sast-taint-v1
+title: "C# Type.GetType Untrusted Type Name Resolution for Reflection (CWE-470)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-470
+owasp: A03:2021
+qod: 93
+languages:
+- csharp
+mode: taint
+callees:
+- "Type.GetType"
+param_sources: true
+sanitizers:
+- "ResolveAllowedPluginType"
+tainted_arg_indices:
+- 0
+remediation: "Map external type identifiers through a static `Dictionary<string, Type>` allowlist instead of `Type.GetType`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class Plug { public Type Resolve(string typeName) { return Type.GetType(typeName); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class Plug { public Type Resolve() { return Type.GetType(\"App.SafePlugin\"); } }\n"

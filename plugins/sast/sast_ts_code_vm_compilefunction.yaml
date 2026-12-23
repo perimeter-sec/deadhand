@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-CODE-VM-COMPILEFUNCTION
+kind: sast-taint-v1
+title: "TypeScript/JS Node vm.compileFunction / new vm.Script Untrusted Code Compilation (CWE-94)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-94
+owasp: A03:2021
+qod: 96
+languages:
+- javascript
+- typescript
+- tsx
+mode: taint
+callees:
+- "vm.compileFunction"
+- "vm.Script"
+param_sources: true
+tainted_arg_indices:
+- 0
+remediation: "Node `node:vm` is not a security sandbox; run untrusted code only in isolated OS/Wasm sandboxes."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import * as vm from 'vm';\nexport function compileRule(src: string) {\n  return vm.compileFunction(src);\n}\n"
+  true_negative:
+    language: typescript
+    code: "import * as vm from 'vm';\nexport function compileRuleSafe() {\n  return vm.compileFunction('return 42;');\n}\n"

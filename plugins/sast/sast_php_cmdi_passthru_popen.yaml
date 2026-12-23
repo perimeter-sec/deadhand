@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-CMDI-PASSTHRU-POPEN
+kind: sast-taint-v1
+title: "PHP passthru / popen / pcntl_exec Untrusted OS Command Execution (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- php
+mode: taint
+callees:
+- "passthru"
+- "popen"
+- "pcntl_exec"
+sources:
+- "$_GET"
+- "$_POST"
+- "$_REQUEST"
+param_sources: true
+sanitizers:
+- "escapeshellarg"
+tainted_arg_indices:
+- 0
+remediation: "Avoid shell execution functions; invoke fixed binaries with `proc_open` argument arrays or `escapeshellarg`."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction runDiag($host) {\n  passthru(\"ping -c 1 \" . $host);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction runDiagSafe($host) {\n  $safe = escapeshellarg($host);\n  passthru($safe);\n}\n"

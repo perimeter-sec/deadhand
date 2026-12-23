@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-JWT-ALG-NONE
+kind: sast-taint-v1
+title: "PHP JWT Decode Allowing Unsigned 'none' Algorithm (CWE-347)"
+category: "Authentication & Access Control (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-347
+owasp: A07:2021
+qod: 95
+languages:
+- php
+mode: call-ast
+callees:
+- "JWT::decode"
+- "jwt.decode"
+arg_must_contain_any:
+- "'none'"
+- "\"none\""
+- "'NONE'"
+- "\"NONE\""
+remediation: "Pass a `Firebase\\JWT\\Key($publicKey, 'RS256')` object with a single asymmetric algorithm."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction checkJwt($tok, $k) {\n  return JWT::decode($tok, $k, ['HS256', 'none']);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction checkJwtSafe($tok, $keyObj) {\n  return JWT::decode($tok, $keyObj);\n}\n"

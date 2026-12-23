@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-SPEL-PARSEEXPRESSION
+kind: sast-taint-v1
+title: "Kotlin Spring SpelExpressionParser.parseExpression Untrusted Expression Injection (CWE-917)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-917
+owasp: A03:2021
+qod: 95
+languages:
+- kotlin
+mode: taint
+callees:
+- "spelParser.parseExpression"
+param_sources: true
+sanitizers:
+- "allowlistPropertyKey"
+tainted_arg_indices:
+- 0
+remediation: "Avoid evaluating user strings as SpEL; if required, bind `SimpleEvaluationContext.forReadOnlyDataBinding()`."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun evalRule(spelParser: SpelExpressionParser, expr: String): Any {\n    return spelParser.parseExpression(expr)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun evalRuleSafe(spelParser: SpelExpressionParser): Any {\n    return spelParser.parseExpression(\"order.total > 100\")\n}\n"

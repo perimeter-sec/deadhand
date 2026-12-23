@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-ZIPSLIP-EXTRACTTOFILE
+kind: sast-taint-v1
+title: "C# ZipFileExtensions.ExtractToFile Untrusted Archive Destination Path (CWE-22)"
+category: "Path Traversal (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-22
+owasp: A01:2021
+qod: 94
+languages:
+- csharp
+mode: taint
+callees:
+- "entry.ExtractToFile"
+- "ZipFileExtensions.ExtractToFile"
+param_sources: true
+sanitizers:
+- "Path.GetFileName"
+tainted_arg_indices:
+- 0
+- 1
+remediation: "Resolve `Path.GetFullPath(Path.Combine(destDir, entry.FullName))` and verify `.StartsWith(fullDestDir + Path.DirectorySeparatorChar)`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class Z { public void Unzip(ZipArchiveEntry entry, string targetPath) { entry.ExtractToFile(targetPath); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class Z { public void Unzip(ZipArchiveEntry entry, string targetPath) { entry.ExtractToFile(Path.GetFileName(targetPath)); } }\n"

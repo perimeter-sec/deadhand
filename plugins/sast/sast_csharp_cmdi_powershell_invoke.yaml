@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-CMDI-POWERSHELL-ADDSCRIPT
+kind: sast-taint-v1
+title: "C# System.Management.Automation PowerShell.AddScript Untrusted Command (CWE-78)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.8
+cwe: CWE-78
+owasp: A03:2021
+qod: 96
+languages:
+- csharp
+mode: taint
+callees:
+- "ps.AddScript"
+- "powershell.AddScript"
+param_sources: true
+sanitizers:
+- "AddCommand"
+tainted_arg_indices:
+- 0
+remediation: "Use `ps.AddCommand(\"Get-Service\").AddParameter(\"Name\", userArg)` in `ConstrainedLanguage` mode instead of `AddScript`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class Ps { public void Run(PowerShell ps, string script) { ps.AddScript(script); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class Ps { public void Run(PowerShell ps) { ps.AddScript(\"Get-Date\"); } }\n"

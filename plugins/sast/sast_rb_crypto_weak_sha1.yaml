@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CRYPTO-SHA1
+kind: sast-taint-v1
+title: "Ruby Digest::SHA1 / OpenSSL::Digest::SHA1 Weak Cryptographic Hash Usage (CWE-328)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.4
+cwe: CWE-328
+owasp: A02:2021
+qod: 94
+languages:
+- ruby
+mode: call-ast
+callees:
+- "Digest::SHA1.hexdigest"
+- "OpenSSL::Digest::SHA1.new"
+remediation: "Replace SHA-1 with `Digest::SHA256.hexdigest` for digests or `BCrypt::Password.create` for passwords."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def sign_token(v)\n  Digest::SHA1.hexdigest(v)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def sign_token_safe(v)\n  Digest::SHA256.hexdigest(v)\nend\n"

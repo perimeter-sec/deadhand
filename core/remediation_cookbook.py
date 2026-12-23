@@ -1191,10 +1191,37 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "ALLOWED_UPDATE_FIELDS = {'title', 'description'}\n"
             "clean_dto = {k: v for k, v in payload.items() if k in ALLOWED_UPDATE_FIELDS}"
         )
-    if cwe in ("CWE-119", "CWE-120", "CWE-122", "CWE-125", "CWE-134", "CWE-242", "CWE-676"):
+    if cwe in (
+        "CWE-119", "CWE-120", "CWE-121", "CWE-122", "CWE-125", "CWE-129", "CWE-131",
+        "CWE-134", "CWE-190", "CWE-193", "CWE-242", "CWE-415", "CWE-416", "CWE-467",
+        "CWE-476", "CWE-676", "CWE-787",
+    ) and "authenticated package audit" not in cat:
         return (
-            "/* Replace Unbounded Buffer / Format-String Calls with Bounded Safe Primitives: */\n"
+            "/* Enforce Destination Capacity, Element sizeof(T), & Array Upper-Bound Checks: */\n"
+            "if (idx < 0 || (size_t)idx >= (sizeof(dst) / sizeof(dst[0]))) { return -1; }\n"
             "snprintf(dst, sizeof(dst), \"%s\", untrusted_input);"
+        )
+    if cwe in ("CWE-252", "CWE-377", "CWE-732"):
+        return (
+            "/* Check Privileged Return Codes & Enforce Restrictive 0600 File Permissions: */\n"
+            "int fd = mkostemp(tmpl, O_CLOEXEC);\n"
+            "if (fd < 0 || fchmod(fd, 0600) != 0) { abort(); }"
+        )
+    if cwe in ("CWE-614", "CWE-1004") or "cookie" in title:
+        return (
+            "# Enforce Secure, HttpOnly, and SameSite Attributes on All Session Cookies:\n"
+            "Set-Cookie: __Host-sid=<token>; Path=/; Secure; HttpOnly; SameSite=Lax"
+        )
+    if cwe in ("CWE-200", "CWE-359"):
+        if "webview" in title:
+            return (
+                "// Disable Cross-Origin File & Universal URL Access in Mobile WebViews:\n"
+                "webView.settings.allowFileAccess = false\n"
+                "webView.settings.allowUniversalAccessFromFileURLs = false"
+            )
+        return (
+            "# Strip Internal Secrets, Password Hashes & Raw PII via Explicit View-DTO Projection:\n"
+            "public_dto = UserPublicView(id=user.id, display_name=user.display_name)"
         )
     if cwe == "CWE-521" or ("directory" in title and "password" in title):
         return (

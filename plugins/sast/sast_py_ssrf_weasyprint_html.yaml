@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PY-SSRF-WEASYPRINT-URL
+kind: sast-taint-v1
+title: "Python WeasyPrint HTML() Untrusted Remote URL Fetch / Local File Inclusion (CWE-918)"
+category: "Server-Side Request Forgery (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-918
+owasp: A10:2021
+qod: 94
+languages:
+- python
+mode: taint
+callees:
+- "weasyprint.HTML"
+param_sources: true
+sanitizers:
+- "restricted_url_fetcher"
+tainted_arg_indices:
+- 0
+remediation: "Pass a custom `url_fetcher` to `weasyprint.HTML` that blocks `file://` and internal/IMDS network addresses."
+test_cases:
+  true_positive:
+    language: python
+    code: "import weasyprint\ndef render_pdf(source_url: str):\n    return weasyprint.HTML(source_url)\n"
+  true_negative:
+    language: python
+    code: "import weasyprint\ndef render_pdf_safe(source_url: str):\n    clean = restricted_url_fetcher(source_url)\n    return weasyprint.HTML(clean)\n"

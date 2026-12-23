@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-LDAP-LDAPJS-SEARCH
+kind: sast-taint-v1
+title: "TypeScript/JS ldapjs client.search Untrusted LDAP Filter String (CWE-90)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 93
+languages:
+- javascript
+- typescript
+- tsx
+mode: taint
+callees:
+- "ldapClient.search"
+- "ldap.search"
+param_sources: true
+sanitizers:
+- "escapeLdapFilter"
+tainted_arg_indices:
+- 0
+- 1
+remediation: "Construct filters with `new ldap.EqualityFilter({ attribute: 'uid', value: userUid })` instead of string templates."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function searchDir(ldapClient: any, uid: string, cb: any) {\n  ldapClient.search('dc=example,dc=org', { filter: `(uid=${uid})` }, cb);\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function searchDirSafe(ldapClient: any, uid: string, cb: any) {\n  const clean = escapeLdapFilter(uid);\n  ldapClient.search('dc=example,dc=org', { filter: clean }, cb);\n}\n"

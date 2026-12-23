@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-XXE-NOKOGIRI-NOENT
+kind: sast-taint-v1
+title: "Ruby Nokogiri::XML Parsing Enabled External Entity Substitution (noent) (CWE-611)"
+category: "XML External Entity (SAST)"
+severity: High
+cvss: 8.6
+cwe: CWE-611
+owasp: A05:2021
+qod: 95
+languages:
+- ruby
+mode: call-ast
+callees:
+- "Nokogiri::XML"
+arg_must_contain_any:
+- "noent"
+remediation: "Keep Nokogiri's default `ParseOptions::NONET` without calling `cfg.noent` or `NOENT`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def parse_xml(raw)\n  Nokogiri::XML(raw) { |cfg| cfg.noent }\nend\n"
+  true_negative:
+    language: ruby
+    code: "def parse_xml_safe(raw)\n  Nokogiri::XML(raw) { |cfg| cfg.nonet }\nend\n"

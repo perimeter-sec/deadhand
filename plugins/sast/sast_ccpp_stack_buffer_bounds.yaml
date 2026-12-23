@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-STACK-BUFFER-BOUNDS
+kind: sast-taint-v1
+title: "C/C++ Stack or alloca() Buffer Capacity / Array-Index Out-of-Bounds Write (CWE-121)"
+category: "Memory Safety (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-121
+owasp: A03:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: taint
+callees:
+- "__ccpp_stack_overflow"
+param_sources: false
+remediation: "Allocate destination stack buffers with sufficient capacity (`sizeof(dst) >= copy_len`) and enforce `0 <= idx && idx < N` upper bounds before writing."
+test_cases:
+  true_positive:
+    language: c
+    code: "#include <string.h>\nvoid bad_stack_copy(void) {\n    char small_buf[16];\n    char src[32];\n    memset(src, 'A', 31);\n    src[31] = '\\0';\n    memcpy(small_buf, src, 32 * sizeof(char));\n}\n"
+  true_negative:
+    language: c
+    code: "#include <string.h>\nvoid good_stack_copy(void) {\n    char ok_buf[32];\n    char src[32];\n    memset(src, 'A', 31);\n    src[31] = '\\0';\n    memcpy(ok_buf, src, 32 * sizeof(char));\n}\n"

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-XPATH-NOKOGIRI-SEARCH
+kind: sast-taint-v1
+title: "Ruby Nokogiri Document#xpath Untrusted XPath Query Evaluation (CWE-643)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.2
+cwe: CWE-643
+owasp: A03:2021
+qod: 94
+languages:
+- ruby
+mode: taint
+callees:
+- "xml_doc.xpath"
+param_sources: true
+sanitizers:
+- "sanitize_xpath"
+tainted_arg_indices:
+- 0
+remediation: "Validate or bind XPath query variables instead of interpolating user input into `xml_doc.xpath(...)`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def search_nodes(xml_doc, user_id)\n  xml_doc.xpath(\"//user[@id='#{user_id}']\")\nend\n"
+  true_negative:
+    language: ruby
+    code: "def search_nodes_safe(xml_doc)\n  xml_doc.xpath('//user[@role=\"member\"]')\nend\n"

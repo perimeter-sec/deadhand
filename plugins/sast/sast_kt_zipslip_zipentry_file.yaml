@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-ZIPSLIP-FILES-COPY
+kind: sast-taint-v1
+title: "Kotlin Files.copy Writing Archive Entry to Unvalidated Destination Path (CWE-22)"
+category: "Path Traversal (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-22
+owasp: A01:2021
+qod: 94
+languages:
+- kotlin
+mode: taint
+callees:
+- "Files.copy"
+param_sources: true
+sanitizers:
+- "normalizeAndCheckPrefix"
+tainted_arg_indices:
+- 1
+remediation: "Normalize the target path (`baseDir.resolve(entryName).normalize()`) and verify `.startsWith(baseDir)`."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun extractItem(ins: InputStream, outPath: Path) {\n    Files.copy(ins, outPath)\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun extractItemSafe(ins: InputStream, outPath: Path) {\n    val safe = normalizeAndCheckPrefix(outPath)\n    Files.copy(ins, safe)\n}\n"

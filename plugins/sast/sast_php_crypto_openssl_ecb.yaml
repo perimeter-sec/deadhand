@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-CRYPTO-OPENSSL-ECB
+kind: sast-taint-v1
+title: "PHP openssl_encrypt Using Deterministic ECB Block Cipher Mode (CWE-327)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 96
+languages:
+- php
+mode: call-ast
+callees:
+- "openssl_encrypt"
+- "openssl_decrypt"
+arg_must_contain_any:
+- "-ecb"
+- "-ECB"
+remediation: "Migrate from `aes-*-ecb` to `sodium_crypto_aead_xchacha20poly1305_ietf_encrypt` or `aes-256-gcm`."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction encBlock($pt, $k) {\n  return openssl_encrypt($pt, 'aes-256-ecb', $k);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction encBlockSafe($pt, $k, $iv, &$tag) {\n  return openssl_encrypt($pt, 'aes-256-gcm', $k, 0, $iv, $tag);\n}\n"

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-CRYPTO-EVP-ECB
+kind: sast-taint-v1
+title: "C/C++ OpenSSL EVP Electronic Codebook (ECB) Block Cipher Mode (CWE-327)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "EVP_aes_128_ecb"
+- "EVP_aes_192_ecb"
+- "EVP_aes_256_ecb"
+- "EVP_des_ecb"
+remediation: "Replace ECB block modes with AEAD `EVP_aes_256_gcm()` and unique 96-bit nonces."
+test_cases:
+  true_positive:
+    language: c
+    code: "const void *pick_cipher(void) {\n    return EVP_aes_256_ecb();\n}\n"
+  true_negative:
+    language: c
+    code: "const void *pick_cipher_safe(void) {\n    return EVP_aes_256_gcm();\n}\n"

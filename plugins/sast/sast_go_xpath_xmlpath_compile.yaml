@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-XPATH-COMPILE
+kind: sast-taint-v1
+title: "Go xmlpath.Compile / xmlquery.Find Untrusted XPath Expression (CWE-643)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.1
+cwe: CWE-643
+owasp: A03:2021
+qod: 93
+languages:
+- go
+mode: taint
+callees:
+- "xmlpath.Compile"
+- "xmlpath.MustCompile"
+- "xmlquery.Find"
+param_sources: true
+sanitizers:
+- "sanitizeXPathLiteral"
+tainted_arg_indices:
+- 0
+- 1
+remediation: "Allowlist permitted XPath element selectors and reject quotes, brackets, and function calls."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nfunc sel(expr string) {\n\txmlpath.Compile(expr)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nfunc selSafe() {\n\txmlpath.Compile(\"/catalog/book/title\")\n}\n"

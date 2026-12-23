@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-TLS-CURL-VERIFYHOST-OFF
+kind: sast-taint-v1
+title: "C/C++ libcurl CURLOPT_SSL_VERIFYHOST Disabled (0L) Certificate Hostname Bypass (CWE-295)"
+category: "Cryptographic Posture (SAST)"
+severity: High
+cvss: 7.9
+cwe: CWE-295
+owasp: A02:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "curl_easy_setopt"
+arg_must_contain_any:
+- "CURLOPT_SSL_VERIFYHOST, 0"
+remediation: "Set `curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L)` to enforce X.509 SAN hostname matching."
+test_cases:
+  true_positive:
+    language: c
+    code: "void init_http(void *curl) {\n    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);\n}\n"
+  true_negative:
+    language: c
+    code: "void init_http_safe(void *curl) {\n    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);\n}\n"

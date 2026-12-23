@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-COOKIE-SECURE-FALSE
+kind: sast-taint-v1
+title: "Go net/http.SetCookie Missing Secure Flag (Secure: false) (CWE-614)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.1
+cwe: CWE-614
+owasp: A05:2021
+qod: 94
+languages:
+- go
+mode: call-ast
+callees:
+- "http.SetCookie"
+arg_must_contain_any:
+- "Secure: false"
+remediation: "Set `Secure: true`, `HttpOnly: true`, and `SameSite: http.SameSiteLaxMode` on session `http.Cookie` structs."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nimport \"net/http\"\nfunc setSid(w http.ResponseWriter, v string) {\n\thttp.SetCookie(w, &http.Cookie{Name: \"sid\", Value: v, Secure: false})\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nimport \"net/http\"\nfunc setSidSafe(w http.ResponseWriter, v string) {\n\thttp.SetCookie(w, &http.Cookie{Name: \"sid\", Value: v, Secure: true, HttpOnly: true})\n}\n"

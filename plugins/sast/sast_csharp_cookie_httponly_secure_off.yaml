@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-COOKIE-SECURE-FALSE
+kind: sast-taint-v1
+title: "C# ASP.NET CookieOptions Configured with Secure = false (CWE-614)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.1
+cwe: CWE-614
+owasp: A05:2021
+qod: 94
+languages:
+- csharp
+mode: call-ast
+callees:
+- "Cookies.Append"
+- "Response.Cookies.Append"
+arg_must_contain_any:
+- "Secure = false"
+remediation: "Configure session cookies with `Secure = true`, `HttpOnly = true`, and `SameSite = SameSiteMode.Lax`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class C { public void Set(HttpResponse Response, string v) { Response.Cookies.Append(\"sid\", v, new CookieOptions { Secure = false }); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class C { public void Set(HttpResponse Response, string v) { Response.Cookies.Append(\"sid\", v, new CookieOptions { Secure = true, HttpOnly = true }); } }\n"

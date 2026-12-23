@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-CRYPTO-SHA1-MANAGED
+kind: sast-taint-v1
+title: "C# Legacy SHA1Managed / MD5CryptoServiceProvider Digest Instantiation (CWE-328)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.4
+cwe: CWE-328
+owasp: A02:2021
+qod: 95
+languages:
+- csharp
+mode: call-ast
+callees:
+- "SHA1Managed"
+- "MD5CryptoServiceProvider"
+- "SHA1CryptoServiceProvider"
+remediation: "Use `SHA256.HashData` for integrity digests or `Rfc2898DeriveBytes` (`PBKDF2-SHA256`) / Argon2id for passwords."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class H { public object Make() { return new SHA1Managed(); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class H { public object Make() { return SHA256.Create(); } }\n"

@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-SSRF-FASTHTTP-GET
+kind: sast-taint-v1
+title: "Go valyala/fasthttp Untrusted URL Server-Side Request Forgery (CWE-918)"
+category: "Server-Side Request Forgery (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-918
+owasp: A10:2021
+qod: 93
+languages:
+- go
+mode: taint
+callees:
+- "fasthttp.Get"
+- "fasthttp.GetTimeout"
+param_sources: true
+sanitizers:
+- "validateOutboundURL"
+tainted_arg_indices:
+- 1
+remediation: "Validate scheme/host against an allowlist and enforce a custom `Dial` blocking RFC1918/loopback/IMDS IPs."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nfunc fetch(dst []byte, rawURL string) {\n\tfasthttp.Get(dst, rawURL)\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nfunc fetchSafe(dst []byte) {\n\tfasthttp.Get(dst, \"https://api.example.com/health\")\n}\n"

@@ -42,6 +42,7 @@ pub mod rust_software_cpe_lsc;
 pub mod rust_os_device_fingerprinter;
 pub mod rust_cloud_iam_graph;
 pub mod rust_sast_4lang_cst_ssa;
+pub mod rust_ccpp_buffer_bounds;
 pub mod rust_cvss40_calculator;
 pub mod rust_spa_rsc_auditor;
 

@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-XPATH-SXD-EVAL
+kind: sast-taint-v1
+title: "Rust sxd_xpath::evaluate_xpath Untrusted XPath Query String (CWE-643)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.1
+cwe: CWE-643
+owasp: A03:2021
+qod: 93
+languages:
+- rust
+mode: taint
+callees:
+- "sxd_xpath::evaluate_xpath"
+param_sources: true
+sanitizers:
+- "allowlist_xpath"
+tainted_arg_indices:
+- 1
+remediation: "Bind untrusted predicates through `sxd_xpath::Context::set_variable` instead of string interpolation."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn eval_xml(doc: &Document, expr: &str) {\n    let _ = sxd_xpath::evaluate_xpath(doc, expr);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn eval_xml_safe(doc: &Document) {\n    let _ = sxd_xpath::evaluate_xpath(doc, \"/root/item\");\n}\n"

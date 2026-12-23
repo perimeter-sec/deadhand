@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-CORS-KTOR-ANYHOST
+kind: sast-taint-v1
+title: "Kotlin Ktor CORS Configuration Enabling Wildcard anyHost() (CWE-346)"
+category: "Authentication & Access Control (SAST)"
+severity: Medium
+cvss: 6.6
+cwe: CWE-346
+owasp: A05:2021
+qod: 94
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "anyHost"
+remediation: "Replace `anyHost()` in Ktor `install(CORS)` blocks with explicit `allowHost(\"app.example.com\", schemes = listOf(\"https\"))`."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun configureCors() {\n    anyHost()\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun configureCorsSafe() {\n    allowHost(\"app.example.com\")\n}\n"

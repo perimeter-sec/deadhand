@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-SQLI-SEQUEL-FETCH
+kind: sast-taint-v1
+title: "Ruby Sequel DB.fetch / DB.run String-Interpolated Raw SQL Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.4
+cwe: CWE-89
+owasp: A03:2021
+qod: 95
+languages:
+- ruby
+mode: taint
+callees:
+- "sequel_db.fetch"
+- "sequel_db.run"
+param_sources: true
+sanitizers:
+- "to_i"
+tainted_arg_indices:
+- 0
+remediation: "Pass placeholders to Sequel: `sequel_db.fetch('SELECT * FROM items WHERE sku = ?', sku)`."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def find_sku(sequel_db, sku)\n  sequel_db.fetch(\"SELECT * FROM items WHERE sku = '#{sku}'\")\nend\n"
+  true_negative:
+    language: ruby
+    code: "def find_sku_safe(sequel_db)\n  sequel_db.fetch('SELECT * FROM items WHERE active = true')\nend\n"

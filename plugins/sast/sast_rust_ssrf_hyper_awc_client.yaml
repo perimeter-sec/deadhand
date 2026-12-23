@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-SSRF-AWC-SURF-GET
+kind: sast-taint-v1
+title: "Rust actix awc / surf HTTP Client Untrusted Target URL SSRF (CWE-918)"
+category: "Server-Side Request Forgery (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-918
+owasp: A10:2021
+qod: 93
+languages:
+- rust
+mode: taint
+callees:
+- "awc_client.get"
+- "surf::get"
+param_sources: true
+sanitizers:
+- "validate_upstream_url"
+tainted_arg_indices:
+- 0
+remediation: "Validate outbound URLs against an origin allowlist and block private/loopback/link-local IP ranges."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub async fn proxy_req(target_url: &str) {\n    let _ = surf::get(target_url);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub async fn proxy_req_safe(target_url: &str) {\n    let ok = validate_upstream_url(target_url);\n    let _ = surf::get(ok);\n}\n"

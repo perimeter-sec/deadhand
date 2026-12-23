@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-PATH-READFILE
+kind: sast-taint-v1
+title: "PHP readfile / highlight_file / show_source Arbitrary File Disclosure (CWE-22)"
+category: "Path Traversal (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-22
+owasp: A01:2021
+qod: 95
+languages:
+- php
+mode: taint
+callees:
+- "readfile"
+- "highlight_file"
+- "show_source"
+param_sources: true
+sanitizers:
+- "basename"
+tainted_arg_indices:
+- 0
+remediation: "Strip directory components with `basename()` and verify `realpath()` starts with the allowed base directory."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction downloadDoc($docPath) {\n  readfile($docPath);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction downloadDocSafe($docPath) {\n  $name = basename($docPath);\n  readfile($name);\n}\n"

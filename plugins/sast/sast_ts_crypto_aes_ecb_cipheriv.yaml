@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-CRYPTO-AES-ECB
+kind: sast-taint-v1
+title: "TypeScript/JS Node crypto.createCipheriv Using Deterministic ECB Mode (CWE-327)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 96
+languages:
+- javascript
+- typescript
+- tsx
+mode: call-ast
+callees:
+- "crypto.createCipheriv"
+arg_must_contain_any:
+- "aes-128-ecb"
+- "aes-192-ecb"
+- "aes-256-ecb"
+remediation: "Switch from `aes-*-ecb` to authenticated `aes-256-gcm` with a random 12-byte IV."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "import * as crypto from 'crypto';\nexport function ecb(k: Buffer) {\n  return crypto.createCipheriv('aes-256-ecb', k, null);\n}\n"
+  true_negative:
+    language: typescript
+    code: "import * as crypto from 'crypto';\nexport function gcm(k: Buffer, iv: Buffer) {\n  return crypto.createCipheriv('aes-256-gcm', k, iv);\n}\n"

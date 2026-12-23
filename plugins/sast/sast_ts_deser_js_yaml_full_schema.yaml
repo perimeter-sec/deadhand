@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-DESER-JSYAML-FULL-SCHEMA
+kind: sast-taint-v1
+title: "TypeScript/JS js-yaml Configured with DEFAULT_FULL_SCHEMA Function Tag Execution (CWE-502)"
+category: "Insecure Deserialization (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-502
+owasp: A08:2021
+qod: 96
+languages:
+- javascript
+- typescript
+- tsx
+mode: call-ast
+callees:
+- "yaml.load"
+- "jsyaml.load"
+arg_must_contain_any:
+- "DEFAULT_FULL_SCHEMA"
+- "!!js/function"
+remediation: "Use `js-yaml` v4 default `DEFAULT_SCHEMA` or `FAILSAFE_SCHEMA` / `JSON_SCHEMA` and never enable `!!js/function`."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function loadDoc(yaml: any, s: string) {\n  return yaml.load(s, { schema: yaml.DEFAULT_FULL_SCHEMA });\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function loadDocSafe(yaml: any, s: string) {\n  return yaml.load(s, { schema: yaml.JSON_SCHEMA });\n}\n"

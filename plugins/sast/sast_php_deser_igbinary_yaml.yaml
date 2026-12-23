@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-DESER-IGBINARY-MSGPACK
+kind: sast-taint-v1
+title: "PHP igbinary_unserialize / yaml_parse Untrusted Object Deserialization (CWE-502)"
+category: "Insecure Deserialization (SAST)"
+severity: Critical
+cvss: 9.3
+cwe: CWE-502
+owasp: A08:2021
+qod: 94
+languages:
+- php
+mode: taint
+callees:
+- "igbinary_unserialize"
+- "yaml_parse"
+param_sources: true
+sanitizers:
+- "json_decode"
+tainted_arg_indices:
+- 0
+remediation: "Deserialize untrusted payloads with `json_decode($data, true)` or set `ini_set('yaml.decode_php', '0')`."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction parsePayload($blob) {\n  return igbinary_unserialize($blob);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction parsePayloadSafe() {\n  return yaml_parse('version: 1');\n}\n"

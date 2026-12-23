@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-TS-ELECTRON-NODEINTEGRATION
+kind: sast-taint-v1
+title: "Electron BrowserWindow Enabled nodeIntegration: true or contextIsolation: false (CWE-94)"
+category: "Security Misconfiguration (SAST)"
+severity: High
+cvss: 8.8
+cwe: CWE-94
+owasp: A05:2021
+qod: 95
+languages:
+- javascript
+- typescript
+- tsx
+mode: call-ast
+callees:
+- "BrowserWindow"
+arg_must_contain_any:
+- "nodeIntegration: true"
+- "contextIsolation: false"
+remediation: "Enforce `nodeIntegration: false`, `contextIsolation: true`, and `sandbox: true` on all Electron `BrowserWindow`s."
+test_cases:
+  true_positive:
+    language: typescript
+    code: "export function openWin(BrowserWindow: any) {\n  return new BrowserWindow({ webPreferences: { nodeIntegration: true } });\n}\n"
+  true_negative:
+    language: typescript
+    code: "export function openWinSafe(BrowserWindow: any) {\n  return new BrowserWindow({ webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true } });\n}\n"

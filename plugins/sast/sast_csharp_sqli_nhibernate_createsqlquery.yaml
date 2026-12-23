@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-SQLI-NHIBERNATE-QUERY
+kind: sast-taint-v1
+title: "C# NHibernate CreateSQLQuery / CreateQuery Dynamic HQL/SQL Injection (CWE-89)"
+category: "Injection / Data-Flow (SAST)"
+severity: Critical
+cvss: 9.5
+cwe: CWE-89
+owasp: A03:2021
+qod: 94
+languages:
+- csharp
+mode: taint
+callees:
+- "session.CreateSQLQuery"
+- "session.CreateQuery"
+param_sources: true
+sanitizers:
+- "SetParameter"
+tainted_arg_indices:
+- 0
+remediation: "Use named parameters (`:uid`) in HQL/SQL and bind them with `.SetParameter(\"uid\", userId)`."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class Repo { public object Find(ISession session, string name) { return session.CreateSQLQuery(\"SELECT * FROM users WHERE u='\" + name + \"'\"); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class Repo { public object Find(ISession session) { return session.CreateSQLQuery(\"SELECT * FROM users WHERE u = :name\"); } }\n"

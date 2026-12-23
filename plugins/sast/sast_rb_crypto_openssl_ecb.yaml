@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-CRYPTO-OPENSSL-ECB
+kind: sast-taint-v1
+title: "Ruby OpenSSL::Cipher.new Configured with Deterministic ECB Mode (CWE-327)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.5
+cwe: CWE-327
+owasp: A02:2021
+qod: 96
+languages:
+- ruby
+mode: call-ast
+callees:
+- "OpenSSL::Cipher.new"
+arg_must_contain_any:
+- "-ECB"
+- "-ecb"
+remediation: "Use `OpenSSL::Cipher.new('aes-256-gcm')` with a random 12-byte IV and authentication tag."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def make_cipher\n  OpenSSL::Cipher.new('AES-256-ECB')\nend\n"
+  true_negative:
+    language: ruby
+    code: "def make_cipher_safe\n  OpenSSL::Cipher.new('aes-256-gcm')\nend\n"

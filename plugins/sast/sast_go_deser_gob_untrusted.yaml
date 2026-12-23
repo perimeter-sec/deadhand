@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-GO-DESER-YAML-V2-UNTRUSTED
+kind: sast-taint-v1
+title: "Go gopkg.in/yaml.v2 Unmarshal into Arbitrary Unconstrained Interface (CWE-502)"
+category: "Insecure Deserialization (SAST)"
+severity: Medium
+cvss: 6.8
+cwe: CWE-502
+owasp: A08:2021
+qod: 89
+languages:
+- go
+mode: call-ast
+callees:
+- "yaml.Unmarshal"
+arg_must_contain_any:
+- "&map[interface{}]interface{}"
+remediation: "Unmarshal YAML strictly into typed Go structs using `yaml.v3` with `KnownFields(true)` and size limits."
+test_cases:
+  true_positive:
+    language: go
+    code: "package p\nfunc parseYaml(raw []byte) {\n\tyaml.Unmarshal(raw, &map[interface{}]interface{}{})\n}\n"
+  true_negative:
+    language: go
+    code: "package p\nfunc parseYamlSafe(raw []byte, cfg *AppConfig) {\n\tyaml.Unmarshal(raw, cfg)\n}\n"

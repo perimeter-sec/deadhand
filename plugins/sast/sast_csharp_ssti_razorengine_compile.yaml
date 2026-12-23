@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CS-SSTI-RAZORENGINE
+kind: sast-taint-v1
+title: "C# RazorEngine RunCompile Untrusted Template Execution (CWE-1336)"
+category: "Server-Side Template Injection (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-1336
+owasp: A03:2021
+qod: 95
+languages:
+- csharp
+mode: taint
+callees:
+- "Engine.Razor.RunCompile"
+- "Razor.Parse"
+param_sources: true
+sanitizers:
+- "LoadStaticTemplate"
+tainted_arg_indices:
+- 0
+remediation: "Render precompiled static `.cshtml` views and pass user data strictly via the strongly typed `model` parameter."
+test_cases:
+  true_positive:
+    language: csharp
+    code: "public class R { public string Render(string userTpl, object m) { return Razor.Parse(userTpl, m); } }\n"
+  true_negative:
+    language: csharp
+    code: "public class R { public string Render(object m) { return Razor.Parse(\"@Model.Name\", m); } }\n"

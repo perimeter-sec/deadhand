@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-PHP-PERM-CHMOD-0777
+kind: sast-taint-v1
+title: "PHP chmod() World-Writable 0777 / 0666 File Permission Assignment (CWE-732)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.8
+cwe: CWE-732
+owasp: A05:2021
+qod: 95
+languages:
+- php
+mode: call-ast
+callees:
+- "chmod"
+arg_must_contain_any:
+- "0777"
+- "0666"
+remediation: "Use restrictive octal permissions (`0600` or `0640`) on application files."
+test_cases:
+  true_positive:
+    language: php
+    code: "<?php\nfunction openPerms($f) {\n  chmod($f, 0777);\n}\n"
+  true_negative:
+    language: php
+    code: "<?php\nfunction tightPerms($f) {\n  chmod($f, 0600);\n}\n"

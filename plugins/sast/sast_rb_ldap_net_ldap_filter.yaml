@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-LDAP-FILTER-CONSTRUCT
+kind: sast-taint-v1
+title: "Ruby Net::LDAP::Filter.construct Untrusted Filter String Injection (CWE-90)"
+category: "Injection / Data-Flow (SAST)"
+severity: High
+cvss: 8.4
+cwe: CWE-90
+owasp: A03:2021
+qod: 94
+languages:
+- ruby
+mode: taint
+callees:
+- "Net::LDAP::Filter.construct"
+param_sources: true
+sanitizers:
+- "escape_ldap"
+tainted_arg_indices:
+- 0
+remediation: "Build filters using `Net::LDAP::Filter.eq('uid', user_uid)` which automatically escapes RFC 4515 specials."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def build_filter(uid)\n  Net::LDAP::Filter.construct(\"(uid=#{uid})\")\nend\n"
+  true_negative:
+    language: ruby
+    code: "def build_filter_safe\n  Net::LDAP::Filter.construct('(objectClass=person)')\nend\n"

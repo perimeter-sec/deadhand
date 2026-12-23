@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RUST-PERM-MODE-0777
+kind: sast-taint-v1
+title: "Rust PermissionsExt::from_mode World-Writable 0o777 / 0o666 Mode (CWE-732)"
+category: "Security Misconfiguration (SAST)"
+severity: Medium
+cvss: 6.6
+cwe: CWE-732
+owasp: A05:2021
+qod: 95
+languages:
+- rust
+mode: call-ast
+callees:
+- "Permissions::from_mode"
+arg_must_contain_any:
+- "0o777"
+- "0o666"
+remediation: "Restrict sensitive files to `Permissions::from_mode(0o600)` and directories to `0o750`."
+test_cases:
+  true_positive:
+    language: rust
+    code: "pub fn bad_mode() {\n    let _ = Permissions::from_mode(0o777);\n}\n"
+  true_negative:
+    language: rust
+    code: "pub fn good_mode() {\n    let _ = Permissions::from_mode(0o600);\n}\n"

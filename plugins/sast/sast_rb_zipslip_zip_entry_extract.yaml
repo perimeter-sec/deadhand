@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-RB-ZIPSLIP-ENTRY-EXTRACT
+kind: sast-taint-v1
+title: "Ruby rubyzip Entry#extract Untrusted Archive Destination Path (CWE-22)"
+category: "Path Traversal (SAST)"
+severity: High
+cvss: 8.5
+cwe: CWE-22
+owasp: A01:2021
+qod: 94
+languages:
+- ruby
+mode: taint
+callees:
+- "zip_entry.extract"
+param_sources: true
+sanitizers:
+- "File.basename"
+tainted_arg_indices:
+- 0
+remediation: "Expand the destination path with `File.expand_path` and verify it starts with the target base directory."
+test_cases:
+  true_positive:
+    language: ruby
+    code: "def extract_one(zip_entry, dest_path)\n  zip_entry.extract(dest_path)\nend\n"
+  true_negative:
+    language: ruby
+    code: "def extract_one_safe(zip_entry, dest_path)\n  clean = File.basename(dest_path)\n  zip_entry.extract(clean)\nend\n"

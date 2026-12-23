@@ -1,0 +1,25 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-CCPP-CRYPTO-RAND-PSEUDO
+kind: sast-taint-v1
+title: "C/C++ OpenSSL Deprecated RAND_pseudo_bytes Non-Cryptographic Generator (CWE-330)"
+category: "Cryptographic Posture (SAST)"
+severity: High
+cvss: 7.5
+cwe: CWE-330
+owasp: A02:2021
+qod: 96
+languages:
+- c
+- cpp
+mode: call-ast
+callees:
+- "RAND_pseudo_bytes"
+remediation: "Use `RAND_bytes(buf, len)` and check that the return value equals `1`."
+test_cases:
+  true_positive:
+    language: c
+    code: "int gen_iv(unsigned char *iv) {\n    return RAND_pseudo_bytes(iv, 16);\n}\n"
+  true_negative:
+    language: c
+    code: "int gen_iv_safe(unsigned char *iv) {\n    return RAND_bytes(iv, 16);\n}\n"

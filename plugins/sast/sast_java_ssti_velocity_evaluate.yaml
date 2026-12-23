@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-JAVA-SSTI-VELOCITY-EVAL
+kind: sast-taint-v1
+title: "Java Apache Velocity.evaluate Untrusted Inline Template Execution (CWE-1336)"
+category: "Server-Side Template Injection (SAST)"
+severity: Critical
+cvss: 9.6
+cwe: CWE-1336
+owasp: A03:2021
+qod: 95
+languages:
+- java
+mode: taint
+callees:
+- "Velocity.evaluate"
+param_sources: true
+tainted_arg_indices:
+- 3
+remediation: "Render classpath `.vm` templates via `Velocity.mergeTemplate` and disable `SecureUberspector` reflection."
+test_cases:
+  true_positive:
+    language: java
+    code: "public class VelSvc {\n    public void render(Object ctx, java.io.Writer out, String userTpl) {\n        Velocity.evaluate(ctx, out, \"preview\", userTpl);\n    }\n}\n"
+  true_negative:
+    language: java
+    code: "public class VelSvc {\n    public void renderSafe(Object ctx, java.io.Writer out) {\n        Velocity.evaluate(ctx, out, \"preview\", \"Hello $customerName\");\n    }\n}\n"

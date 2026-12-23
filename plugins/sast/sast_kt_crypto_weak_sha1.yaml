@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=../../schemas/deadhand-sast-rule-v1.schema.json
+# SPDX-License-Identifier: MIT
+id: SAST-KT-CRYPTO-SHA1
+kind: sast-taint-v1
+title: "Kotlin MessageDigest.getInstance Weak SHA-1 Digest Selection (CWE-328)"
+category: "Cryptographic Posture (SAST)"
+severity: Medium
+cvss: 6.4
+cwe: CWE-328
+owasp: A02:2021
+qod: 95
+languages:
+- kotlin
+mode: call-ast
+callees:
+- "MessageDigest.getInstance"
+arg_must_contain_any:
+- "\"SHA-1\""
+- "\"SHA1\""
+remediation: "Migrate integrity hashing to `MessageDigest.getInstance(\"SHA-256\")` and passwords to Argon2id / BCrypt."
+test_cases:
+  true_positive:
+    language: kotlin
+    code: "fun weakDigest(): Any {\n    return MessageDigest.getInstance(\"SHA-1\")\n}\n"
+  true_negative:
+    language: kotlin
+    code: "fun strongDigest(): Any {\n    return MessageDigest.getInstance(\"SHA-256\")\n}\n"
