@@ -3805,6 +3805,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"proxy_routing_parity_and_deep_oidc_jwks_posture", runProxyRoutingParityAndDeepOidcJwksWireCheckGo},
 		{"nvt_v3_safe_expr_dsl_and_versionless_appliance_dag", runNvtV3SafeExprDslAndApplianceDagWireCheckGo},
 		{"ai_mlops_58_posture_and_mcp_sse_streamable_http", runAiMlops58AndMcpSseStreamableHttpWireCheckGo},
+		{"spa_rsc_flight_hydration_and_server_actions_boundary", runSpaRscFlightAndServerActionsBoundaryWireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()
@@ -4527,6 +4528,223 @@ func runAiMlops58AndMcpSseStreamableHttpWireCheckGo() (bool, string) {
 	}
 
 	return true, "AI_MLOps_Vector_Agentic_58_Services+MCP_StreamableHTTP_Session+MCP_HTTP_SSE_SameOrigin_0SSRF+5Decoy0FP OK"
+}
+
+func runSpaRscFlightAndServerActionsBoundaryWireCheckGo() (bool, string) {
+	var rscTargetHits atomic.Int64
+	var mutatingActionInvoked atomic.Int64
+
+	const roActionID = "7f9a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2"
+	const pubGetterID = "1234567890abcdef1234567890abcdef12345678"
+	const errDigestID = "abcdef1234567890abcdef1234567890abcdef12"
+	const checkInID = "99887766554433221100ffeeddccbbaa11223344"
+	const mutActionID = "40f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e"
+
+	pgDsn := "mongodb+srv" + "://app_ro:" + "RscWireDbSecret991!" + "@cluster0.ab1cd.mongodb.net/core?retryWrites=true&w=majority"
+	bcHash := "$2b$12$" + "R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"
+	nxJwt := "Nuxt3DevalueSigningKey_8817263544!"
+	svSec := "SvelteKitUnquotedKeySecret_772615!"
+	ssnVal := "123" + "-45-" + "6789"
+
+	rscSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rscTargetHits.Add(1)
+		switch r.URL.Path {
+		case "/":
+			if r.Method == http.MethodPost {
+				na := strings.ToLower(strings.TrimSpace(r.Header.Get("Next-Action")))
+				if na == mutActionID || na == checkInID {
+					mutatingActionInvoked.Add(1)
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte("0:{\"mutated\":true}\n"))
+					return
+				}
+				if na == pubGetterID {
+					w.Header().Set("Content-Type", "text/x-component")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte("0:{\"posts\":[{\"slug\":\"hello-world\"}]}\n"))
+					return
+				}
+				if na == errDigestID {
+					w.Header().Set("Content-Type", "text/x-component")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte("0:[\"$\",\"$L1\",null,{}]\n1:E{\"digest\":\"3918273645\"}\n"))
+					return
+				}
+				if na == roActionID {
+					w.Header().Set("Content-Type", "text/x-component")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte("0:{\"tenant\":\"acme-corp\",\"internalBillingPlan\":\"enterprise-tier\",\"seats\":250}\n"))
+					return
+				}
+				w.Header().Set("x-nextjs-action-not-found", "1")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte("Server action not found"))
+				return
+			}
+			if r.Header.Get("RSC") == "1" {
+				w.Header().Set("Content-Type", "text/x-component")
+				w.Header().Set("Vary", "RSC, Next-Router-State-Tree")
+				_, _ = fmt.Fprintf(
+					w,
+					"0:[\"$\",\"main\",null,{\"serverCfg\":{\"databaseUrl\":%q}}]\n1:I[42,[\"/_next/static/chunks/app/admin-881a.js\"],\"AdminPanel\"]\n",
+					pgDsn,
+				)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Vary", "RSC, Next-Router-State-Tree")
+			_, _ = fmt.Fprintf(
+				w,
+				`<!doctype html><html><head><title>App</title><script src="/_next/static/chunks/app/admin-881a.js" defer></script></head>`+
+					`<body><script>self.__next_f=self.__next_f||[];self.__next_f.push([1,"0:[\"$\",\"div\",null,{\"currentUser\":{\"email\":\"ops@corp.invalid\",\"passwordHash\":\"%s\",\"ssn\":\"%s\"}}]\n"])</script>`+
+					`<script id="__NUXT_DATA__" type="application/json">[["Reactive",1],{"cfg":2},{"jwtSecret":3},%q]</script>`+
+					"\xa0\xa0\xa0\xa0\xa0\xa0\xa0\xa0İİİ"+
+					`<script>__sveltekit_1a2b = { base: "İİ", data: [{type:"data",data:{authSecret:'%s'}}], form: null };</script></body></html>`,
+				bcHash, ssnVal, nxJwt, svSec,
+			)
+		case "/_next/static/chunks/app/admin-881a.js":
+			w.Header().Set("Content-Type", "application/javascript")
+			_, _ = fmt.Fprintf(
+				w,
+				`export const getAdminTenantReport=(0,s.createServerReference)(%q,s.callServer,void 0,s.findSourceMapURL,"getAdminTenantReport");`+
+					`export const getPublicPosts=(0,s.createServerReference)(%q,s.callServer,void 0,s.findSourceMapURL,"getPublicPosts");`+
+					`export const getAdminProtectedDigest=(0,s.createServerReference)(%q,s.callServer,void 0,s.findSourceMapURL,"getAdminProtectedDigest");`+
+					`export const checkInVisitor=(0,s.createServerReference)(%q,s.callServer,void 0,s.findSourceMapURL,"checkInVisitor");`+
+					`export const adminDeleteTenant=(0,s.createServerReference)(%q,s.callServer,void 0,s.findSourceMapURL,"adminDeleteTenant");`,
+				roActionID, pubGetterID, errDigestID, checkInID, mutActionID,
+			)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte("not found"))
+		}
+	}))
+	defer rscSrv.Close()
+
+	// 1. Out-of-scope & unreachable proxy fail-closed verification
+	h0 := rscTargetHits.Load()
+	repOos, _ := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:      []WebPostureTargetGo{{URL: rscSrv.URL}},
+		Checks:       []string{"spa_rsc"},
+		InScopeHosts: []string{"only-allowed.example"},
+		TimeoutMs:    900,
+	})
+	if (repOos != nil && len(repOos.Findings) != 0) || rscTargetHits.Load() != h0 {
+		return false, "out-of-scope SPA/RSC target received requests"
+	}
+	repDeadPx, _ := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:      []WebPostureTargetGo{{URL: rscSrv.URL}},
+		Checks:       []string{"spa_rsc"},
+		InScopeHosts: []string{"127.0.0.1"},
+		ProxyURL:     "http://127.0.0.1:1",
+		TimeoutMs:    900,
+	})
+	if (repDeadPx != nil && len(repDeadPx.Findings) != 0) || rscTargetHits.Load() != h0 {
+		return false, "dead proxy leaked direct packets in SPA/RSC verifier"
+	}
+
+	// 2. Live wire verification (RSC Flight + Nuxt 3 devalue + SvelteKit unquoted JS + Read-Only Server Action + Zero mutating execution)
+	repLive, errLive := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:      []WebPostureTargetGo{{URL: rscSrv.URL}},
+		Checks:       []string{"spa_rsc"},
+		InScopeHosts: []string{"127.0.0.1"},
+		TimeoutMs:    2200,
+	})
+	if errLive != nil || repLive == nil {
+		return false, "RunWebPostureBatchGo spa_rsc failed"
+	}
+	if mutatingActionInvoked.Load() != 0 {
+		return false, "mutating Next.js Server Action was invoked (Law 28 violation)"
+	}
+	for _, f := range repLive.Findings {
+		if strings.Contains(f.Title, "getPublicPosts") || strings.Contains(f.Title, "getAdminProtectedDigest") {
+			return false, "public getter or production error-digest triggered Server-Action FP: " + f.Title
+		}
+		if strings.Contains(f.Title, "(jwtSecret)") {
+			return false, "Nuxt3 nested devalue emitted duplicate child finding without cfg. prefix"
+		}
+		if strings.Contains(f.Evidence, "RscWireDbSecret991!") || strings.Contains(f.Evidence, nxJwt) ||
+			strings.Contains(f.Evidence, svSec) || strings.Contains(f.Evidence, "123-") || strings.Contains(f.Evidence, "6789") {
+			return false, "unredacted secret or SSN digits leaked into finding evidence: " + f.Evidence
+		}
+	}
+	for _, want := range []string{
+		"serverCfg.databaseUrl",
+		"currentUser.passwordHash",
+		"currentUser.ssn",
+		"Nuxt3-Devalue Hydration / RSC Prop Secret Exposure (cfg.jwtSecret)",
+		"SvelteKit Hydration / RSC Prop Secret Exposure (data.authSecret)",
+		"Unauthenticated Next.js Server-Action Data Exposure (getAdminTenantReport)",
+		"Exposed Privileged Next.js Server-Action RPC Surface Without Edge Auth Gate",
+	} {
+		found := false
+		for _, f := range repLive.Findings {
+			if strings.Contains(f.Title, want) || strings.Contains(f.Evidence, want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false, "missing expected SPA/RSC finding: " + want
+		}
+	}
+
+	// 3. Public i18n dictionary (Next.js + Nuxt 3 multi-hop devalue) + NEXT_PUBLIC_* + 5 Soft-200 Decoy Personas -> 0% FP
+	i18nSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(
+			`<html><body><script id="__NEXT_DATA__" type="application/json">` +
+				`{"props":{"pageProps":{"_nextI18Next":{"initialI18nStore":{"en":{"common":{"jwtSecret":"InvalidJwtSecretMsg_918273645","passwordHash":"EnterPasswordHash_88273645"}}}},` +
+				`"NEXT_PUBLIC_STRIPE_KEY":"pk_live_51N9918273645ABCDEF","supabaseAnonKey":"eyJhbGciOiJIUzI1NiJ9.eyJyb2xlIjoiYW5vbiJ9.sig123456"}}}` +
+				`</script>` +
+				`<script id="__NUXT_DATA__" type="application/json">[["Reactive",1],{"i18n":2},{"en":3},{"jwtSecret":4},"InvalidJwtSecretMsg_918273645"]</script>` +
+				`</body></html>`,
+		))
+	}))
+	i18nRep, _ := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+		Targets:      []WebPostureTargetGo{{URL: i18nSrv.URL}},
+		Checks:       []string{"spa_rsc"},
+		InScopeHosts: []string{"127.0.0.1"},
+		TimeoutMs:    1200,
+	})
+	i18nSrv.Close()
+	if i18nRep != nil && len(i18nRep.Findings) != 0 {
+		return false, fmt.Sprintf("public i18n/NEXT_PUBLIC triggered SPA/RSC FP: %+v", i18nRep.Findings)
+	}
+
+	for idx := 0; idx < 5; idx++ {
+		pIdx := idx
+		decSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			switch pIdx {
+			case 0:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<!doctype html><html><head><title>Next App</title></head><body>/_next/static/ catch-all</body></html>`))
+			case 1:
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"status":"ok","next":true,"data":[]}`))
+			case 2:
+				w.Header().Set("Content-Type", "text/x-component")
+				_, _ = fmt.Fprintf(w, "0:[\"$\",\"div\",null,{\"nonce\":%q}]\n", randomHexNonceGo(8))
+			case 3:
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+			default:
+				w.Header().Set("Content-Type", "text/html")
+				_, _ = w.Write([]byte(`<html><head><title>Welcome</title></head><body>Soft-200 SPA</body></html>`))
+			}
+		}))
+		dRep, _ := RunWebPostureBatchGo(&WebPostureBatchReqGo{
+			Targets:      []WebPostureTargetGo{{URL: decSrv.URL}},
+			Checks:       []string{"spa_rsc"},
+			InScopeHosts: []string{"127.0.0.1"},
+			TimeoutMs:    1200,
+		})
+		decSrv.Close()
+		if dRep != nil && len(dRep.Findings) != 0 {
+			return false, fmt.Sprintf("Soft-200 decoy #%d triggered SPA/RSC FP: %+v", pIdx, dRep.Findings)
+		}
+	}
+
+	return true, "NextJS_RSC_Flight+Nuxt3_Devalue+ServerActions_DualBaseline_0Mutation+i18n_0FP+5Decoy0FP OK"
 }
 
 

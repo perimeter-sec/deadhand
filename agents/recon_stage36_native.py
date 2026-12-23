@@ -16,6 +16,7 @@ from core.native_bridge import (
     fast_go_crawl_bfs,
     fast_go_fetch_js_batch,
     fast_go_probe_http_batch,
+    fast_rust_audit_spa_hydration_rsc,
     fast_rust_extract_html_surface,
     fast_rust_extract_js_surface,
     fast_rust_parse_sourcemap,
@@ -217,18 +218,71 @@ def run_native_go_stage45_crawler(
         "probe_openapi": bool(probe_openapi),
         "probe_diff_params": bool(probe_diff_params),
     }
-    if html_body and hasattr(agent.db, "merge_http_tech_stack"):
+    if html_body:
         surf_st4 = fast_rust_extract_html_surface(html_body)
-        st4_techs: list[str] = []
-        gf_st4 = str(surf_st4.get("generator_full") or "").strip()
-        if gf_st4:
-            st4_techs.append(gf_st4)
-        for dtv_st4 in surf_st4.get("dom_tech_versions") or []:
-            dtv_s = str(dtv_st4 or "").strip()
-            if dtv_s and dtv_s not in st4_techs:
-                st4_techs.append(dtv_s)
-        if st4_techs:
-            agent.db.merge_http_tech_stack(project_id, base_url, st4_techs)
+        if hasattr(agent.db, "merge_http_tech_stack"):
+            st4_techs: list[str] = []
+            gf_st4 = str(surf_st4.get("generator_full") or "").strip()
+            if gf_st4:
+                st4_techs.append(gf_st4)
+            for dtv_st4 in surf_st4.get("dom_tech_versions") or []:
+                dtv_s = str(dtv_st4 or "").strip()
+                if dtv_s and dtv_s not in st4_techs:
+                    st4_techs.append(dtv_s)
+            for hfw_st4 in surf_st4.get("hydration_frameworks") or []:
+                hfw_s = str(hfw_st4 or "").strip()
+                if hfw_s and hfw_s not in st4_techs:
+                    st4_techs.append(hfw_s)
+            if st4_techs:
+                agent.db.merge_http_tech_stack(project_id, base_url, st4_techs)
+        html_na = [str(a).strip().lower() for a in (surf_st4.get("next_actions") or []) if a]
+        if html_na and hasattr(agent.db, "upsert_endpoint") and scope.is_in_scope(base_url)[0]:
+            agent.db.upsert_endpoint(
+                project_id,
+                base_url,
+                method="POST",
+                params=[],
+                category="api_endpoint",
+                risk_tags=["NEXT_SERVER_ACTION", *(f"next-action:{aid}" for aid in html_na[:16])],
+                source="html_next_action",
+            )
+        rsc_rep = fast_rust_audit_spa_hydration_rsc({"html": html_body})
+        for rf in rsc_rep.get("findings") or []:
+            if not isinstance(rf, dict) or not rf.get("key_path"):
+                continue
+            fw_n = str(rf.get("framework") or "SPA-RSC")
+            kp_n = str(rf["key_path"])
+            rid_n = str(rf.get("rule_id") or "RSC_SERVER_SECRET_EXPOSURE")
+            cwe_n = str(rf.get("cwe") or "CWE-200")
+            sev_n = str(rf.get("severity") or "High")
+            cvss_n = float(rf.get("cvss") or 8.4)
+            qod_n = int(rf.get("qod") or 95)
+            f_title = (
+                f"[CONFIRMED] {fw_n} User Credential / MFA Prop Over-Serialization ({kp_n})"
+                if rid_n == "RSC_USER_CREDENTIAL_HASH_LEAK"
+                else (
+                    f"[CONFIRMED] {fw_n} Sensitive PII Prop Over-Exposure ({kp_n})"
+                    if rid_n == "RSC_SENSITIVE_PII_PROP_OVEREXPOSURE"
+                    else f"[CONFIRMED] {fw_n} Hydration / RSC Prop Secret Exposure ({kp_n})"
+                )
+            )
+            agent.db.upsert_finding(
+                project_id,
+                "DEADHAND-Web (SPA-RSC-Auditor)",
+                f_title,
+                "Next.js RSC / SPA Hydration Prop Exposure",
+                sev_n,
+                cvss_n,
+                "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N" if cvss_n >= 8.0 else "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                cwe_n,
+                "A04:2021 - Insecure Design" if cwe_n == "CWE-359" else "A05:2021 - Security Misconfiguration",
+                base_url,
+                f"Rule={rid_n} | Framework={fw_n} | Path={kp_n} | Value={rf.get('redacted_preview') or '<REDACTED>'} | {rf.get('reason') or ''}",
+                "Server Component yoki SSR hydration daraxtida maxfiy server kaliti yoxud sezgir foydalanuvchi maydoni mijoz brauzeriga serializatsiya qilingan.",
+                "Client Component'ga faqat minimal DTO obyektini uzating va `import 'server-only'` qo'llang.",
+                confidence=f"Confirmed (QoD: {qod_n}%)",
+                rule_id=rid_n,
+            )
     rep = fast_go_crawl_bfs(req_payload, timeout_s=24.0)
     if not rep or not isinstance(rep, dict):
         return [], False

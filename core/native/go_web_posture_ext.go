@@ -196,6 +196,7 @@ func (e *webPostureBatchEngine) runExtendedWebSuiteChecksGo(
 	e.auditCspDeepAndStaticNonceGo(tgt, baseURL, hdrRoot, hd)
 	e.auditSemanticRestEndpointsGo(tgt, baseURL, hd)
 	e.auditWasmAndServerTimingGo(tgt, baseURL, stRoot, hdrRoot, bRoot, hd)
+	e.auditSpaRscAndServerActionsGo(tgt, baseURL, stRoot, hdrRoot, bRoot, hd)
 }
 
 func (e *webPostureBatchEngine) auditFaviconAndOriginGo(

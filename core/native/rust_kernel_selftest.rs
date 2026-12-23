@@ -492,7 +492,10 @@ pub fn run_all_rust_kernel_selftests() -> i32 {
     if verify_treesitter_ast_cfg_phi_scc() {
         passed += 1;
     }
-    if passed == 16 { 16 } else if passed == 0 { -16 } else { -passed }
+    if verify_spa_rsc_flight_and_i18n_immunity() {
+        passed += 1;
+    }
+    if passed == 17 { 17 } else if passed == 0 { -17 } else { -passed }
 }
 
 fn verify_sca_20_format_lockfile_parser() -> bool {
@@ -693,6 +696,54 @@ fn verify_treesitter_ast_cfg_phi_scc() -> bool {
     } else {
         rep.contains("\"abi\":1000") && rep.contains("\"files\":[")
     }
+}
+
+fn verify_spa_rsc_flight_and_i18n_immunity() -> bool {
+    let mongo_dsn = format!(
+        "{}://svc_app:{}@cluster0.ab1cd.mongodb.net/prod?retryWrites=true&w=majority",
+        "mongodb+srv", "Pr0dRscDbPass987!"
+    );
+    let bc_hash = format!("$2b$12${}", "R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW");
+    let ssn_val = format!("{}-45-{}", "123", "6789");
+    let tp_env = format!(
+        concat!(
+            "{{\"html\":\"<html><body>",
+            "<input type='hidden' name='$ACTION_ID_40a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e' />",
+            "<script>self.__next_f.push([1,\\\"0:[\\\\\\\"$\\\\\\\",\\\\\\\"div\\\\\\\",null,",
+            "{{\\\\\\\"dbUrl\\\\\\\":\\\\\\\"{}\\\\\\\",\\\\\\\"user\\\\\\\":{{\\\\\\\"passwordHash\\\\\\\":\\\\\\\"{}\\\\\\\",\\\\\\\"ssn\\\\\\\":\\\\\\\"{}\\\\\\\"}}}}]\\\\n\\\"])</script>",
+            "<script id='__NUXT_DATA__' type='application/json'>[[\\\"Reactive\\\",1],{{\\\"cfg\\\":2}},{{\\\"jwtSecret\\\":3}},\\\"{}\\\"]</script>",
+            "</body></html>\",",
+            "\"js_chunks\":[\"(0,s.createServerReference)(\\\"7f9a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2\\\",s.callServer,void 0,s.findSourceMapURL,\\\"adminExport\\\")\"]}}"
+        ),
+        mongo_dsn, bc_hash, ssn_val, "Nx3JwtSigningKey_9182736455_Prod!"
+    );
+    let tp_out = crate::rust_spa_rsc_auditor::audit_spa_hydration_rsc_json(&tp_env);
+
+    let fp_i18n = concat!(
+        "{\"html\":\"<html><body><script id='__NEXT_DATA__' type='application/json'>",
+        "{\"props\":{\"pageProps\":{\"_nextI18Next\":{\"initialI18nStore\":{\"en\":{\"common\":{",
+        "\"jwtSecret\":\"InvalidJwtSecretTokenErrorMsg_99182736\",\"passwordHash\":\"PasswordHashLabel_88273645\"}}}},",
+        "\"NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY\":\"pk_live_51N9918273645ABCDEFG\",",
+        "\"user\":{\"id\":\"0123456789abcdef0123456789abcdef\",\"displayName\":\"Alice\"}}}}",
+        "</script>",
+        "<script id='__NUXT_DATA__' type='application/json'>",
+        "[[\"Reactive\",1],{\"i18n\":2},{\"en\":3},{\"jwtSecret\":4},\"InvalidJwtSecretMsg_9918273645\"]",
+        "</script></body></html>\"}"
+    );
+    let fp_out = crate::rust_spa_rsc_auditor::audit_spa_hydration_rsc_json(fp_i18n);
+
+    tp_out.contains("\"RSC_SERVER_SECRET_EXPOSURE\"")
+        && tp_out.contains("\"RSC_USER_CREDENTIAL_HASH_LEAK\"")
+        && tp_out.contains("\"RSC_SENSITIVE_PII_PROP_OVEREXPOSURE\"")
+        && tp_out.contains("\"cfg.jwtSecret\"")
+        && !tp_out.contains("\"key_path\":\"jwtSecret\"")
+        && tp_out.contains("40a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e")
+        && tp_out.contains("7f9a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2")
+        && !tp_out.contains("Pr0dRscDbPass987!")
+        && !tp_out.contains("123-")
+        && !tp_out.contains("6789")
+        && fp_out.contains("\"findings\":[]")
+        && fp_out.contains("\"next_actions\":[]")
 }
 
 

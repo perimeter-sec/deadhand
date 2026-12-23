@@ -1730,8 +1730,23 @@ pub fn extract_js_surface_into(src: &[u8], is_vendor: bool, acc: &mut JsSurfaceA
             }
             let next_b = if k < n { src[k] } else { 0 };
 
-            if !is_vendor && next_b == b'(' && (ident == "createServerReference" || ident == "registerServerReference") {
-                scan_server_reference_call(src, k, &mut acc.next_actions);
+            let is_srv_ref_fn = ident == "createServerReference"
+                || ident == "registerServerReference"
+                || ident.starts_with("createServerReference$")
+                || ident.starts_with("registerServerReference$");
+            if !is_vendor && is_srv_ref_fn {
+                if next_b == b'(' {
+                    scan_server_reference_call(src, k, &mut acc.next_actions);
+                } else if next_b == b')' {
+                    // Webpack/SWC indirect module call: `(0, s.createServerReference)("7f9a...", ...)`
+                    let mut k2 = k + 1;
+                    while k2 < n && src[k2].is_ascii_whitespace() {
+                        k2 += 1;
+                    }
+                    if k2 < n && src[k2] == b'(' {
+                        scan_server_reference_call(src, k2, &mut acc.next_actions);
+                    }
+                }
             }
 
             if prev_was_dot && next_b == b'(' {

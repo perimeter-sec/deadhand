@@ -2436,7 +2436,12 @@ func classifyAiMcpSarifRuleIdGo(f WebPostureFindingGo) string {
 	if cwe == "" {
 		cwe = "CWE-306"
 	}
-	return "AI_MCP_" + cwe + "_" + slug
+	pfx := "AI_MCP_"
+	catLow := strings.ToLower(f.Category)
+	if strings.Contains(catLow, "rsc") || strings.Contains(catLow, "server-action") || strings.Contains(catLow, "hydration") {
+		pfx = "SPA_RSC_"
+	}
+	return pfx + cwe + "_" + slug
 }
 
 func runStandaloneAiMcpPostureGo(
@@ -2473,7 +2478,7 @@ func runStandaloneAiMcpPostureGo(
 	}
 	rep, err := RunWebPostureBatchGo(&WebPostureBatchReqGo{
 		Targets:      targets,
-		Checks:       []string{"ai_llm"},
+		Checks:       []string{"ai_llm", "spa_rsc"},
 		InScopeHosts: inScope,
 		OutOfScope:   outScope,
 		ProxyURL:     pxFlag,

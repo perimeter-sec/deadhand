@@ -319,6 +319,40 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 "curl -isk --max-time 8 -X POST -H 'Content-Type: application/json' "
                 f"-H 'Cache-Control: no-store' -d '{{}}' -- {q_url}"
             )
+        if (
+            "hydration / rsc" in title
+            or "rsc prop" in title
+            or "prop over-serialization" in title
+            or "prop over-exposure" in title
+            or "spa hydration prop exposure" in cat
+        ):
+            return (
+                "curl -isk --max-time 8 -H 'RSC: 1' -H 'Accept: text/x-component, text/html;q=0.8' "
+                f"-H 'Cache-Control: no-store' -- {q_url}"
+            )
+        if (
+            "next.js server action" in title
+            or "next.js server-action" in title
+            or "privileged next.js server-action" in title
+            or "next-action" in title
+            or "next.js server action" in cat
+            or "next.js server-action" in cat
+        ):
+            ev_s = str(finding.get("evidence") or "")
+            m_na = re.search(r"(?:Next-Action|SampleAction)\s*[:=]\s*([0-9a-fA-F]{32,64})", ev_s, re.I) or re.search(
+                r"#([0-9a-fA-F]{8,64})\b", str(finding.get("title") or "")
+            )
+            act_id = (
+                "0000000000000000000000000000000000000001"
+                if "privileged next.js server-action rpc surface" in title
+                else (m_na.group(1) if m_na else "<NEXT_ACTION_ID>")
+            )
+            auth_h = "-H 'Authorization: Bearer <ROLE_B_TOKEN>' " if ("bola" in title or cwe_u == "CWE-639") else ""
+            return (
+                "curl -i -s -k -m 8 -X POST -H 'Accept: text/x-component' -H 'Cache-Control: no-store' "
+                f"-H 'Content-Type: text/plain;charset=UTF-8' -H 'Next-Action: {act_id}' "
+                f"{auth_h}-d '[]' -- {q_url}"
+            )
         if cwe_u == "CWE-1385" or "websocket" in title:
             return (
                 "curl -i -s -k -m 8 --http1.1 -H 'Connection: Upgrade' -H 'Upgrade: websocket' "
@@ -339,18 +373,6 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
                 "-H 'Content-Type: application/json' "
                 "-d '[{\"query\":\"{__typename}\"},{\"query\":\"{__typename}\"}]' "
                 f"-- {q_url}"
-            )
-        if "next.js server action" in title or "next-action" in title or "next.js server action" in cat:
-            ev_s = str(finding.get("evidence") or "")
-            m_na = re.search(r"Next-Action:\s*([0-9a-fA-F]{32,64})", ev_s, re.I) or re.search(
-                r"#([0-9a-fA-F]{8,64})\b", str(finding.get("title") or "")
-            )
-            act_id = m_na.group(1) if m_na else "<NEXT_ACTION_ID>"
-            auth_h = "-H 'Authorization: Bearer <ROLE_B_TOKEN>' " if ("bola" in title or cwe_u == "CWE-639") else ""
-            return (
-                "curl -i -s -k -m 8 -X POST -H 'Accept: text/x-component' "
-                f"-H 'Content-Type: text/plain;charset=UTF-8' -H 'Next-Action: {act_id}' "
-                f"{auth_h}-d '[]' -- {q_url}"
             )
         if "trpc" in title or "trpc" in cat:
             auth_h = "-H 'Authorization: Bearer <ROLE_B_TOKEN>' " if ("bola" in title or cwe_u == "CWE-639") else ""
@@ -846,6 +868,34 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Nginx / Envoy AI Gateway Guard: if ($http_authorization = '') { return 401; }"
         )
 
+    if (
+        "hydration / rsc" in title
+        or "rsc prop" in title
+        or "prop over-serialization" in title
+        or "prop over-exposure" in title
+        or "spa hydration prop exposure" in cat
+    ):
+        return (
+            "// Prevent Server Secrets & ORM Fields from Crossing the RSC / SSR Client Boundary:\n"
+            "import 'server-only';\n"
+            "const safeUserDto = { id: user.id, displayName: user.displayName }; // Never pass raw ORM row or process.env secrets to Client Components"
+        )
+    if (
+        "next.js server action" in title
+        or "next.js server-action" in title
+        or "privileged next.js server-action" in title
+        or "next-action" in title
+        or "next.js server action" in cat
+        or "next.js server-action" in cat
+    ):
+        return (
+            "// Enforce Session & RBAC Ownership in middleware.ts AND Inside Every 'use server' Action:\n"
+            "'use server';\n"
+            "const session = await auth();\n"
+            "if (!session?.user) throw new Error('Unauthorized');\n"
+            "const record = await db.resource.findFirst({ where: { id: inputId, ownerId: session.user.id } });"
+        )
+
     sys_daemons = (
         "openssh", "apache2", "apache http", "httpd", "nginx", "exim", "postfix", "dovecot",
         "vsftpd", "proftpd", "mariadb", "postgresql", "redis", "memcached",
@@ -885,14 +935,6 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
         return (
             "# Safe Subprocess Array Execution (No Shell Interpolation):\n"
             "subprocess.run(['/usr/bin/tool', '--id', str(safe_id)], shell=False, check=True)"
-        )
-    if "next.js server action" in title or "next-action" in title or "next.js server action" in cat:
-        return (
-            "// Enforce Session & Object Ownership Inside Every 'use server' Action (Next-Action Guard):\n"
-            "'use server';\n"
-            "const session = await auth();\n"
-            "if (!session?.user) throw new Error('Unauthorized');\n"
-            "const record = await db.resource.findFirst({ where: { id: inputId, ownerId: session.user.id } });"
         )
     if "trpc" in title or "trpc" in cat:
         return (

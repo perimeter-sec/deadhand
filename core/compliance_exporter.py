@@ -651,6 +651,13 @@ def map_finding_compliance_controls(finding: dict[str, Any]) -> dict[str, str]:
         nist = "NIST CSF 2.0 ID.RA-01 & PR.PS-01 (Platform Version & Posture Verification)"
         soc2 = "SOC 2 CC7.1 & CC6.1 (Platform Patching & Diagnostic Surface Restriction)"
         mitre = "MITRE ATT&CK v15 T1190 / T1592.002 (Exploit Public-Facing App & Software Version Discovery)"
+    elif cwe == "CWE-359" or "rsc" in cat or "hydration prop" in cat:
+        api_ctrl = "API3:2023 - Broken Object Property Level Authorization (RSC / SSR Hydration Boundary)"
+        pci = "PCI-DSS v4.0 Req 3.3 & Req 6.2.4 (Prevent Sensitive Prop & Credential Serialization)"
+        iso = "ISO/IEC 27001:2022 A.8.11 & A.8.28 (Data Masking & Secure Server/Client Boundary Coding)"
+        nist = "NIST CSF 2.0 PR.DS-01 & PR.PS-05 (Client Hydration Boundary Confidentiality)"
+        soc2 = "SOC 2 CC6.1 & CC6.7 (Server-to-Client Serialization Confidentiality)"
+        mitre = "MITRE ATT&CK v15 T1552 / T1213 (Unsecured Credentials & Data Exposure in Hydration Payload)"
     elif cwe == "CWE-525" or "cache key" in cat or "cache configuration" in cat:
         api_ctrl = "API8:2023 - Security Misconfiguration (Shared Web Cache & Vary Key Hygiene)"
         pci = "PCI-DSS v4.0 Req 6.4.1 & Req 2.2.4 (CDN/Proxy Cache Key & Header Isolation)"

@@ -958,8 +958,13 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
     let mut dom_tech_versions: Vec<String> = Vec::new();
     extract_dom_tech_versions(&no_title, &ajs_ver, &mut dom_tech_versions);
 
+    let html_utf8 = std::str::from_utf8(bytes).unwrap_or("");
+    let spa_rep = crate::rust_spa_rsc_auditor::audit_spa_document_and_rsc(html_utf8, "", &[]);
+    let next_actions: Vec<String> = spa_rep.next_actions.into_iter().take(32).collect();
+    let hydration_frameworks: Vec<String> = spa_rep.frameworks.into_iter().collect();
+
     let norm_scripts: Vec<String> = norm_scripts_set.into_iter().take(4).collect();
-    let mut out = String::with_capacity(560 + anchors.len() * 48 + scripts.len() * 32);
+    let mut out = String::with_capacity(640 + anchors.len() * 48 + scripts.len() * 32);
     out.push_str("{\"title\":");
     push_json_str(&mut out, &title);
     out.push_str(",\"generator\":");
@@ -1019,6 +1024,10 @@ pub fn extract_html_surface_json(html_s: &str) -> String {
     }
     out.push_str("],\"inline_routes\":");
     push_json_str_array(&mut out, &inline_routes);
+    out.push_str(",\"next_actions\":");
+    push_json_str_array(&mut out, &next_actions);
+    out.push_str(",\"hydration_frameworks\":");
+    push_json_str_array(&mut out, &hydration_frameworks);
     out.push_str(",\"comments\":");
     push_json_str_array(&mut out, &comments);
     out.push('}');

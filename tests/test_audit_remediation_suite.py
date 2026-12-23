@@ -15674,6 +15674,244 @@ def test_m10_58_ai_mlops_vector_agentic_and_mcp_sse_streamable_http_pack() -> No
         trap_srv.server_close()
 
 
+def test_m11_rust_spa_rsc_flight_hydration_and_server_actions_boundary() -> None:
+    import http.server
+    import json
+    import socketserver
+    import subprocess
+    import sys
+    import threading
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.native_bridge import (
+        count_verified_rust_ffi_exports,
+        fast_go_run_web_posture_batch,
+        fast_go_selftest_sockets,
+        fast_rust_audit_spa_hydration_rsc,
+        fast_rust_extract_html_surface,
+        fast_rust_extract_js_surface,
+        get_go_indexer_bin,
+        get_rust_lib,
+    )
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    # 1. Verify Rust FFI #59 export count (59/59) & Rust kernel selftest (17/17)
+    rlib = get_rust_lib()
+    assert rlib is not None and int(rlib.deadhand_rust_kernel_selftest()) >= 17
+    v_cnt, exp_cnt = count_verified_rust_ffi_exports()
+    assert v_cnt == exp_cnt and exp_cnt >= 59, (v_cnt, exp_cnt)
+
+    # 2. Verify SWC/Webpack indirect `(0, s.createServerReference)` JS chunk extraction
+    ro_act = "7f9a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2"
+    mut_act = "40f1e2d3c4b5a69788796a5b4c3d2e1f0a9b8c7d6e"
+    js_chunk = (
+        f'export const getAdminBilling=(0,s.createServerReference)("{ro_act}",s.callServer,void 0,s.findSourceMapURL,"getAdminBilling");'
+        f'export const adminDeleteOrg=(0,s.createServerReference)("{mut_act}",s.callServer,void 0,s.findSourceMapURL,"adminDeleteOrg");'
+    )
+    js_rep = fast_rust_extract_js_surface(js_chunk, js_url="https://app.corp.invalid/_next/static/chunks/app/page-12a.js")
+    assert ro_act in (js_rep.get("next_actions") or []) and mut_act in (js_rep.get("next_actions") or []), js_rep
+
+    # 3. Verify Rust multi-framework RSC Flight + Nuxt 3 devalue + SvelteKit + Remix TP vs public i18n 0-FP
+    pg_secret = "RscPyUnitSecret_99182!"
+    pg_dsn = "mongodb+srv" + "://app_svc:" + pg_secret + "@cluster0.ab1cd.mongodb.net/billing?retryWrites=true&w=majority"
+    bc_hash = "$2b$12$" + "R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW"
+    nx_jwt = "Nuxt3ProdJwtSignKey_77162534!"
+    ssn_raw = "123" + "-45-" + "6789"
+    html_tp = (
+        "<!doctype html><html><body>"
+        "<form><input type='hidden' name='$ACTION_ID_11223344556677889900aabbccddeeff00112233' /></form>"
+        f'<script>self.__next_f.push([1,"0:[\\"$\\",\\"div\\",null,{{\\"db\\":{{\\"databaseUrl\\":\\"{pg_dsn}\\"}}}}]"])</script>'
+        f'<script>self.__next_f.push([1,"1:{{\\"profile\\":{{\\"passwordHash\\":\\"{bc_hash}\\",\\"ssn\\":\\"{ssn_raw}\\"}}}}\\n"])</script>'
+        f'<script id="__NUXT_DATA__" type="application/json">[["Reactive",1],{{"cfg":2}},{{"jwtSecret":3}},"{nx_jwt}"]</script>'
+        "</body></html>"
+    )
+    surf_html = fast_rust_extract_html_surface(html_tp)
+    assert "11223344556677889900aabbccddeeff00112233" in (surf_html.get("next_actions") or []), surf_html
+    assert "Next.js-RSC-Flight" in (surf_html.get("hydration_frameworks") or []), surf_html
+
+    rs_tp = fast_rust_audit_spa_hydration_rsc({"html": html_tp, "js_chunks": [js_chunk]})
+    assert len(rs_tp.get("findings") or []) == 4, rs_tp
+    rs_tp_dump = json.dumps(rs_tp)
+    assert pg_secret not in rs_tp_dump and nx_jwt not in rs_tp_dump, "raw secret must be redacted"
+    assert "123-" not in rs_tp_dump and "6789" not in rs_tp_dump, "SSN digits must never leak in preview"
+    assert "cfg.jwtSecret" in rs_tp_dump and '"key_path": "jwtSecret"' not in rs_tp_dump, rs_tp
+    assert ro_act in (rs_tp.get("next_actions") or []), rs_tp
+
+    html_i18n_fp = (
+        '<html><body><script id="__NEXT_DATA__" type="application/json">'
+        '{"props":{"pageProps":{"_nextI18Next":{"initialI18nStore":{"uz":{"common":{'
+        '"jwtSecret":"NotoGriJwtKalitXatosi_99182736","passwordHash":"ParolXeshiMaydoni_88273645"}}}},'
+        '"NEXT_PUBLIC_PUBLISHABLE_KEY":"pk_live_51N9918273645ABCDEF",'
+        '"record":{"id":"0123456789abcdef0123456789abcdef"}}}}</script>'
+        '<script id="__NUXT_DATA__" type="application/json">[["Reactive",1],{"i18n":2},{"uz":3},{"jwtSecret":4},"NotoGriJwtXatosi_99182736"]</script>'
+        "</body></html>"
+    )
+    rs_fp = fast_rust_audit_spa_hydration_rsc({"html": html_i18n_fp})
+    assert rs_fp.get("findings") == [] and rs_fp.get("next_actions") == [], rs_fp
+
+    # Cookbook precedence check when prop key contains daemon/protocol substrings (`redisUrl`, `corsConfig`)
+    redis_f = {
+        "title": "[CONFIRMED] Next.js-RSC-Flight Hydration / RSC Prop Secret Exposure (corsConfig.redisUrl)",
+        "category": "Next.js RSC / SPA Hydration Prop Exposure",
+        "cwe": "CWE-200",
+        "asset": "https://portal.corp.invalid/",
+    }
+    assert "RSC: 1" in build_safe_reproducer(redis_f), build_safe_reproducer(redis_f)
+    assert "server-only" in build_fix_patch_snippet(redis_f), build_fix_patch_snippet(redis_f)
+
+    # End-to-end SQLite DatabaseManager integration check for Stage-4 Rust RSC upsert_finding
+    import tempfile
+    from agents.recon_agent import DeadHandReconEngine
+    from agents import recon_stage36_native
+    from core.database import DatabaseManager
+    from core.scope_guard import ScopeGuard
+
+    with tempfile.TemporaryDirectory(prefix="dh_m11_db_") as tmp_db_dir:
+        db_m11 = DatabaseManager(str(Path(tmp_db_dir) / "m11.db"))
+        pid_m11 = db_m11.create_project("M11_RSC_DB", "127.0.0.1", "127.0.0.1", "")
+        rec_m11 = DeadHandReconEngine(db_m11)
+        sc_m11 = ScopeGuard("127.0.0.1", "")
+
+        def _noop_crawl(payload: dict, timeout_s: float = 24.0) -> dict:
+            return {"abi": 1000, "pages_crawled": 1, "endpoints": [], "js_bundles": [], "findings": []}
+
+        orig_crawl = recon_stage36_native.fast_go_crawl_bfs
+        recon_stage36_native.fast_go_crawl_bfs = _noop_crawl
+        try:
+            recon_stage36_native.run_native_go_stage45_crawler(
+                rec_m11, pid_m11, "http://127.0.0.1:8080", html_tp, "127.0.0.1", sc_m11, lambda _m: None,
+            )
+        finally:
+            recon_stage36_native.fast_go_crawl_bfs = orig_crawl
+        db_finds = db_m11.get_project_bundle(pid_m11).get("findings") or []
+        assert len(db_finds) == 4, db_finds
+
+    # 4. Verify Go Wire Self-Test #73 & Live End-to-End `deadhand-core scan` under `env PATH=""` (< 35 MB Peak RSS)
+    st_rep = fast_go_selftest_sockets(timeout_s=45.0)
+    assert st_rep.get("all_passed") is True and int(st_rep.get("checks_passed") or 0) >= 73, st_rep
+    assert "PASS:" in str((st_rep.get("details") or {}).get("spa_rsc_flight_hydration_and_server_actions_boundary") or ""), st_rep
+
+    mut_calls = {"count": 0}
+
+    class _RscLiveHandler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *args: object) -> None:
+            return None
+
+        def do_GET(self) -> None:
+            if self.path == "/_next/static/chunks/app/admin-91a.js":
+                body = js_chunk.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/":
+                if self.headers.get("RSC") == "1":
+                    fl = (
+                        f'0:["$","section",null,{{"cfg":{{"databaseUrl":"{pg_dsn}"}}}}]\n'
+                        '1:I[9,["/_next/static/chunks/app/admin-91a.js"],"AdminPage"]\n'
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/x-component")
+                    self.send_header("Vary", "RSC, Next-Router-State-Tree")
+                    self.send_header("Content-Length", str(len(fl)))
+                    self.end_headers()
+                    self.wfile.write(fl)
+                    return
+                doc = (
+                    '<!doctype html><html><head><script src="/_next/static/chunks/app/admin-91a.js"></script></head>'
+                    f'<body><script id="__NUXT_DATA__" type="application/json">[["Reactive",1],{{"jwtSecret":2}},"{nx_jwt}"]</script></body></html>'
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Vary", "RSC")
+                self.send_header("Content-Length", str(len(doc)))
+                self.end_headers()
+                self.wfile.write(doc)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            na = (self.headers.get("Next-Action") or "").strip().lower()
+            if na == mut_act:
+                mut_calls["count"] += 1
+                self.send_response(200)
+                self.end_headers()
+                return
+            if na == ro_act:
+                out = b'0:{"org":"corp","billingSecretSummary":"enterprise-plan-internal","seats":120}\n'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/x-component")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
+            msg = b"Server action not found"
+            self.send_response(404)
+            self.send_header("x-nextjs-action-not-found", "1")
+            self.send_header("Content-Length", str(len(msg)))
+            self.end_headers()
+            self.wfile.write(msg)
+
+    class _ReusableTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    rsc_live = _ReusableTCPServer(("127.0.0.1", 0), _RscLiveHandler)
+    t_srv = threading.Thread(target=rsc_live.serve_forever, daemon=True)
+    t_srv.start()
+    try:
+        port = rsc_live.server_address[1]
+        base_u = f"http://127.0.0.1:{port}"
+        batch_rep = fast_go_run_web_posture_batch(
+            {
+                "targets": [{"url": base_u}],
+                "checks": ["spa_rsc"],
+                "in_scope_hosts": ["127.0.0.1"],
+                "timeout_ms": 2200,
+            }
+        )
+        assert mut_calls["count"] == 0, "mutating Next-Action must never be invoked"
+        b_finds = batch_rep.get("findings") or []
+        assert len(b_finds) >= 4, b_finds
+        for f_row in b_finds:
+            repro = build_safe_reproducer(f_row)
+            patch = build_fix_patch_snippet(f_row)
+            ctrl = map_finding_compliance_controls(f_row)
+            assert "curl " in repro and ("RSC: 1" in repro or "Next-Action:" in repro), (f_row, repro)
+            assert ("server-only" in patch or "await auth()" in patch), (f_row, patch)
+            assert "MITRE ATT&CK v15" in ctrl["mitre_attack_v15"] and "NIST CSF 2.0" in ctrl["nist_csf_2"], ctrl
+
+        gobin = get_go_indexer_bin()
+        assert gobin is not None
+        py_rss = (
+            "import json, os, resource, subprocess\n"
+            f"p = subprocess.run([{str(gobin)!r}, 'scan', {base_u!r}, '--ports', {str(port)!r}, '--json'], "
+            "env={'PATH': '', 'HOME': os.environ.get('HOME', '/tmp')}, "
+            "stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25)\n"
+            "ru = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0\n"
+            "print(json.dumps({'rc': p.returncode, 'rss_mb': round(ru, 2), 'out': json.loads(p.stdout)}))\n"
+        )
+        rss_proc = subprocess.run(
+            [sys.executable, "-c", py_rss],
+            cwd=str(ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+        assert rss_proc.returncode == 0, rss_proc.stderr
+        rss_doc = json.loads(rss_proc.stdout.strip())
+        assert rss_doc["rc"] == 0 and rss_doc["rss_mb"] < 35.0, rss_doc
+        assert mut_calls["count"] == 0
+        w_titles = " | ".join(str(x.get("title")) for x in (rss_doc["out"].get("web_findings") or []))
+        assert "getAdminBilling" in w_titles and "cfg.databaseUrl" in w_titles, w_titles
+    finally:
+        rsc_live.shutdown()
+        rsc_live.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -15804,4 +16042,5 @@ if __name__ == "__main__":
     test_m08_2_cli_ux_wiring_antigravity_studio_v2_and_daemon_cutover()
     test_m09_nvt_v3_safe_expr_dsl_cpp17_mmh3_parity_and_top45_appliance_dag()
     test_m10_58_ai_mlops_vector_agentic_and_mcp_sse_streamable_http_pack()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_129_OF_129")
+    test_m11_rust_spa_rsc_flight_hydration_and_server_actions_boundary()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_130_OF_130")

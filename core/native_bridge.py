@@ -719,6 +719,7 @@ def get_rust_lib() -> ctypes.CDLL | None:
                     "deadhand_rust_fingerprint_os_and_device_json",
                     "deadhand_rust_evaluate_cloud_cspm_graph_json",
                     "deadhand_rust_compute_cvss40_json",
+                    "deadhand_rust_audit_spa_hydration_rsc_json",
                 ):
                     if hasattr(rlib, r_json_sym):
                         fn_obj = getattr(rlib, r_json_sym)
@@ -2942,6 +2943,8 @@ def fast_rust_extract_html_surface(html_body: str | bytes) -> dict:
         "hidden_inputs": [],
         "scripts": [],
         "inline_routes": [],
+        "next_actions": [],
+        "hydration_frameworks": [],
         "comments": [],
     }
     if not html_body:
@@ -4574,6 +4577,7 @@ CANONICAL_RUST_FFI_EXPORTS: tuple[str, ...] = (
     "deadhand_rust_fingerprint_os_and_device_json",
     "deadhand_rust_evaluate_cloud_cspm_graph_json",
     "deadhand_rust_compute_cvss40_json",
+    "deadhand_rust_audit_spa_hydration_rsc_json",
 )
 
 
@@ -5492,6 +5496,32 @@ def fast_rust_compute_cvss40(
         return {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "missing_cvss_vector"}
     res = _call_rust_json_fn("deadhand_rust_compute_cvss40_json", raw_b)
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "rust_cvss40_unavailable"}
+
+
+def fast_rust_audit_spa_hydration_rsc(
+    payload: str | bytes | dict[str, Any],
+) -> dict[str, Any]:
+    """Audits Next.js RSC Flight streams, __NEXT_DATA__, Nuxt 2/3, SvelteKit, Remix & Server Actions via Rust FFI #59."""
+    empty: dict[str, Any] = {
+        "abi": EXPECTED_NATIVE_ABI,
+        "ok": True,
+        "frameworks": [],
+        "next_actions": [],
+        "routes": [],
+        "findings": [],
+    }
+    if not payload:
+        return empty
+    if isinstance(payload, dict):
+        raw_b = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    elif isinstance(payload, (bytes, bytearray, memoryview)):
+        raw_b = _as_bytes(payload)
+    else:
+        raw_b = str(payload).encode("utf-8", errors="ignore")
+    if not raw_b:
+        return empty
+    res = _call_rust_json_fn("deadhand_rust_audit_spa_hydration_rsc_json", raw_b)
+    return res if isinstance(res, dict) and "findings" in res else empty
 
 
 def fast_go_postgres_wire_rpc(

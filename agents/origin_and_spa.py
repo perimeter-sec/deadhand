@@ -425,7 +425,7 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: Any, project_id: int, s
         rep_spa = fast_go_run_web_posture_batch(
             {
                 "targets": [{"url": str(s["url"])} for s in services[:8] if s.get("url")],
-                "checks": ["spa_manifests"],
+                "checks": ["spa_manifests", "spa_rsc"],
                 "in_scope_hosts": in_hosts,
                 "out_of_scope": out_hosts,
                 "vhost_ip_map": vhost_map,
@@ -460,6 +460,55 @@ def deconstruct_spa_manifests_and_ssr_state(db, session: Any, project_id: int, s
             html = fetch_cached_text(session, project_id, base_url, timeout=6.0, max_chars=120000)
             if not html:
                 continue
+
+            # 0. Rust Native RSC Flight / Multi-Framework Hydration Prop & Server-Action Audit
+            from core.native_bridge import fast_rust_audit_spa_hydration_rsc
+
+            rsc_fb = fast_rust_audit_spa_hydration_rsc({"html": html})
+            for na_id in (rsc_fb.get("next_actions") or [])[:16]:
+                db.upsert_endpoint(
+                    project_id,
+                    base_url,
+                    method="POST",
+                    params=[],
+                    category="api_endpoint",
+                    risk_tags=["NEXT_SERVER_ACTION", f"next-action:{na_id}"],
+                    source="nextjs_rsc_action",
+                )
+            for rf in rsc_fb.get("findings") or []:
+                if isinstance(rf, dict) and rf.get("key_path"):
+                    fw_s = str(rf.get("framework") or "SPA-RSC")
+                    kp_s = str(rf["key_path"])
+                    rid_s = str(rf.get("rule_id") or "RSC_SERVER_SECRET_EXPOSURE")
+                    cwe_s = str(rf.get("cwe") or "CWE-200")
+                    cvss_s = float(rf.get("cvss") or 8.4)
+                    qod_s = int(rf.get("qod") or 95)
+                    f_title = (
+                        f"[CONFIRMED] {fw_s} User Credential / MFA Prop Over-Serialization ({kp_s})"
+                        if rid_s == "RSC_USER_CREDENTIAL_HASH_LEAK"
+                        else (
+                            f"[CONFIRMED] {fw_s} Sensitive PII Prop Over-Exposure ({kp_s})"
+                            if rid_s == "RSC_SENSITIVE_PII_PROP_OVEREXPOSURE"
+                            else f"[CONFIRMED] {fw_s} Hydration / RSC Prop Secret Exposure ({kp_s})"
+                        )
+                    )
+                    db.upsert_finding(
+                        project_id,
+                        "DEADHAND-Web (SPA-RSC-Auditor)",
+                        f_title,
+                        "Next.js RSC / SPA Hydration Prop Exposure",
+                        str(rf.get("severity") or "High"),
+                        cvss_s,
+                        "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:L/A:N" if cvss_s >= 8.0 else "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
+                        cwe_s,
+                        "A04:2021 - Insecure Design" if cwe_s == "CWE-359" else "A05:2021 - Security Misconfiguration",
+                        base_url,
+                        f"Rule={rid_s} | Framework={fw_s} | Path={kp_s} | Value={rf.get('redacted_preview') or '<REDACTED>'} | {rf.get('reason') or ''}",
+                        "SSR/RSC hydration daraxtida server siri yoki sezgir prop mijozga serializatsiya qilingan.",
+                        "Client Component prop'larini minimal DTO bilan cheklang va `import 'server-only'` qo'llang.",
+                        confidence=f"Confirmed (QoD: {qod_s}%)",
+                        rule_id=rid_s,
+                    )
 
             # 1. Next.js __NEXT_DATA__ SSR extraction
             m_next = re.search(r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>(.*?)</script>', html, re.I | re.S)
