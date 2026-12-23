@@ -968,10 +968,15 @@ def run_hostkb_nvt_v3_dag_audit(
     proxy_url: str = "",
     in_scope_hosts: list[str] | None = None,
     out_of_scope: list[str] | None = None,
+    resolve_detected_cpes: bool = False,
     log_fn: Any = None,
 ) -> dict[str, Any]:
     """Plans Kahn topological Detect->Gate->Verify waves in Rust and executes zero-blind-probe NVT v3 in Go."""
-    from core.native_bridge import fast_go_run_nvt_v3_dag, fast_rust_plan_nvt_v3_dag
+    from core.native_bridge import (
+        fast_go_run_nvt_v3_dag,
+        fast_rust_plan_nvt_v3_dag,
+        persist_go_cpe_advisories_to_db,
+    )
 
     active_rules = list(rules) if rules is not None else load_nvt_v3_enterprise_pack()
     raw_u = str(target_url or "").strip()
@@ -1021,6 +1026,7 @@ def run_hostkb_nvt_v3_dag_audit(
         vhost_ip_map=vh_map or None,
         in_scope_hosts=eff_in_scope,
         out_of_scope=eff_out_scope,
+        resolve_detected_cpes=bool(resolve_detected_cpes),
     )
     written = 0
     if db is not None and int(project_id or 0) > 0:
@@ -1045,6 +1051,13 @@ def run_hostkb_nvt_v3_dag_audit(
                 confidence=f"Confirmed-PoC (QoD: {qod_i}%)",
             )
             written += 1
+        if resolve_detected_cpes and rep.get("cpe_vulnerabilities"):
+            written += persist_go_cpe_advisories_to_db(
+                db,
+                int(project_id),
+                list(rep.get("cpe_vulnerabilities") or []),
+                asset_override=raw_u,
+            )
         db.log_task(
             project_id,
             "DEADHAND-Web",

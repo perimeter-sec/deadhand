@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -2286,6 +2287,158 @@ func resolveRelManifestPathGo(p, baseDir string) string {
 	return t
 }
 
+func loadDefaultNvtV3EnterprisePackGo() []NvtV3RuleGo {
+	var cands []string
+	cands = append(cands, filepath.Join("config", "nvt_v3_enterprise_pack.json"))
+	if exeP, err := os.Executable(); err == nil && exeP != "" {
+		if realP, rErr := filepath.EvalSymlinks(exeP); rErr == nil && realP != "" {
+			exeP = realP
+		}
+		rootDir := filepath.Dir(filepath.Dir(filepath.Dir(exeP)))
+		cands = append(cands, filepath.Join(rootDir, "config", "nvt_v3_enterprise_pack.json"))
+	}
+	for _, p := range cands {
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.Mode().IsRegular() || fi.Size() <= 0 || fi.Size() > 4*1024*1024 {
+			continue
+		}
+		raw, rErr := os.ReadFile(p)
+		if rErr != nil {
+			continue
+		}
+		var doc struct {
+			Rules []NvtV3RuleGo `json:"rules"`
+		}
+		if json.Unmarshal(raw, &doc) == nil && len(doc.Rules) > 0 {
+			return doc.Rules
+		}
+	}
+	return nil
+}
+
+func runStandaloneNvtV3ApplianceDagGo(
+	httpURLs []string,
+	hostOnly string,
+	hostKB map[string]string,
+	dbFlag string,
+	pxFlag string,
+	tMs int,
+) ([]YamlPluginFinding, []DetectedCpeProductGo, []CpeServiceVulnerabilityGo) {
+	if len(httpURLs) == 0 {
+		return nil, nil, nil
+	}
+	packRules := loadDefaultNvtV3EnterprisePackGo()
+	if len(packRules) == 0 {
+		return nil, nil, nil
+	}
+	initKB := make(map[string][]string, len(hostKB))
+	for k, v := range hostKB {
+		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+			initKB[strings.ToLower(strings.TrimSpace(k))] = []string{strings.TrimSpace(v)}
+		}
+	}
+	var outFinds []YamlPluginFinding
+	var outDetCpes []DetectedCpeProductGo
+	var outCpes []CpeServiceVulnerabilityGo
+	seenRuleAsset := make(map[string]bool)
+	seenDetCpe := make(map[string]bool)
+	for _, u := range httpURLs {
+		rep := RunNvtV3DagGo(NvtV3DagRequestGo{
+			Target:              u,
+			Host:                hostOnly,
+			InitialHostKB:       initKB,
+			Rules:               packRules,
+			ProxyURL:            pxFlag,
+			TimeoutMs:           tMs,
+			ResolveDetectedCpes: true,
+			IntelDbPath:         dbFlag,
+		})
+		uProto := "https"
+		uPort := 443
+		if pu, pErr := url.Parse(u); pErr == nil && pu != nil {
+			if strings.EqualFold(pu.Scheme, "http") {
+				uProto = "http"
+				uPort = 80
+			}
+			if pv, cErr := strconv.Atoi(pu.Port()); cErr == nil && pv > 0 && pv <= 65535 {
+				uPort = pv
+			}
+		}
+		if len(rep.DetectedFacts["cpe/detected"]) > 0 {
+			joined := strings.Join(rep.DetectedFacts["cpe/detected"], "\n")
+			for _, dc := range parseHostKbDetectedCpesGo(joined, hostOnly, uPort, uProto) {
+				if !seenDetCpe[dc.CPE23] {
+					seenDetCpe[dc.CPE23] = true
+					outDetCpes = append(outDetCpes, dc)
+				}
+			}
+		}
+		for _, f := range rep.Findings {
+			dk := f.RuleID + "|" + f.Asset
+			if seenRuleAsset[dk] {
+				continue
+			}
+			seenRuleAsset[dk] = true
+			outFinds = append(outFinds, YamlPluginFinding{
+				PluginID:    f.RuleID,
+				Title:       f.Title,
+				Category:    f.Category,
+				Severity:    f.Severity,
+				CVSS:        f.CVSS,
+				CWE:         f.CWE,
+				OWASP:       f.OWASP,
+				QoD:         fmt.Sprintf("Confirmed-PoC (QoD: %d%%)", f.QoD),
+				Asset:       f.Asset,
+				Evidence:    f.Evidence,
+				Remediation: f.Remediation,
+				Confidence:  f.QoD,
+			})
+		}
+		outCpes = append(outCpes, rep.CpeVulnerabilities...)
+	}
+	return outFinds, outDetCpes, outCpes
+}
+
+func mergeStandaloneNvtV3DagResultsGo(
+	cpeRep *StandaloneCpeResolutionReportGo,
+	nvtFindings *[]YamlPluginFinding,
+	v3Finds []YamlPluginFinding,
+	v3DetCpes []DetectedCpeProductGo,
+	v3CpeVulns []CpeServiceVulnerabilityGo,
+) {
+	if len(v3Finds) > 0 && nvtFindings != nil {
+		*nvtFindings = append(*nvtFindings, v3Finds...)
+	}
+	if cpeRep == nil {
+		return
+	}
+	if len(v3DetCpes) > 0 {
+		seenDet := make(map[string]bool, len(cpeRep.DetectedCPEs))
+		for _, dc := range cpeRep.DetectedCPEs {
+			seenDet[dc.CPE23] = true
+		}
+		for _, ndc := range v3DetCpes {
+			if !seenDet[ndc.CPE23] {
+				seenDet[ndc.CPE23] = true
+				cpeRep.DetectedCPEs = append(cpeRep.DetectedCPEs, ndc)
+			}
+		}
+	}
+	if len(v3CpeVulns) > 0 {
+		seenCveProd := make(map[string]bool, len(cpeRep.Vulnerabilities))
+		for _, ev := range cpeRep.Vulnerabilities {
+			seenCveProd[ev.CPE23+"|"+ev.PrimaryCVE] = true
+		}
+		for _, nv := range v3CpeVulns {
+			ck := nv.CPE23 + "|" + nv.PrimaryCVE
+			if !seenCveProd[ck] {
+				seenCveProd[ck] = true
+				cpeRep.Vulnerabilities = append(cpeRep.Vulnerabilities, nv)
+			}
+		}
+	}
+}
+
 func runStandaloneWebNvtProbeWithTechGo(
 	webURLs []string,
 	detectedTech []string,
@@ -2610,12 +2763,24 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			*portsStr = p
 		}
 		specs := parseSocketSpecsFlagGo(*portsStr, 0)
+		prevGc := debug.SetGCPercent(35)
+		prevLim := debug.SetMemoryLimit(24 << 20)
+		defer func() {
+			debug.SetGCPercent(prevGc)
+			debug.SetMemoryLimit(prevLim)
+		}()
 		sockHits := ProbePortsConcurrentGo(hostOnly, hostOnly, specs, *tMs)
 		httpURLs := collectDiscoveredHttpUrlsFromSocketsGo(hostOnly, sockHits, webURL)
 		cpeRep := ResolveCpeAdvisoriesBTreeGo(*dbFlag, hostOnly, sockHits, httpURLs, hostKB, *pxFlag, *tMs)
+		runtime.GC()
 		nvtFindings := runStandaloneWebNvtProbeWithTechGo(
 			httpURLs, cpeRep.DetectedTech, hostKB, *dbFlag, *plugDir, *pxFlag, *tMs,
 		)
+		if len(httpURLs) > 0 {
+			runtime.GC()
+			v3Finds, v3DetCpes, v3CpeVulns := runStandaloneNvtV3ApplianceDagGo(httpURLs, hostOnly, hostKB, *dbFlag, *pxFlag, *tMs)
+			mergeStandaloneNvtV3DagResultsGo(&cpeRep, &nvtFindings, v3Finds, v3DetCpes, v3CpeVulns)
+		}
 		var proxyOidcFindings []ActiveDastFinding
 		if len(httpURLs) > 0 {
 			runtime.GC()
@@ -2962,13 +3127,17 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 					allSock = append(allSock, hostSocks...)
 					httpURLs := collectDiscoveredHttpUrlsFromSocketsGo(hOnly, hostSocks, wURL)
 					cpeRep := ResolveCpeAdvisoriesBTreeGo(*dbFlag, hOnly, hostSocks, httpURLs, auditKB, effPx, *tMs)
+					var hostWeb []YamlPluginFinding
+					if len(httpURLs) > 0 {
+						hostWeb = runStandaloneWebNvtProbeWithTechGo(
+							httpURLs, cpeRep.DetectedTech, auditKB, *dbFlag, "", effPx, *tMs,
+						)
+						v3F, v3Det, v3Vulns := runStandaloneNvtV3ApplianceDagGo(httpURLs, hOnly, auditKB, *dbFlag, effPx, *tMs)
+						mergeStandaloneNvtV3DagResultsGo(&cpeRep, &hostWeb, v3F, v3Det, v3Vulns)
+					}
 					allCpes = append(allCpes, cpeRep.DetectedCPEs...)
 					allCpeVulns = append(allCpeVulns, cpeRep.Vulnerabilities...)
-					if len(httpURLs) > 0 {
-						allWeb = append(allWeb, runStandaloneWebNvtProbeWithTechGo(
-							httpURLs, cpeRep.DetectedTech, auditKB, *dbFlag, "", effPx, *tMs,
-						)...)
-					}
+					allWeb = append(allWeb, hostWeb...)
 				}
 				reportMap["detected_cpes"] = allCpes
 				reportMap["cpe_cve_findings"] = allCpeVulns
@@ -3116,14 +3285,18 @@ func maybeRunStandaloneCliSubcommandGo(args []string) bool {
 			sockHits := ProbePortsConcurrentGo(hostOnly, hostOnly, specs, *tMs)
 			httpURLs := collectDiscoveredHttpUrlsFromSocketsGo(hostOnly, sockHits, webURL)
 			cpeRep := ResolveCpeAdvisoriesBTreeGo(*dbFlag, hostOnly, sockHits, httpURLs, auditKB, *pxFlag, *tMs)
+			var webFinds []YamlPluginFinding
+			if len(httpURLs) > 0 {
+				webFinds = runStandaloneWebNvtProbeWithTechGo(
+					httpURLs, cpeRep.DetectedTech, auditKB, *dbFlag, "", *pxFlag, *tMs,
+				)
+				v3F, v3Det, v3Vulns := runStandaloneNvtV3ApplianceDagGo(httpURLs, hostOnly, auditKB, *dbFlag, *pxFlag, *tMs)
+				mergeStandaloneNvtV3DagResultsGo(&cpeRep, &webFinds, v3F, v3Det, v3Vulns)
+				reportMap["web_findings"] = webFinds
+			}
 			reportMap["detected_cpes"] = cpeRep.DetectedCPEs
 			reportMap["cpe_cve_findings"] = cpeRep.Vulnerabilities
 			reportMap["socket_findings"] = sockHits
-			if len(httpURLs) > 0 {
-				reportMap["web_findings"] = runStandaloneWebNvtProbeWithTechGo(
-					httpURLs, cpeRep.DetectedTech, auditKB, *dbFlag, "", *pxFlag, *tMs,
-				)
-			}
 			if webURL != "" && (*roleA != "" || *roleB != "" || *adminHdr != "") {
 				addLayerOnce("L4:StatefulApiBola")
 				mkHdr := func(raw string) map[string]string {

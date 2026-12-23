@@ -5052,6 +5052,8 @@ def fast_go_run_nvt_v3_dag(
     out_of_scope: list[str] | None = None,
     verify_tls: bool = False,
     timeout_ms: int = 5000,
+    resolve_detected_cpes: bool = False,
+    intel_db_path: str = "",
     timeout_s: float = 25.0,
 ) -> dict[str, Any]:
     """Executes 2-Phase Detect->HostKB->Verify NVT v3 HTTP & Socket DAG waves via Go native engine."""
@@ -5067,6 +5069,8 @@ def fast_go_run_nvt_v3_dag(
         "out_of_scope": [str(h) for h in (out_of_scope or []) if str(h).strip()],
         "verify_tls": bool(verify_tls),
         "timeout_ms": int(timeout_ms),
+        "resolve_detected_cpes": bool(resolve_detected_cpes),
+        "intel_db_path": str(intel_db_path or "").strip(),
     }
     res = _call_go_json_mode("-run-nvt-v3-dag", payload, timeout_s=float(timeout_s))
     return res if isinstance(res, dict) else {"abi": EXPECTED_NATIVE_ABI, "ok": False, "error": "go_nvt_v3_unavailable"}

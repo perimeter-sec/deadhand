@@ -396,6 +396,18 @@ def build_safe_reproducer(finding: dict[str, Any]) -> str:
             )
         if ("grafana" in title and "/api/health" in asset) or ("harbor" in title and "/api/v2.0/systeminfo" in asset):
             return f"curl -isk --max-time 8 -H 'Accept: application/json' -- {q_url}"
+        if asset.rstrip("/").lower().endswith("/sdk") and (
+            "vcenter" in title or "retrieveservicecontent" in str(finding.get("evidence") or "").lower()
+        ):
+            soap_env = (
+                "<soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:urn=\"urn:vim25\">"
+                "<soapenv:Body><urn:RetrieveServiceContent><urn:_this type=\"ServiceInstance\">ServiceInstance</urn:_this>"
+                "</urn:RetrieveServiceContent></soapenv:Body></soapenv:Envelope>"
+            )
+            return (
+                "curl -isk --max-time 8 -X POST -H 'Content-Type: text/xml; charset=utf-8' "
+                f"-H 'SOAPAction: \"urn:vim25/7.0\"' -d {shlex.quote(soap_env)} -- {q_url}"
+            )
         if "clusterrolebinding" in asset.lower() or "rbac.authorization.k8s.io" in asset.lower():
             return f"curl -isk -m 8 -H 'Accept: application/json' -H 'Authorization: Bearer <K8S_READONLY_TOKEN>' -- {q_url}"
         if "/api/v1/namespaces" in asset.lower() or "/api/v1/pods" in asset.lower():
@@ -1114,6 +1126,13 @@ def build_fix_patch_snippet(finding: dict[str, Any]) -> str:
             "# Apply Distro Security Backport Update (Debian/Ubuntu or RHEL/RPM):\n"
             "sudo apt-get update && sudo apt-get install --only-upgrade <package>\n"
             "# RHEL/Rocky/Alma: sudo dnf upgrade --security <package>"
+        )
+    if "nvt v3" in cat or "appliance build-train" in cat or "enterprise gateway" in cat:
+        return (
+            "# 1. Apply Vendor Security Release Train & Verify Signed Firmware Checksum:\n"
+            "#    Schedule maintenance window to upgrade appliance to the vendor-patched train.\n"
+            "# 2. Restrict Management & VPN Admin Plane Ingress (Zero-Trust / mTLS):\n"
+            "nft add rule inet filter input tcp dport { 443, 8443, 10443 } ip saddr != @mgmt_bastion_cidr drop"
         )
     if cwe in ("CWE-1104", "CWE-1395") or "sca" in cat or "dependencies" in title or "outdated" in title:
         return (

@@ -1,8 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/perimeter-sec/deadhand/schemas/deadhand-nvt-v3.schema.json",
-  "title": "DEADHAND HostKB Detect-Gate-Verify NVT v3 DAG Pack Schema",
+  "title": "DEADHAND HostKB Detect-Gate-Verify NVT v3 DAG & Safe Expression DSL Pack Schema",
   "type": "object",
+  "additionalProperties": false,
   "required": ["schema_version", "nvt_engine_v", "spdx_license", "rules"],
   "properties": {
     "schema_version": { "type": "string" },
@@ -13,24 +14,60 @@
       "minItems": 1,
       "items": {
         "type": "object",
+        "additionalProperties": false,
         "required": ["id", "title", "phase", "steps"],
         "properties": {
           "id": { "type": "string", "pattern": "^NVT3-[A-Z0-9_-]+$" },
           "title": { "type": "string" },
           "phase": { "type": "string", "enum": ["detect", "verify"] },
-          "detection_mode": { "type": "string" },
+          "detection_mode": { "type": "string", "enum": ["active_config", "semver_extract", "banner_heuristic"] },
           "category": { "type": "string" },
           "severity": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"] },
           "cvss": { "type": "number", "minimum": 0.1, "maximum": 10.0 },
           "cwe": { "type": "string", "pattern": "^CWE-[0-9]{1,5}$" },
           "owasp": { "type": "string" },
           "qod": { "type": "integer", "minimum": 80, "maximum": 100 },
+          "depends_on": { "type": "array", "items": { "type": "string" } },
           "sets_kb": { "type": "array", "items": { "type": "string" } },
           "require_kb": { "type": "array", "items": { "type": "string" } },
+          "require_any_kb": { "type": "array", "items": { "type": "string" } },
           "exclude_kb": { "type": "array", "items": { "type": "string" } },
+          "require_ports": { "type": "array", "items": { "type": "string" } },
           "description": { "type": "string" },
           "remediation": { "type": "string" },
-          "steps": { "type": "array", "minItems": 1 }
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 6,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "transport": { "type": "string", "enum": ["http", "tcp", "tls"] },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+                "method": { "type": "string", "enum": ["GET", "HEAD", "OPTIONS", "POST"] },
+                "path": { "type": "string" },
+                "headers": { "type": "object", "additionalProperties": { "type": "string" } },
+                "body": { "type": "string" },
+                "send_ascii": { "type": "string" },
+                "send_hex": { "type": "string" },
+                "status": { "type": "integer" },
+                "status_any": { "type": "array", "items": { "type": "integer" } },
+                "match_all": { "type": "array", "items": { "type": "string" } },
+                "match_any": { "type": "array", "items": { "type": "string" } },
+                "match_regex": { "type": "array", "items": { "type": "string" } },
+                "header_match_any": { "type": "array", "items": { "type": "string" } },
+                "negative_status": { "type": "array", "items": { "type": "integer" } },
+                "negative_words": { "type": "array", "items": { "type": "string" } },
+                "negative_regex": { "type": "array", "items": { "type": "string" } },
+                "extractors": { "type": "array", "items": { "type": "object" } },
+                "extract_expr": { "type": "object", "additionalProperties": { "type": "string", "maxLength": 4096 } },
+                "extract_order": { "type": "array", "items": { "type": "string" } },
+                "match_expr": { "type": "string", "maxLength": 4096 },
+                "version_constraints": { "type": "array", "items": { "type": "object" } }
+              }
+            }
+          }
         }
       }
     }

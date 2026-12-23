@@ -3803,6 +3803,7 @@ func RunAllGoProtocolSelfTests() GoProtocolSelfTestReport {
 		{"osv_8lang_oci_vfs_and_first_epss_v3_btree", runOsv8LangOciVfsAndFirstEpssV3WireCheckGo},
 		{"egress_canary_hmac_http_dns_sni_correlator", runEgressCanaryHmacHttpDnsSniWireCheckGo},
 		{"proxy_routing_parity_and_deep_oidc_jwks_posture", runProxyRoutingParityAndDeepOidcJwksWireCheckGo},
+		{"nvt_v3_safe_expr_dsl_and_versionless_appliance_dag", runNvtV3SafeExprDslAndApplianceDagWireCheckGo},
 	}
 	for _, c := range checks {
 		ok, msg := c.fn()

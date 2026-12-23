@@ -15263,6 +15263,193 @@ def test_m08_2_cli_ux_wiring_antigravity_studio_v2_and_daemon_cutover() -> None:
     assert '{"method": "shutdown"}' in nb_src or "'method': 'shutdown'" in nb_src or '"method": "shutdown"' in nb_src
 
 
+def test_m09_nvt_v3_safe_expr_dsl_cpp17_mmh3_parity_and_top45_appliance_dag() -> None:
+    import http.server
+    import json
+    import resource
+    import socketserver
+    import subprocess
+    import threading
+    from core.compliance_exporter import map_finding_compliance_controls
+    from core.database import DatabaseManager
+    from core.native_bridge import fast_go_run_nvt_v3_dag, fast_mmh3_signed, get_go_indexer_bin
+    from core.nvt_declarative_engine import load_nvt_v3_enterprise_pack, run_hostkb_nvt_v3_dag_audit
+    from core.remediation_cookbook import build_fix_patch_snippet, build_safe_reproducer
+
+    # 1. Verify bit-exact signed 32-bit MurmurHash3 parity between C++17 fast_mmh3_signed and Go NVT v3 DSL mmh3()
+    test_blobs = ["", "a", "ab", "abc", "abcd", "hello", "deadhand-nvt-v3-17b", "x" * 63, "favicon_neg_seed", "z" * 257]
+    mmh_rules = []
+    for idx, s_val in enumerate(test_blobs):
+        cpp_signed = fast_mmh3_signed(s_val.encode("utf-8"), 0)
+        mmh_rules.append({
+            "id": f"NVT3-MMH-PARITY-{idx}",
+            "title": f"MMH3 Parity #{idx} ({cpp_signed})",
+            "phase": "verify",
+            "detection_mode": "active_config",
+            "severity": "Low",
+            "cvss": 3.1,
+            "cwe": "CWE-200",
+            "qod": 95,
+            "steps": [{
+                "method": "GET",
+                "path": f"/blob/{idx}",
+                "status": 200,
+                "match_expr": f"mmh3(body) == {cpp_signed}",
+            }],
+        })
+
+    class _M09Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, fmt: str, *a: object) -> None:
+            return
+
+        def do_GET(self) -> None:  # noqa: N802
+            if self.path.startswith("/blob/"):
+                b_idx = int(self.path.rsplit("/", 1)[-1])
+                raw_b = test_blobs[b_idx].encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(raw_b)))
+                self.end_headers()
+                self.wfile.write(raw_b)
+                return
+            if self.path == "/remote/login":
+                body = b'<html><head><title>FortiGate</title></head><body><script src="/remote/fgt_lang?lang=en"></script></body></html>'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path.startswith("/remote/fgt_lang"):
+                body = b'/* FortiOS SSL-VPN lang pack build_2360_bundle */ var fgt_lang_loaded = true;'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/javascript")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/login.action":
+                body = b'<html><head><meta name="ajs-version-number" content="8.5.4"><title>Log In - Confluence</title></head><body>Confluence</body></html>'
+                self.send_response(200)
+                self.send_header("X-Confluence-Request-Time", "1700000000")
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/api/status/":
+                body = b'{"django-version":"4.2.10","netbox-version":"3.7.2","python-version":"3.11.8"}'
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/cgi-bin/welcome":
+                body = b'<html><head><title>SonicWall</title></head><body>SonicWall Virtual Office firmware="10.2.0.5"</body></html>'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            if self.path == "/ui/":
+                body = b'<html><head><title>VMware vSphere</title></head><body>vSphere Web Client</body></html>'
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+            self.wfile.write(b"404 Not Found")
+
+        def do_POST(self) -> None:  # noqa: N802
+            ln = int(self.headers.get("Content-Length") or 0)
+            req_b = self.rfile.read(ln) if ln > 0 else b""
+            if self.path == "/sdk" and b"RetrieveServiceContent" in req_b:
+                body = (
+                    b'<?xml version="1.0" encoding="UTF-8"?>'
+                    b"<soapenv:Envelope><soapenv:Body><RetrieveServiceContentResponse><returnval>"
+                    b"<about><fullName>VMware vCenter Server 8.0.2 build-22617221</fullName>"
+                    b"<version>8.0.2</version><build>22617221</build></about>"
+                    b"</returnval></RetrieveServiceContentResponse></soapenv:Body></soapenv:Envelope>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/xml; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    class _SrvM09(socketserver.ThreadingMixIn, http.server.HTTPServer):
+        allow_reuse_address = True
+        daemon_threads = True
+
+    srv = _SrvM09(("127.0.0.1", 0), _M09Handler)
+    port = srv.server_address[1]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        base_u = f"http://127.0.0.1:{port}"
+        rep_mmh = fast_go_run_nvt_v3_dag(base_u, mmh_rules, in_scope_hosts=["127.0.0.1"])
+        assert rep_mmh.get("ok") is True and len(rep_mmh.get("findings") or []) == len(test_blobs), rep_mmh
+
+        # 2. Verify Top-45 Enterprise Pack (>= 90 rules) + dynamic cpe/detected -> 527k NVD B-Tree resolution
+        pack = load_nvt_v3_enterprise_pack()
+        assert len(pack) >= 90, len(pack)
+        db = DatabaseManager(":memory:")
+        try:
+            pid = db.create_project("M09_Appliance_DAG", "127.0.0.1", "127.0.0.1")
+            res_dag = run_hostkb_nvt_v3_dag_audit(
+                db, pid, base_u, in_scope_hosts=["127.0.0.1"], resolve_detected_cpes=True,
+            )
+            assert res_dag["ok"] is True and res_dag["findings_written"] >= 5, res_dag
+            det_cpes = (res_dag["report"].get("detected_facts") or {}).get("cpe/detected") or []
+            assert any("fortinet:fortios:7.2.4" in c for c in det_cpes), det_cpes
+            assert any("atlassian:confluence_server:8.5.4" in c for c in det_cpes), det_cpes
+            assert any("netbox:netbox:3.7.2" in c for c in det_cpes), det_cpes
+            assert any("sonicwall:sma_100_firmware:10.2.0.5" in c for c in det_cpes), det_cpes
+            assert any("vmware:vcenter_server:8.0.2" in c for c in det_cpes), det_cpes
+            cpe_vulns = res_dag["report"].get("cpe_vulnerabilities") or []
+            assert any("sonicwall" in str(v.get("cpe23", "")) for v in cpe_vulns), cpe_vulns
+            finds = db.get_project_bundle(pid)["findings"]
+            for f_row in finds:
+                assert build_safe_reproducer(f_row).startswith("curl ")
+                patch_s = build_fix_patch_snippet(f_row)
+                assert patch_s and len(patch_s) >= 20
+                cc = map_finding_compliance_controls(f_row)
+                assert cc.get("mitre_attack_v15") and cc.get("nist_csf_2")
+        finally:
+            db.close()
+
+        # 3. Standalone zero-Python `env PATH=""` `deadhand-core scan` Peak RSS < 35 MB verification
+        gobin = get_go_indexer_bin()
+        assert gobin is not None
+        py_measure = (
+            "import json, os, resource, subprocess, sys\n"
+            f"p = subprocess.run([{str(gobin)!r}, 'scan', {base_u!r}, '--ports', '{port}', '--json'], "
+            "env={'PATH': '', 'HOME': os.environ.get('HOME', '/tmp')}, "
+            "stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25)\n"
+            "ru = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss / 1024.0\n"
+            "print(json.dumps({'rc': p.returncode, 'rss_mb': round(ru, 2), 'out': json.loads(p.stdout)}))\n"
+        )
+        m_proc = subprocess.run(
+            [sys.executable, "-c", py_measure],
+            cwd=str(ROOT),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=35,
+        )
+        assert m_proc.returncode == 0, m_proc.stderr
+        m_doc = json.loads(m_proc.stdout.strip())
+        assert m_doc["rc"] == 0 and m_doc["rss_mb"] < 35.0, m_doc
+        web_f = m_doc["out"].get("web_findings") or []
+        assert any("FortiOS" in str(x.get("title")) and "7.2.4" in str(x.get("title")) for x in web_f), web_f
+        assert any("vCenter Server" in str(x.get("title")) and "22617221" in str(x.get("title")) for x in web_f), web_f
+        scan_det_cpes = m_doc["out"].get("detected_cpes") or []
+        assert any("fortinet:fortios:7.2.4" in str(c.get("cpe23", "")) for c in scan_det_cpes), scan_det_cpes
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 if __name__ == "__main__":
     test_studio_html_dom_xss_and_qod_contracts()
     test_go_stdin_ipc_creates_zero_tmp_files()
@@ -15391,4 +15578,5 @@ if __name__ == "__main__":
     test_m08_proxy_routing_parity_and_deep_oidc_jwks_posture()
     test_m08_1_post_audit_pipeline_dedup_cache_hygiene_and_canary_json()
     test_m08_2_cli_ux_wiring_antigravity_studio_v2_and_daemon_cutover()
-    print("AUDIT_REMEDIATION_SUITE=PASSED_127_OF_127")
+    test_m09_nvt_v3_safe_expr_dsl_cpp17_mmh3_parity_and_top45_appliance_dag()
+    print("AUDIT_REMEDIATION_SUITE=PASSED_128_OF_128")

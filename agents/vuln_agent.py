@@ -2287,6 +2287,7 @@ class DeadHandVulnAuditor:
                     proxy_url=prx_v3,
                     in_scope_hosts=in_sc_v3,
                     out_of_scope=out_sc_v3,
+                    resolve_detected_cpes=True,
                     log_fn=log_fn,
                 )
 

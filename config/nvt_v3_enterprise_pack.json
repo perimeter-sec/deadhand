@@ -1,5 +1,5 @@
 {
-  "schema_version": "21.0.0",
+  "schema_version": "25.1.0",
   "nvt_engine_v": 3,
   "spdx_license": "DEADHAND-Clean-Room",
   "rules": [
@@ -1589,6 +1589,865 @@
           "match_all": [
             "weblogic"
           ]
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-FORTIOS",
+      "title": "Detect Fortinet FortiOS SSL-VPN & Management Gateway",
+      "phase": "detect",
+      "sets_kb": [
+        "app/fortios=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/remote/login",
+          "status": 200,
+          "match_expr": "contains(lower(body), 'fgt_lang') || (contains(lower(body), 'ftnt-') && contains(lower(body), 'credential'))"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-FORTIOS",
+      "title": "[CONFIRMED] Outdated Fortinet FortiOS Gateway Release Train ({{fgt_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.6,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/fortios=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:o:fortinet:fortios:{{fgt_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "HostKB-gated Safe Expression DSL verification extracted an unpatched FortiOS SSL-VPN build train.",
+      "remediation": "Upgrade FortiOS to >= 7.4.3 / >= 7.2.8 / >= 7.0.14 and disable public SSL-VPN management interfaces.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/remote/fgt_lang?lang=en",
+          "status": 200,
+          "extract_expr": {
+            "fgt_ver": "coalesce(regex_extract(body, 'fgt_ver[\"\\'=:\\s]+([0-9]+\\.[0-9]+\\.[0-9]+)', 1), lookup(regex_extract(body, 'build[_-]?([0-9]{4})', 1), '2360', '7.2.4', '2571', '7.2.6', '1517', '7.0.12', '2573', '7.4.2', ''))"
+          },
+          "match_expr": "(semver_in_range(fgt_ver, '7.0.0', '7.0.14') || semver_in_range(fgt_ver, '7.2.0', '7.2.8') || semver_in_range(fgt_ver, '7.4.0', '7.4.3')) && len_delta(body) > 32"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-IVANTI-CS",
+      "title": "Detect Ivanti Connect Secure SSL-VPN Gateway",
+      "phase": "detect",
+      "sets_kb": [
+        "app/ivanti_cs=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/dana-na/auth/url_default/welcome.cgi",
+          "status": 200,
+          "match_expr": "contains(lower(body), 'dana-na') && (contains(lower(body), 'signin') || contains(lower(body), 'ds.js'))"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-IVANTI-CS",
+      "title": "[CONFIRMED] Outdated Ivanti Connect Secure Gateway Release Train ({{ics_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.4,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/ivanti_cs=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:ivanti:connect_secure:{{ics_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "Multi-step static bundle fingerprint confirmed an unpatched Ivanti Connect Secure release train.",
+      "remediation": "Upgrade Ivanti Connect Secure to >= 22.7R2.6 and enforce Ivanti Integrity Checker validation.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/dana-na/auth/url_default/welcome.cgi",
+          "status": 200,
+          "extract_expr": {
+            "ics_ver": "coalesce(regex_extract(body, '(?:ProductVersion|release)[\"\\'=:\\s]+([0-9]+\\.[0-9]+R[0-9]+(?:\\.[0-9]+)?)', 1), regex_extract(body, 'dana-na/css/ds_([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)', 1))"
+          },
+          "match_expr": "semver_in_range(ics_ver, '9.0.0', '22.7R2.6')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-PANOS-GP",
+      "title": "Detect Palo Alto Networks PAN-OS GlobalProtect Portal",
+      "phase": "detect",
+      "sets_kb": [
+        "app/panos_gp=detected",
+        "cpe/detected=cpe:2.3:o:paloaltonetworks:pan-os:{{pan_ver}}:*:*:*:*:*:*:*"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/global-protect/login.esp",
+          "status": 200,
+          "extract_expr": {
+            "pan_ver": "coalesce(regex_extract(body, 'panos-version[\"\\'=:\\s>]+([0-9]+\\.[0-9]+\\.[0-9]+(?:-h[0-9]+)?)', 1), xpath(body, \"//meta[@name='panos-version']/@content\"))"
+          },
+          "match_expr": "contains(lower(body), 'globalprotect') && contains(lower(body), '/global-protect/')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-PANOS-GP",
+      "title": "[CONFIRMED] Outdated PAN-OS GlobalProtect Gateway Hotfix Train ({{pan_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/panos_gp=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:o:paloaltonetworks:pan-os:{{pan_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "HostKB-gated GlobalProtect verification extracted an unpatched PAN-OS release/hotfix train.",
+      "remediation": "Upgrade PAN-OS to >= 11.1.2-h3 / >= 11.0.4-h2 / >= 10.2.9-h1 / >= 10.1.14-h6 and disable GlobalProtect telemetry where applicable.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/global-protect/login.esp",
+          "status": 200,
+          "extract_expr": {
+            "pan_ver": "coalesce(regex_extract(body, 'panos-version[\"\\'=:\\s>]+([0-9]+\\.[0-9]+\\.[0-9]+(?:-h[0-9]+)?)', 1), xpath(body, \"//meta[@name='panos-version']/@content\"))"
+          },
+          "match_expr": "semver_in_range(pan_ver, '10.1.0', '10.1.14-h6') || semver_in_range(pan_ver, '10.2.0', '10.2.9-h1') || semver_in_range(pan_ver, '11.0.0', '11.0.4-h2') || semver_in_range(pan_ver, '11.1.0', '11.1.2-h3')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-CONFLUENCE",
+      "title": "Detect Atlassian Confluence Data Center / Server",
+      "phase": "detect",
+      "sets_kb": [
+        "app/confluence=detected",
+        "cpe/detected=cpe:2.3:a:atlassian:confluence_server:{{conf_ver}}:*:*:*:*:*:*:*"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/login.action",
+          "status": 200,
+          "extract_expr": {
+            "conf_ver": "coalesce(xpath(body, \"//meta[@name='ajs-version-number']/@content\"), regex_extract(body, 'ajs-version-number\"\\s+content=\"([0-9]+\\.[0-9]+\\.[0-9]+)\"', 1))"
+          },
+          "match_expr": "contains(lower(body), 'ajs-version-number') || header('X-Confluence-Request-Time') != ''"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-CONFLUENCE",
+      "title": "[CONFIRMED] Outdated Atlassian Confluence Data Center Release ({{conf_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 97,
+      "require_kb": [
+        "app/confluence=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:atlassian:confluence_server:{{conf_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "XPath DOM metadata extraction confirmed an unpatched Atlassian Confluence Server/DC release.",
+      "remediation": "Upgrade Confluence Data Center / Server to >= 8.5.9 LTS, >= 8.9.1, or >= 7.19.22 LTS.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/login.action",
+          "status": 200,
+          "extract_expr": {
+            "conf_ver": "coalesce(xpath(body, \"//meta[@name='ajs-version-number']/@content\"), regex_extract(body, 'ajs-version-number\"\\s+content=\"([0-9]+\\.[0-9]+\\.[0-9]+)\"', 1))"
+          },
+          "match_expr": "semver_in_range(conf_ver, '7.0.0', '7.19.22') || semver_in_range(conf_ver, '8.0.0', '8.5.9') || semver_in_range(conf_ver, '8.6.0', '8.9.1')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-JIRA",
+      "title": "Detect Atlassian Jira Data Center / Core",
+      "phase": "detect",
+      "sets_kb": [
+        "app/jira=detected",
+        "cpe/detected=cpe:2.3:a:atlassian:jira_server:{{jira_ver}}:*:*:*:*:*:*:*"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/rest/api/2/serverInfo",
+          "status": 200,
+          "extract_expr": {
+            "jira_ver": "jsonpath(body, '$.version')"
+          },
+          "match_expr": "jsonpath(body, '$.deploymentType') != '' || (contains(lower(body), 'jiratitle') && jsonpath(body, '$.version') != '')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-JIRA",
+      "title": "[CONFIRMED] Outdated Atlassian Jira ServerInfo Release ({{jira_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "High",
+      "cvss": 8.6,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 97,
+      "require_kb": [
+        "app/jira=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:atlassian:jira_server:{{jira_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "JSONPath extraction from /rest/api/2/serverInfo confirmed an unpatched Atlassian Jira release.",
+      "remediation": "Upgrade Atlassian Jira Data Center to >= 9.12.8 LTS.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/rest/api/2/serverInfo",
+          "status": 200,
+          "extract_expr": {
+            "jira_ver": "jsonpath(body, '$.version')"
+          },
+          "match_expr": "semver_in_range(jira_ver, '8.0.0', '9.12.8')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-NETBOX",
+      "title": "Detect NetBox DCIM / IPAM Control Plane",
+      "phase": "detect",
+      "sets_kb": [
+        "app/netbox=detected",
+        "cpe/detected=cpe:2.3:a:netbox:netbox:{{nb_ver}}:*:*:*:*:*:*:*"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/status/",
+          "status": 200,
+          "extract_expr": {
+            "nb_ver": "jsonpath(body, \"$['netbox-version']\")"
+          },
+          "match_expr": "jsonpath(body, \"$['netbox-version']\") != ''"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-NETBOX",
+      "title": "[CONFIRMED] Outdated NetBox DCIM/IPAM API Release ({{nb_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "High",
+      "cvss": 7.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/netbox=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:netbox:netbox:{{nb_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "Unauthenticated NetBox /api/status/ endpoint exposed an unpatched NetBox release version.",
+      "remediation": "Upgrade NetBox to >= 4.0.6 and enforce EXEMPT_VIEW_PERMISSIONS / API token authentication.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/status/",
+          "status": 200,
+          "extract_expr": {
+            "nb_ver": "jsonpath(body, \"$['netbox-version']\")"
+          },
+          "match_expr": "semver_in_range(nb_ver, '3.0.0', '4.0.6')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-CISCO-ASA",
+      "title": "Detect Cisco Secure Firewall ASA / FTD WebVPN Portal",
+      "phase": "detect",
+      "sets_kb": [
+        "app/cisco_asa=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/+CSCOE+/logon.html",
+          "status": 200,
+          "match_expr": "contains(lower(body), 'csco') && contains(lower(body), 'webvpn')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-CISCO-ASA",
+      "title": "[CONFIRMED] Outdated Cisco ASA / FTD WebVPN Firmware Train ({{asa_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.1,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 95,
+      "require_kb": [
+        "app/cisco_asa=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:o:cisco:adaptive_security_appliance_software:{{asa_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "XPath XML / WebVPN manifest extraction confirmed an unpatched Cisco ASA/FTD release train.",
+      "remediation": "Upgrade Cisco ASA software to >= 9.18.4 / FTD >= 7.4.1.1 and enforce SAML/certificate MFA.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/CSCOSSLC/config-auth",
+          "status": 200,
+          "extract_expr": {
+            "asa_ver": "coalesce(xpath(body, '//config-auth/version/text()'), regex_extract(body, '<version[^>]*>([0-9]+\\.[0-9]+\\.[0-9]+)', 1))"
+          },
+          "match_expr": "semver_in_range(asa_ver, '9.8.0', '9.18.4')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-CHECKPOINT-GAIA",
+      "title": "Detect Check Point Quantum Security Gateway Gaia Portal",
+      "phase": "detect",
+      "sets_kb": [
+        "app/checkpoint_gaia=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/cgi-bin/home.tcl",
+          "status": 200,
+          "match_expr": "contains(lower(body), 'gaia') && contains(lower(body), 'check point')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-CHECKPOINT-GAIA",
+      "title": "[CONFIRMED] Outdated Check Point Gaia Gateway Build Train ({{cp_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 8.6,
+      "cwe": "CWE-200",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 95,
+      "require_kb": [
+        "app/checkpoint_gaia=detected"
+      ],
+      "description": "Gaia Portal build fingerprint confirmed an unpatched Check Point Security Gateway hotfix level.",
+      "remediation": "Install Check Point Jumbo Hotfix Accumulator for R81.20 (Take >= 631), R81.10 (Take >= 335), or R80.40 (Take >= 294) (CVE-2024-24919).",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/cgi-bin/home.tcl",
+          "status": 200,
+          "extract_expr": {
+            "cp_ver": "regex_extract(body, 'R(80\\.[0-9]+|81\\.[012]0)', 1)",
+            "cp_take": "regex_extract(body, 'Take\\s+([0-9]+)', 1)"
+          },
+          "match_expr": "(cp_ver == '81.20' && cp_take != '' && int(cp_take) < 631) || (cp_ver == '81.10' && cp_take != '' && int(cp_take) < 335) || (semver_in_range(cp_ver, '80.10', '80.41') && cp_take != '' && int(cp_take) < 294)"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-SONICWALL-SMA",
+      "title": "Detect SonicWall Secure Mobile Access (SMA) Gateway",
+      "phase": "detect",
+      "sets_kb": [
+        "app/sonicwall_sma=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/cgi-bin/welcome",
+          "status": 200,
+          "match_expr": "contains(lower(body), 'sonicwall') && contains(lower(body), 'virtual office')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-SONICWALL-SMA",
+      "title": "[CONFIRMED] Outdated SonicWall SMA Firmware Release ({{sma_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "High",
+      "cvss": 8.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 95,
+      "require_kb": [
+        "app/sonicwall_sma=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:o:sonicwall:sma_100_firmware:{{sma_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "SonicWall SMA portal metadata confirmed an unpatched 10.2.x firmware build.",
+      "remediation": "Upgrade SonicWall SMA firmware to >= 10.2.1.13-72sv.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/cgi-bin/welcome",
+          "status": 200,
+          "extract_expr": {
+            "sma_ver": "regex_extract(body, '(?:firmware|version)[\"\\'=:\\s]+(10\\.[0-9]+\\.[0-9]+\\.[0-9]+)', 1)"
+          },
+          "match_expr": "semver_in_range(sma_ver, '10.0.0.0', '10.2.1.13')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-TEAMCITY",
+      "title": "Detect JetBrains TeamCity CI/CD Server",
+      "phase": "detect",
+      "sets_kb": [
+        "app/teamcity=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/login.html",
+          "status": 200,
+          "match_expr": "contains(lower(body), 'teamcity') && contains(lower(body), 'build')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-TEAMCITY",
+      "title": "[CONFIRMED] Outdated JetBrains TeamCity Build Train ({{tc_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 97,
+      "require_kb": [
+        "app/teamcity=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:jetbrains:teamcity:{{tc_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "TeamCity login build-number mapping confirmed a pre-2023.11.4 CI/CD control plane.",
+      "remediation": "Upgrade JetBrains TeamCity to >= 2023.11.4 (CVE-2024-27198 / CVE-2024-27199).",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/login.html",
+          "status": 200,
+          "extract_expr": {
+            "tc_ver": "coalesce(regex_extract(body, 'TeamCity\\s+([0-9]{4}\\.[0-9]+(?:\\.[0-9]+)?)', 1), lookup(regex_extract(body, 'build\\s+([0-9]{5,6})', 1), '147512', '2023.11.3', '147486', '2023.11.2', '129421', '2023.05.4', ''))"
+          },
+          "match_expr": "semver_in_range(tc_ver, '2018.1.0', '2023.11.4')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-NACOS",
+      "title": "Detect Alibaba Nacos Service Discovery & Config Plane",
+      "phase": "detect",
+      "sets_kb": [
+        "app/nacos=detected",
+        "cpe/detected=cpe:2.3:a:alibaba:nacos:{{nacos_ver}}:*:*:*:*:*:*:*"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/nacos/v1/console/server/state",
+          "status": 200,
+          "extract_expr": {
+            "nacos_ver": "jsonpath(body, '$.version')"
+          },
+          "match_expr": "jsonpath(body, '$.version') != '' && jsonpath(body, '$.standalone_mode') != ''"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-NACOS",
+      "title": "[CONFIRMED] Outdated Alibaba Nacos Control Plane ({{nacos_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.1,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/nacos=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:alibaba:nacos:{{nacos_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "JSONPath state telemetry confirmed an unpatched Alibaba Nacos service registry.",
+      "remediation": "Upgrade Alibaba Nacos to >= 2.3.2 and enable nacos.core.auth.enabled=true.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/nacos/v1/console/server/state",
+          "status": 200,
+          "extract_expr": {
+            "nacos_ver": "jsonpath(body, '$.version')"
+          },
+          "match_expr": "semver_in_range(nacos_ver, '1.0.0', '2.3.2')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-ACTIVEMQ",
+      "title": "Detect Apache ActiveMQ Broker Management Plane",
+      "phase": "detect",
+      "sets_kb": [
+        "app/activemq=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/jolokia/search/org.apache.activemq:type=Broker,*",
+          "status": 200,
+          "match_expr": "jsonpath(body, '$.status') == '200' && contains(lower(body), 'org.apache.activemq') && contains(lower(body), 'brokername=')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-ACTIVEMQ",
+      "title": "[CONFIRMED] Unauthenticated Apache ActiveMQ Jolokia JMX & Outdated Broker ({{amq_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-306",
+      "owasp": "A05:2021 - Security Misconfiguration",
+      "qod": 97,
+      "require_kb": [
+        "app/activemq=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:apache:activemq:{{amq_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "Unauthenticated Jolokia Broker MBean endpoint exposed an unpatched Apache ActiveMQ broker.",
+      "remediation": "Upgrade Apache ActiveMQ to >= 5.18.3 / >= 5.17.6 / >= 6.0.1 and enforce Jolokia authentication in jetty.xml.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/api/jolokia/read/org.apache.activemq:type=Broker,brokerName=*/BrokerVersion",
+          "status": 200,
+          "extract_expr": {
+            "amq_ver": "coalesce(regex_extract(body, '\"BrokerVersion\"\\s*:\\s*\"([0-9]+\\.[0-9]+\\.[0-9]+)\"', 1), jsonpath(body, '$.value.BrokerVersion'))"
+          },
+          "match_expr": "jsonpath(body, '$.status') == '200' && contains(lower(body), 'org.apache.activemq') && (semver_in_range(amq_ver, '5.0.0', '5.17.6') || semver_in_range(amq_ver, '5.18.0', '5.18.3') || semver_in_range(amq_ver, '6.0.0', '6.0.1'))"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-OFBIZ",
+      "title": "Detect Apache OFBiz ERP WebTools Portal",
+      "phase": "detect",
+      "sets_kb": [
+        "app/ofbiz=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/webtools/control/main",
+          "status": 200,
+          "match_expr": "contains(lower(body), 'apache ofbiz') && contains(lower(body), 'webtools')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-OFBIZ",
+      "title": "[CONFIRMED] Outdated Apache OFBiz ERP Release Train ({{ofb_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/ofbiz=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:apache:ofbiz:{{ofb_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "OFBiz WebTools release metadata confirmed an unpatched 18.12.x deployment.",
+      "remediation": "Upgrade Apache OFBiz to >= 18.12.16 and restrict /webtools/* external ingress.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/webtools/control/main",
+          "status": 200,
+          "extract_expr": {
+            "ofb_ver": "regex_extract(body, 'Release\\s+(1[78]\\.[0-9]+\\.[0-9]+)', 1)"
+          },
+          "match_expr": "semver_in_range(ofb_ver, '17.0.0', '18.12.16')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-GEOSERVER",
+      "title": "Detect OSGeo GeoServer GIS Control Plane",
+      "phase": "detect",
+      "sets_kb": [
+        "app/geoserver=detected"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/geoserver/web/",
+          "status": 200,
+          "match_expr": "contains(lower(body), 'geoserver') && contains(lower(body), 'org.geoserver')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-GEOSERVER",
+      "title": "[CONFIRMED] Outdated OSGeo GeoServer Release ({{geo_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/geoserver=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:osgeo:geoserver:{{geo_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "XPath version extraction confirmed an unpatched OSGeo GeoServer deployment.",
+      "remediation": "Upgrade GeoServer to >= 2.25.2 / >= 2.24.4 / >= 2.23.6 (CVE-2024-36401).",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/geoserver/rest/about/version.xml",
+          "status": 200,
+          "extract_expr": {
+            "geo_ver": "coalesce(xpath(body, \"//resource[@name='GeoServer']/Version/text()\"), regex_extract(body, '<Version>([0-9]+\\.[0-9]+\\.[0-9]+)</Version>', 1))"
+          },
+          "match_expr": "semver_in_range(geo_ver, '2.0.0', '2.23.6') || semver_in_range(geo_ver, '2.24.0', '2.24.4') || semver_in_range(geo_ver, '2.25.0', '2.25.2')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-DETECT-RANCHER",
+      "title": "Detect SUSE Rancher Kubernetes Management Plane",
+      "phase": "detect",
+      "sets_kb": [
+        "app/rancher=detected",
+        "cpe/detected=cpe:2.3:a:rancher:rancher:{{ranch_ver}}:*:*:*:*:*:*:*"
+      ],
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/v1/management.cattle.io.settings/server-version",
+          "status": 200,
+          "extract_expr": {
+            "ranch_ver": "jsonpath(body, '$.value')"
+          },
+          "match_expr": "contains(lower(body), 'management.cattle.io') && jsonpath(body, '$.value') != ''"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-RANCHER",
+      "title": "[CONFIRMED] Outdated SUSE Rancher Management Plane ({{ranch_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "High",
+      "cvss": 8.4,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/rancher=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:rancher:rancher:{{ranch_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "JSONPath server-version setting confirmed an unpatched SUSE Rancher control plane.",
+      "remediation": "Upgrade SUSE Rancher to >= 2.8.5 and restrict unauthenticated settings endpoints.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/v1/management.cattle.io.settings/server-version",
+          "status": 200,
+          "extract_expr": {
+            "ranch_ver": "jsonpath(body, '$.value')"
+          },
+          "match_expr": "semver_in_range(ranch_ver, '2.6.0', '2.8.5')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-NETSCALER-BUILD",
+      "title": "[CONFIRMED] Outdated Citrix NetScaler ADC / Gateway Build Train ({{ns_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.4,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/netscaler=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:citrix:netscaler_adc:{{ns_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "Static LogonPoint receiver bundle build-train extraction confirmed an unpatched NetScaler Gateway.",
+      "remediation": "Upgrade Citrix NetScaler ADC/Gateway to >= 14.1-29.72, >= 13.1-55.34, or >= 13.0-92.31.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/logon/LogonPoint/index.html",
+          "status": 200,
+          "extract_expr": {
+            "ns_ver": "regex_extract(body, '(?:ns_version|v=)([0-9]{2}\\.[0-9]+-[0-9]+\\.[0-9]+)', 1)"
+          },
+          "match_expr": "semver_in_range(ns_ver, '12.1-0.0', '13.0-92.31') || semver_in_range(ns_ver, '13.1-0.0', '13.1-55.34') || semver_in_range(ns_ver, '14.1-0.0', '14.1-29.72')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-BIGIP-BUILD",
+      "title": "[CONFIRMED] Outdated F5 BIG-IP TMUI Release Train ({{f5_ver}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 96,
+      "require_kb": [
+        "app/bigip=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:f5:big-ip_access_policy_manager:{{f5_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "TMUI static metadata extraction confirmed an unpatched F5 BIG-IP software train.",
+      "remediation": "Upgrade F5 BIG-IP to >= 17.1.1.4 / >= 16.1.5 / >= 15.1.10.5 and block public TMUI ingress.",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "GET",
+          "path": "/tmui/login.jsp",
+          "status": 200,
+          "extract_expr": {
+            "f5_ver": "regex_extract(body, 'BIG-IP\\s+([0-9]{2}\\.[0-9]+\\.[0-9]+(?:\\.[0-9]+)?)', 1)"
+          },
+          "match_expr": "semver_in_range(f5_ver, '14.0.0', '15.1.10.5') || semver_in_range(f5_ver, '16.0.0', '16.1.5') || semver_in_range(f5_ver, '17.0.0', '17.1.1.4')"
+        }
+      ]
+    },
+    {
+      "id": "NVT3-VERIFY-VCENTER-BUILD",
+      "title": "[CONFIRMED] Outdated VMware vCenter Server Appliance Build ({{vc_ver}} build-{{vc_build}})",
+      "phase": "verify",
+      "detection_mode": "semver_extract",
+      "category": "Appliance Build-Train Audit",
+      "severity": "Critical",
+      "cvss": 9.8,
+      "cwe": "CWE-1104",
+      "owasp": "A06:2021 - Vulnerable and Outdated Components",
+      "qod": 97,
+      "require_kb": [
+        "app/vcenter=detected"
+      ],
+      "sets_kb": [
+        "cpe/detected=cpe:2.3:a:vmware:vcenter_server:{{vc_ver}}:*:*:*:*:*:*:*"
+      ],
+      "description": "Read-only SOAP RetrieveServiceContent ServiceInstance.about inspection confirmed an unpatched VMware vCenter Server appliance build.",
+      "remediation": "Upgrade VMware vCenter Server to >= 8.0U3b (build >= 24322831), >= 8.0U2d (build >= 24262322), or >= 7.0U3s (build >= 24201990).",
+      "steps": [
+        {
+          "transport": "http",
+          "method": "POST",
+          "path": "/sdk",
+          "headers": {
+            "Content-Type": "text/xml; charset=utf-8",
+            "SOAPAction": "\"urn:vim25/7.0\""
+          },
+          "body": "<soapenv:Envelope xmlns:soapenv=\"http://schemas.xmlsoap.org/soap/envelope/\" xmlns:urn=\"urn:vim25\"><soapenv:Body><urn:RetrieveServiceContent><urn:_this type=\"ServiceInstance\">ServiceInstance</urn:_this></urn:RetrieveServiceContent></soapenv:Body></soapenv:Envelope>",
+          "status": 200,
+          "extract_expr": {
+            "vc_ver": "coalesce(xpath(body, '//about/version/text()'), regex_extract(body, '<version>([78]\\.[0-9]+\\.[0-9]+)</version>', 1))",
+            "vc_build": "coalesce(xpath(body, '//about/build/text()'), regex_extract(body, '<build>([0-9]{6,10})</build>', 1))"
+          },
+          "match_expr": "contains(lower(body), 'vmware vcenter server') && vc_build != '' && ((semver_in_range(vc_ver, '7.0.0', '7.1.0') && int(vc_build) < 24201990) || (semver_in_range(vc_ver, '8.0.0', '8.0.3') && int(vc_build) < 24262322) || (vc_ver == '8.0.3' && int(vc_build) < 24322831))"
         }
       ]
     }

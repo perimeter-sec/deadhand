@@ -155,7 +155,7 @@ var (
 		`(?i)^(?:\d+:)?v?(\d+)(?:\.(\d+))?(?:\.(\d+))?` +
 			`(?:\.(\d+)|\.v\d{6,10}|(?:[-_]?p|-h)(\d+)|[rRsS](\d+)(?:\.(\d+))?|-(\d+)(?:$|[+~]))?` +
 			`(?:[-.~_]?(rc|alpha|beta|pre|dev)[._\-]?(\d*)|([a-z]{1,2}))?` +
-			`(?:[+~][a-z0-9._\-]+|-r\d+)?$`,
+			`(?:[+~][a-z0-9._\-]+|-r\d+|-\d+sv|-h\d+)?$`,
 	)
 	reDistroMarkerCpeGo = regexp.MustCompile(
 		`(?i)(?:ubuntu|debian|\+deb\d+|\bdeb\d+u?\d*|\.el(?:7|8|9|10)\b|\.el(?:7|8|9|10)_` +
@@ -504,6 +504,7 @@ var cpeVendorProductAliasGroupsGo = [][][2]string{
 	{{"nextcloud", "nextcloud_server"}, {"nextcloud", "nextcloud"}},
 	{{"mattermost", "mattermost_server"}, {"mattermost", "mattermost"}},
 	{{"grafana", "grafana"}, {"grafana", "grafana_enterprise"}},
+	{{"sonicwall", "sma_100_firmware"}, {"sonicwall", "sma_500v"}, {"sonicwall", "sma_100"}, {"sonicwall", "secure_mobile_access"}},
 	{{"redis", "redis"}, {"redislabs", "redis"}},
 	{{"mariadb", "mariadb"}, {"mariadb", "mariadb_server"}},
 	{{"oracle", "mysql"}, {"mysql", "mysql"}},
@@ -2451,6 +2452,49 @@ func matchSurfaceTechFingerprintsGo(
 	return captured
 }
 
+func parseHostKbDetectedCpesGo(rawKbVal string, defaultHost string, defaultPort int, defaultProto string) []DetectedCpeProductGo {
+	if defaultProto == "" {
+		defaultProto = "https"
+	}
+	var out []DetectedCpeProductGo
+	for _, tok := range strings.FieldsFunc(rawKbVal, func(r rune) bool {
+		return r == '\n' || r == '\r' || r == ',' || r == ';' || r == ' ' || r == '\t'
+	}) {
+		s := strings.TrimSpace(tok)
+		if !strings.HasPrefix(strings.ToLower(s), "cpe:2.3:") {
+			continue
+		}
+		parts := strings.Split(s, ":")
+		if len(parts) < 6 {
+			continue
+		}
+		part := sanitizeCpeSlugTokenGo(parts[2])
+		if part != "a" && part != "o" && part != "h" {
+			part = "a"
+		}
+		vendor := sanitizeCpeSlugTokenGo(parts[3])
+		product := sanitizeCpeSlugTokenGo(parts[4])
+		ver := sanitizeCpeVersionTokenGo(parts[5])
+		if vendor == "" || product == "" || ver == "" || ver == "*" || ver == "-" {
+			continue
+		}
+		out = append(out, DetectedCpeProductGo{
+			Host:          defaultHost,
+			Port:          defaultPort,
+			Protocol:      defaultProto,
+			Source:        "nvt_v3_dag",
+			ProductKey:    vendor + ":" + product,
+			Vendor:        vendor,
+			Product:       product,
+			Part:          part,
+			Version:       ver,
+			CPE23:         formatCanonicalCpe23Go(part, vendor, product, ver),
+			BannerContext: "NVT v3 HostKB cpe/detected=" + formatCanonicalCpe23Go(part, vendor, product, ver),
+		})
+	}
+	return out
+}
+
 func ResolveSocketResultsCpeBTreeGo(
 	intelDbPath string,
 	host string,
@@ -2538,6 +2582,24 @@ func resolveCpeAdvisoriesBTreeInternalGo(
 	}
 	for _, wu := range explicitWebURLs {
 		addHttpURL(wu)
+	}
+	if rawKbCpes := lookupHostKbInsensitiveGo(hostKB, "cpe/detected"); strings.TrimSpace(rawKbCpes) != "" {
+		defPort := 443
+		defProto := "https"
+		if rawOrig := lookupHostKbInsensitiveGo(hostKB, "cpe/origin"); strings.TrimSpace(rawOrig) != "" {
+			if uOrig, errU := url.Parse(strings.TrimSpace(rawOrig)); errU == nil && uOrig != nil {
+				if strings.EqualFold(uOrig.Scheme, "http") {
+					defProto = "http"
+					defPort = 80
+				}
+				if uOrig.Port() != "" {
+					if pn, errP := strconv.Atoi(uOrig.Port()); errP == nil && pn > 0 && pn <= 65535 {
+						defPort = pn
+					}
+				}
+			}
+		}
+		mergeDetected(parseHostKbDetectedCpesGo(rawKbCpes, strings.Trim(strings.TrimSpace(host), "[]"), defPort, defProto))
 	}
 
 	for _, sr := range sockResults {

@@ -40,6 +40,9 @@ type NvtV3StepGo struct {
 	NegativeWords      []string                `json:"negative_words,omitempty"`
 	NegativeRegex      []string                `json:"negative_regex,omitempty"`
 	Extractors         []YamlExtractorSpec     `json:"extractors,omitempty"`
+	ExtractExpr        map[string]string       `json:"extract_expr,omitempty"`
+	ExtractOrder       []string                `json:"extract_order,omitempty"`
+	MatchExpr          string                  `json:"match_expr,omitempty"`
 	VersionConstraints []YamlVersionConstraint `json:"version_constraints,omitempty"`
 }
 
@@ -81,32 +84,35 @@ type NvtV3FindingGo struct {
 }
 
 type NvtV3DagRequestGo struct {
-	Target        string              `json:"target"`
-	Host          string              `json:"host,omitempty"`
-	InitialHostKB map[string][]string `json:"host_kb,omitempty"`
-	Rules         []NvtV3RuleGo       `json:"rules"`
-	Waves         [][]string          `json:"waves,omitempty"`
-	ProxyURL      string              `json:"proxy_url,omitempty"`
-	VHostIPMap    map[string]string   `json:"vhost_ip_map,omitempty"`
-	InScopeHosts  []string            `json:"in_scope_hosts,omitempty"`
-	OutOfScope    []string            `json:"out_of_scope,omitempty"`
-	VerifyTLS     bool                `json:"verify_tls"`
-	TimeoutMs     int                 `json:"timeout_ms,omitempty"`
+	Target              string              `json:"target"`
+	Host                string              `json:"host,omitempty"`
+	InitialHostKB       map[string][]string `json:"host_kb,omitempty"`
+	Rules               []NvtV3RuleGo       `json:"rules"`
+	Waves               [][]string          `json:"waves,omitempty"`
+	ProxyURL            string              `json:"proxy_url,omitempty"`
+	VHostIPMap          map[string]string   `json:"vhost_ip_map,omitempty"`
+	InScopeHosts        []string            `json:"in_scope_hosts,omitempty"`
+	OutOfScope          []string            `json:"out_of_scope,omitempty"`
+	VerifyTLS           bool                `json:"verify_tls"`
+	TimeoutMs           int                 `json:"timeout_ms,omitempty"`
+	ResolveDetectedCpes bool                `json:"resolve_detected_cpes,omitempty"`
+	IntelDbPath         string              `json:"intel_db_path,omitempty"`
 }
 
 type NvtV3DagReportGo struct {
-	ABI                    int                 `json:"abi"`
-	OK                     bool                `json:"ok"`
-	Host                   string              `json:"host"`
-	DetectedFacts          map[string][]string `json:"detected_facts"`
-	ExecutedDetectIDs      []string            `json:"executed_detect_ids,omitempty"`
-	ExecutedVerifyIDs      []string            `json:"executed_verify_ids,omitempty"`
-	SkippedByHostKB        []string            `json:"skipped_by_host_kb,omitempty"`
-	SuppressedLscBannerIDs []string            `json:"suppressed_lsc_banner_ids,omitempty"`
-	RequestsSent           int                 `json:"requests_sent"`
-	RequestsSavedByKB      int                 `json:"requests_saved_by_kb"`
-	Findings               []NvtV3FindingGo    `json:"findings,omitempty"`
-	Error                  string              `json:"error,omitempty"`
+	ABI                    int                            `json:"abi"`
+	OK                     bool                           `json:"ok"`
+	Host                   string                         `json:"host"`
+	DetectedFacts          map[string][]string            `json:"detected_facts"`
+	ExecutedDetectIDs      []string                       `json:"executed_detect_ids,omitempty"`
+	ExecutedVerifyIDs      []string                       `json:"executed_verify_ids,omitempty"`
+	SkippedByHostKB        []string                       `json:"skipped_by_host_kb,omitempty"`
+	SuppressedLscBannerIDs []string                       `json:"suppressed_lsc_banner_ids,omitempty"`
+	RequestsSent           int                            `json:"requests_sent"`
+	RequestsSavedByKB      int                            `json:"requests_saved_by_kb"`
+	Findings               []NvtV3FindingGo            `json:"findings,omitempty"`
+	CpeVulnerabilities     []CpeServiceVulnerabilityGo `json:"cpe_vulnerabilities,omitempty"`
+	Error                  string                      `json:"error,omitempty"`
 }
 
 var reForbiddenSocketWriteCmdV3Go = regexp.MustCompile(
@@ -328,6 +334,7 @@ func evalStepPayloadAndExtractV3Go(
 	status int,
 	hdrs http.Header,
 	body string,
+	baseLen int,
 	vars map[string]string,
 ) (bool, string) {
 	for _, ns := range st.NegativeStatus {
@@ -335,6 +342,7 @@ func evalStepPayloadAndExtractV3Go(
 			return false, ""
 		}
 	}
+	hasCustomStatusExpr := NvtExprReferencesStatusIdentGo(st.MatchExpr)
 	if st.Status > 0 && status != st.Status {
 		return false, ""
 	}
@@ -349,7 +357,7 @@ func evalStepPayloadAndExtractV3Go(
 		if !sOK {
 			return false, ""
 		}
-	} else if st.Status == 0 && status != 200 {
+	} else if st.Status == 0 && !hasCustomStatusExpr && status != 200 {
 		return false, ""
 	}
 	bodyLow := strings.ToLower(body)
@@ -361,14 +369,36 @@ func evalStepPayloadAndExtractV3Go(
 		}
 	}
 	for _, ma := range st.MatchAll {
-		if ma != "" && !strings.Contains(bodyLow, strings.ToLower(ma)) {
+		if ma == "" {
+			continue
+		}
+		cand := ma
+		if strings.Contains(cand, "{{") {
+			var okI bool
+			cand, okI = interpolateTemplateGo(cand, vars, "raw")
+			if !okI {
+				return false, ""
+			}
+		}
+		if !strings.Contains(bodyLow, strings.ToLower(cand)) {
 			return false, ""
 		}
 	}
 	if len(st.MatchAny) > 0 {
 		mOK := false
 		for _, my := range st.MatchAny {
-			if my != "" && strings.Contains(bodyLow, strings.ToLower(my)) {
+			if my == "" {
+				continue
+			}
+			cand := my
+			if strings.Contains(cand, "{{") {
+				var okI bool
+				cand, okI = interpolateTemplateGo(cand, vars, "raw")
+				if !okI {
+					continue
+				}
+			}
+			if strings.Contains(bodyLow, strings.ToLower(cand)) {
 				mOK = true
 				break
 			}
@@ -380,7 +410,18 @@ func evalStepPayloadAndExtractV3Go(
 	if len(st.HeaderMatchAny) > 0 {
 		hOK := false
 		for _, hm := range st.HeaderMatchAny {
-			if hm != "" && strings.Contains(hdrFlatLow, strings.ToLower(hm)) {
+			if hm == "" {
+				continue
+			}
+			cand := hm
+			if strings.Contains(cand, "{{") {
+				var okI bool
+				cand, okI = interpolateTemplateGo(cand, vars, "raw")
+				if !okI {
+					continue
+				}
+			}
+			if strings.Contains(hdrFlatLow, strings.ToLower(cand)) {
 				hOK = true
 				break
 			}
@@ -470,13 +511,57 @@ func evalStepPayloadAndExtractV3Go(
 		}
 	}
 
+	var dslEvParts []string
+	exprCtx := &NvtExprContextGo{
+		Status:     status,
+		Headers:    hdrs,
+		RawHeaders: hdrFlatRaw,
+		Body:       body,
+		BaseLen:    baseLen,
+		Vars:       vars,
+	}
+	if len(st.ExtractExpr) > 0 {
+		orderedKeys := OrderNvtExtractExprKeysGo(st.ExtractExpr, st.ExtractOrder)
+		for _, varName := range orderedKeys {
+			rawExpr := strings.TrimSpace(st.ExtractExpr[varName])
+			if varName == "" || rawExpr == "" {
+				continue
+			}
+			val, err := EvalNvtExprGo(rawExpr, exprCtx)
+			if err != nil {
+				continue
+			}
+			if cleaned := cleanVarVal(val.AsString()); cleaned != "" {
+				vars[varName] = cleaned
+				dslEvParts = append(dslEvParts, varName+"="+cleaned)
+			}
+		}
+	}
+
 	var verEv string
 	for _, vc := range st.VersionConstraints {
 		vVal := strings.TrimSpace(vars[vc.Variable])
-		if vVal == "" || !compareSemVerConstraintGo(vVal, vc.MinInc, vc.MaxExcl) {
+		if vVal == "" || !EvalNvtSemVerInRangeGo(vVal, vc.MinInc, vc.MaxExcl, false) {
 			return false, ""
 		}
 		verEv = fmt.Sprintf("%s=%s (< %s)", vc.Variable, vVal, vc.MaxExcl)
+	}
+	if rawMatchExpr := strings.TrimSpace(st.MatchExpr); rawMatchExpr != "" {
+		evalTarget, okM := BindNvtExprTemplatePlaceholdersGo(rawMatchExpr, vars)
+		if !okM {
+			return false, ""
+		}
+		okM, errM := EvalNvtBoolExprGo(evalTarget, exprCtx)
+		if errM != nil || !okM {
+			return false, ""
+		}
+		if verEv == "" && len(dslEvParts) > 0 {
+			capEv := dslEvParts
+			if len(capEv) > 4 {
+				capEv = capEv[:4]
+			}
+			verEv = strings.Join(capEv, " | ")
+		}
 	}
 	return true, verEv
 }
@@ -586,7 +671,7 @@ func executeSingleTcpOrTlsStepV3Go(
 	if len(respBuf) == 0 {
 		return false, "", ""
 	}
-	ok, verEv := evalStepPayloadAndExtractV3Go(st, 200, http.Header{}, string(respBuf), vars)
+	ok, verEv := evalStepPayloadAndExtractV3Go(st, 200, http.Header{}, string(respBuf), 0, vars)
 	if !ok {
 		return false, "", ""
 	}
@@ -640,7 +725,7 @@ func stepHasPositiveAssertionV3Go(st *NvtV3StepGo) bool {
 		return false
 	}
 	return len(st.MatchAll) > 0 || len(st.MatchAny) > 0 || len(st.HeaderMatchAny) > 0 ||
-		len(st.MatchRegex) > 0 || len(st.VersionConstraints) > 0
+		len(st.MatchRegex) > 0 || len(st.VersionConstraints) > 0 || strings.TrimSpace(st.MatchExpr) != ""
 }
 
 func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
@@ -662,38 +747,17 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 	lscVerified := hostKbHasFactV3Go(kb, "lsc/verified=true")
 
 	ruleMap := make(map[string]*NvtV3RuleGo, len(req.Rules))
+	for i := range req.Rules {
+		r := &req.Rules[i]
+		if r.ID != "" {
+			ruleMap[r.ID] = r
+		}
+	}
 	var orderedWaves [][]string
 	if len(req.Waves) > 0 {
-		for i := range req.Rules {
-			r := &req.Rules[i]
-			if r.ID != "" {
-				ruleMap[r.ID] = r
-			}
-		}
 		orderedWaves = req.Waves
 	} else {
-		var wDetect, wVerify []string
-		for i := range req.Rules {
-			r := &req.Rules[i]
-			if r.ID == "" {
-				continue
-			}
-			ruleMap[r.ID] = r
-			ph := strings.ToLower(strings.TrimSpace(r.Phase))
-			if ph == "detect" || (ph == "" && len(r.SetsKB) > 0) {
-				wDetect = append(wDetect, r.ID)
-			} else {
-				wVerify = append(wVerify, r.ID)
-			}
-		}
-		sort.Strings(wDetect)
-		sort.Strings(wVerify)
-		if len(wDetect) > 0 {
-			orderedWaves = append(orderedWaves, wDetect)
-		}
-		if len(wVerify) > 0 {
-			orderedWaves = append(orderedWaves, wVerify)
-		}
+		orderedWaves = buildNvtV3KahnWavesGo(req.Rules)
 	}
 
 	tMs := req.TimeoutMs
@@ -713,6 +777,7 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 
 	var baseline v3OriginBaselineGo
 	didCalibrate := false
+	matchedRuleIDs := make(map[string]bool, len(req.Rules))
 
 	for _, wave := range orderedWaves {
 		for _, rid := range wave {
@@ -725,7 +790,15 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 				rep.RequestsSavedByKB += len(rule.Steps)
 				continue
 			}
-			if !ruleSatisfiesLiveKbV3Go(rule, kb) {
+			depsOK := true
+			for _, depID := range rule.DependsOn {
+				depClean := strings.TrimSpace(depID)
+				if depClean != "" && !matchedRuleIDs[depClean] {
+					depsOK = false
+					break
+				}
+			}
+			if !depsOK || !ruleSatisfiesLiveKbV3Go(rule, kb) {
 				rep.SkippedByHostKB = append(rep.SkippedByHostKB, rule.ID)
 				rep.RequestsSavedByKB += len(rule.Steps)
 				continue
@@ -815,7 +888,7 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 					break
 				}
 				rep.RequestsSent++
-				respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 524288))
+				respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 262144))
 				_ = resp.Body.Close()
 				bodyStr := string(respBytes)
 
@@ -823,7 +896,7 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 					allMatched = false
 					break
 				}
-				okStep, verEv := evalStepPayloadAndExtractV3Go(st, resp.StatusCode, resp.Header, bodyStr, vars)
+				okStep, verEv := evalStepPayloadAndExtractV3Go(st, resp.StatusCode, resp.Header, bodyStr, baseline.baseLen, vars)
 				if !okStep {
 					allMatched = false
 					break
@@ -850,8 +923,9 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 			if !allMatched {
 				continue
 			}
+			matchedRuleIDs[rule.ID] = true
 			for _, sk := range rule.SetsKB {
-				skI, okS := interpolateTemplateGo(sk, vars, "raw")
+				skI, okS := interpolateHostKbFactSafeGo(sk, vars)
 				if !okS {
 					continue
 				}
@@ -883,9 +957,15 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 				if cat == "" {
 					cat = "KB-Gated Enterprise NVT v3"
 				}
+				effTitle := rule.Title
+				if strings.Contains(effTitle, "{{") {
+					if tI, okT := interpolateTemplateGo(effTitle, vars, "raw"); okT && strings.TrimSpace(tI) != "" {
+						effTitle = tI
+					}
+				}
 				rep.Findings = append(rep.Findings, NvtV3FindingGo{
 					RuleID:      rule.ID,
-					Title:       rule.Title,
+					Title:       effTitle,
 					Category:    cat,
 					Severity:    sev,
 					CVSS:        cvss,
@@ -900,6 +980,19 @@ func RunNvtV3DagGo(req NvtV3DagRequestGo) NvtV3DagReportGo {
 			}
 		}
 	}
+	if req.ResolveDetectedCpes && len(rep.DetectedFacts["cpe/detected"]) > 0 {
+		flatKB := map[string]string{
+			"cpe/detected": strings.Join(rep.DetectedFacts["cpe/detected"], "\n"),
+			"cpe/origin":   baseOrigin,
+		}
+		if lscVerified {
+			flatKB["lsc/verified"] = "true"
+		}
+		cpeRep := resolveCpeAdvisoriesBTreeInternalGo(
+			req.IntelDbPath, hostClean, nil, nil, flatKB, req.ProxyURL, req.OutOfScope, tMs, false,
+		)
+		rep.CpeVulnerabilities = cpeRep.Vulnerabilities
+	}
 	rep.OK = true
 	return rep
 }
@@ -910,6 +1003,164 @@ func RunNvtV3DagFromBytesGo(raw []byte) (NvtV3DagReportGo, error) {
 		return NvtV3DagReportGo{ABI: 1000, Error: err.Error()}, err
 	}
 	return RunNvtV3DagGo(req), nil
+}
+
+func interpolateHostKbFactSafeGo(tmpl string, vars map[string]string) (string, bool) {
+	trimmed := strings.TrimSpace(tmpl)
+	if trimmed == "" {
+		return "", false
+	}
+	if !strings.Contains(trimmed, "{{") {
+		return trimmed, true
+	}
+	isCpeFact := strings.HasPrefix(strings.ToLower(trimmed), "cpe/detected=")
+	var out strings.Builder
+	out.Grow(len(trimmed) + 16)
+	for i := 0; i < len(trimmed); {
+		if trimmed[i] == '{' && i+1 < len(trimmed) && trimmed[i+1] == '{' {
+			end := strings.Index(trimmed[i+2:], "}}")
+			if end < 0 {
+				return "", false
+			}
+			key := strings.TrimSpace(trimmed[i+2 : i+2+end])
+			val, ok := vars[key]
+			val = strings.TrimSpace(val)
+			if key == "" || !ok || val == "" {
+				return "", false
+			}
+			if isCpeFact {
+				val = strings.TrimPrefix(strings.TrimPrefix(val, "v"), "V")
+				if !isSafeApplianceVersionRunesGo(val) {
+					return "", false
+				}
+			} else if strings.ContainsAny(val, ",;\r\n\x00") {
+				return "", false
+			}
+			out.WriteString(val)
+			i += 2 + end + 2
+			continue
+		}
+		out.WriteByte(trimmed[i])
+		i++
+	}
+	return out.String(), true
+}
+
+func buildNvtV3KahnWavesGo(rules []NvtV3RuleGo) [][]string {
+	if len(rules) == 0 {
+		return nil
+	}
+	idSet := make(map[string]bool, len(rules))
+	factProducer := make(map[string][]string)
+	addProducer := func(fk, rid string) {
+		if fk == "" {
+			return
+		}
+		for _, ex := range factProducer[fk] {
+			if ex == rid {
+				return
+			}
+		}
+		factProducer[fk] = append(factProducer[fk], rid)
+	}
+	for i := range rules {
+		rid := strings.TrimSpace(rules[i].ID)
+		if rid == "" || idSet[rid] {
+			continue
+		}
+		idSet[rid] = true
+		for _, sk := range rules[i].SetsKB {
+			s := strings.ToLower(strings.TrimSpace(sk))
+			if s == "" || strings.HasPrefix(s, "cpe/detected=") {
+				continue
+			}
+			if eq := strings.IndexByte(s, '='); eq > 0 {
+				bareKey := strings.TrimSpace(s[:eq])
+				if bareKey != "" && !strings.Contains(bareKey, "{{") {
+					addProducer(bareKey, rid)
+				}
+				if !strings.Contains(s, "{{") {
+					addProducer(s, rid)
+				}
+			} else if !strings.Contains(s, "{{") {
+				addProducer(s, rid)
+			}
+		}
+	}
+	adj := make(map[string]map[string]bool, len(idSet))
+	inDeg := make(map[string]int, len(idSet))
+	for rid := range idSet {
+		adj[rid] = make(map[string]bool)
+		inDeg[rid] = 0
+	}
+	addEdge := func(u, v string) {
+		if u == "" || v == "" || u == v || !idSet[u] || !idSet[v] {
+			return
+		}
+		if !adj[u][v] {
+			adj[u][v] = true
+			inDeg[v]++
+		}
+	}
+	for i := range rules {
+		rid := strings.TrimSpace(rules[i].ID)
+		if !idSet[rid] {
+			continue
+		}
+		for _, dep := range rules[i].DependsOn {
+			depClean := strings.TrimSpace(dep)
+			if depClean == "" {
+				continue
+			}
+			if !idSet[depClean] {
+				// Unresolvable explicit dependency: mark unreachable cleanly.
+				inDeg[rid] += 1 << 20
+				continue
+			}
+			addEdge(depClean, rid)
+		}
+		addKbReqEdges := func(reqs []string) {
+			for _, rk := range reqs {
+				s := strings.ToLower(strings.TrimSpace(rk))
+				if s == "" || strings.HasPrefix(s, "cpe/detected=") || strings.Contains(s, "{{") {
+					continue
+				}
+				for _, prod := range factProducer[s] {
+					addEdge(prod, rid)
+				}
+			}
+		}
+		addKbReqEdges(rules[i].RequireKB)
+		addKbReqEdges(rules[i].RequireAnyKB)
+	}
+	var curWave []string
+	for rid, deg := range inDeg {
+		if deg == 0 {
+			curWave = append(curWave, rid)
+		}
+	}
+	sort.Strings(curWave)
+	var waves [][]string
+	for len(curWave) > 0 {
+		waves = append(waves, curWave)
+		var nextWave []string
+		for _, u := range curWave {
+			var outs []string
+			for v := range adj[u] {
+				outs = append(outs, v)
+			}
+			sort.Strings(outs)
+			for _, v := range outs {
+				inDeg[v]--
+				if inDeg[v] == 0 {
+					nextWave = append(nextWave, v)
+				}
+			}
+		}
+		sort.Strings(nextWave)
+		curWave = nextWave
+	}
+	return waves
 }
 
 func RunNvtV3DagFromFileGo(path string) (NvtV3DagReportGo, error) {
